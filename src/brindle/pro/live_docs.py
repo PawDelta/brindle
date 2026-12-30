@@ -196,7 +196,7 @@ def _frozen_version(db: DB, doc_id: str, frozen: Any, review: dict | None = None
     if review is not None:
         plan_id = sd.remember_live_review(db, doc_id, review)
     else:
-        share = sd.plan_share_for_doc(db.conn, doc_id, sd.account())
+        share = sd.live_share(db.conn, doc_id, sd.signed_in())
         plan_id = share["plan_id"] if share is not None else None
         review = json.loads(share["review"]) if share is not None and share["review"] else {}
     rev = frozen if isinstance(frozen, int) and not isinstance(frozen, bool) else review.get("rev")
@@ -523,10 +523,10 @@ def _file_offline(db: DB, doc_id: str) -> int:
     each is forgotten only once all of it stands there. One that can't be
     filed now (the plan is approved, a secret in it, ...) stays for the next
     pass. Returns how many are left."""
-    from brindle.pro.shared_docs import account, plan_share_for_doc
+    from brindle.pro.shared_docs import live_share, signed_in
     from brindle.service.errors import ServiceError
 
-    share = plan_share_for_doc(db.conn, doc_id, account())
+    share = live_share(db.conn, doc_id, signed_in())
     edits = db.conn.execute("SELECT * FROM live_doc_offline WHERE doc_id=? ORDER BY n", (doc_id,)).fetchall()
     if share is None:
         return len(edits)

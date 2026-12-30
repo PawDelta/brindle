@@ -245,8 +245,9 @@ def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, ses
 
     # The revision of the copy that holds this version: the Library's mark is offered for that one alone.
     assert behind() == (None, None)
-    db.conn.execute("INSERT INTO plan_library_saves (plan_id, owner, local_rev) VALUES (?,'me',?)",
-                    (pid, db.latest_plan_version(pid)["rev"]))
+    latest = db.latest_plan_version(pid)
+    db.conn.execute("INSERT INTO plan_library_saves (plan_id, owner, local_rev, local_version) VALUES (?,'me',?,?)",
+                    (pid, latest["rev"], latest["version"]))
     assert behind() == (None, None)     # in which of the Library's revisions isn't known
     db.conn.execute("UPDATE plan_library_saves SET remote_rev=7")
     assert behind() == (7, 7)
@@ -421,8 +422,9 @@ def saved_plan(db, root: Agent) -> str:
     """A never-shared plan whose private Library copy holds its approved version, as revision 7 there."""
     pid = written_plan(db, root)
     db.conn.execute("UPDATE plans SET library_doc_id='doc_private' WHERE id=?", (pid,))
-    db.conn.execute("INSERT INTO plan_library_saves (plan_id, owner, local_rev, remote_rev) VALUES (?,'u_maya',?,7)",
-                    (pid, db.latest_plan_version(pid)["rev"]))
+    latest = db.latest_plan_version(pid)
+    db.conn.execute("INSERT INTO plan_library_saves (plan_id, owner, local_rev, local_version, remote_rev)"
+                    " VALUES (?,'u_maya',?,?,7)", (pid, latest["rev"], latest["version"]))
     return pid
 
 

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import plan_docs, plans
+from brindle import plan_docs, plan_ownership, plans
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import library_listings
 from brindle.db import Agent, Workspace
@@ -153,19 +153,23 @@ def doc_of(db, pid: str) -> str | None:
 
 
 @pytest.mark.variant("Private save and direct share select the number separately. Both must save V10 at r11 as V10.")
-@pytest.mark.parametrize("direct_share", [False, True])
+@pytest.mark.parametrize("direct_share", [False, True, "newer_draft"])
 def test_first_save_keeps_local_approval_number(db, session, library, direct_share):
     pid = new_plan(db, "v_00000000000a", "Draft")
     for rev in range(2, 12):
         revise(db, pid, rev, f"Proposal {rev}")
         plans.ask_for_approval(db, pid, rev, approval=PERSON_IN_APP, now=NOW + rev)
 
+    if direct_share == "newer_draft":
+        plans.start_draft(db, pid, author="person", now=NOW + 12)
+        revise(db, pid, 13, "Later draft")
     if direct_share:
         shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 12)
     else:
         shared_docs.save_private(db, pid, now=NOW + 12)
     [doc] = library.docs.values()
     assert doc["versions"] == [10]
+    assert doc["heads"][0]["sections"][0]["markdown"] == "Proposal 11"
     if not direct_share:
         revise(db, pid, 12, "Next proposal")
         plans.ask_for_approval(db, pid, 12, approval=PERSON_IN_APP, now=NOW + 13)
@@ -210,7 +214,9 @@ def test_draft_then_local_approval_number_on_the_same_revision(db, session, libr
     doc = library.docs[shared_docs.save_private(db, pid, now=NOW)]
     assert "plan_version" not in doc["heads"][0]
     plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW + 1)
+    assert plan_ownership.saved_rev(db, pid) is None
     assert shared_docs.save_owed(db, now=NOW + 2) == 1
+    assert plan_ownership.saved_rev(db, pid) == len(doc["heads"])
     assert doc["heads"][-1]["plan_version"] == 1
     assert shared_docs.save_owed(db, now=NOW + 3) == 0
     plans.withdraw_ask(db, pid, 1, by="person")

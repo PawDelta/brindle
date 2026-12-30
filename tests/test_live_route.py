@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import threading
+from types import SimpleNamespace
 
 import loro
 import pytest
@@ -22,7 +23,7 @@ from test_plans import TOKEN, session  # noqa: F401 - fixture
 def live_doc(db, session, monkeypatch):
     from brindle.pro import shared_docs
 
-    monkeypatch.setattr(shared_docs, "account", lambda store=None: "owner")   # signed in as who shared it
+    monkeypatch.setattr(shared_docs, "signed_in", lambda store=None: SimpleNamespace(sub="owner", org_id="org"))
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, "# Design\n\nHello", sections=[

@@ -628,6 +628,14 @@ def _observe_frozen(c, plan_id: str, share_, frozen: Any, author: Any, at: float
                                rev=share_["local_rev"] if version == share_["remote_rev"] else None)
 
 
+def live_share(conn, doc_id: str, ent):
+    """Only bind a relay update to a local plan in the verified account and organization."""
+    if ent is None:
+        return None
+    row = plan_share_for_doc(conn, doc_id, ent.sub)
+    return row if row is not None and row["org_id"] in (None, ent.org_id) else None
+
+
 def remember_live_state(db: DB, doc_id: str, frozen: Any, author: str, at: float) -> None:
     """Archive a relay's freeze state, including reopening, at its ingestion boundary.
 
@@ -636,9 +644,9 @@ def remember_live_state(db: DB, doc_id: str, frozen: Any, author: str, at: float
     """
     if frozen is not None and type(frozen) is not int:
         return       # a refusal can say frozen without supplying a version number
-    owner = account()
+    ent = signed_in()
     with db.tx() as c:
-        row = plan_share_for_doc(c, doc_id, owner)
+        row = live_share(c, doc_id, ent)
         if row is not None:
             _observe_frozen(c, row["plan_id"], row, frozen, author, at)
             review = json.loads(row["review"] or "{}")
@@ -666,9 +674,9 @@ def _record_signatures(c, plan_id: str, share_, view: dict) -> None:
 
 def remember_live_review(db: DB, doc_id: str, view: dict) -> str | None:
     """Archive live signatures without changing the build gate's cache. Return the linked plan's ID."""
-    owner = account()
+    ent = signed_in()
     with db.tx() as c:
-        row = plan_share_for_doc(c, doc_id, owner)
+        row = live_share(c, doc_id, ent)
         if row is not None:
             _record_signatures(c, row["plan_id"], row, view)
             return row["plan_id"]
@@ -684,12 +692,12 @@ def record_freeze(db: DB, doc_id: str, version: int, reopen: bool, at: float, *,
     """
     if type(version) is not int:
         return
-    owner = None if plan_id is not None else account()
+    ent = None if plan_id is not None else signed_in()
     with (db.tx() if connection is None else nullcontext(connection)) as c:
         if plan_id is not None:
             row = c.execute("SELECT * FROM plan_shares WHERE plan_id=? AND doc_id=?", (plan_id, doc_id)).fetchone()
         else:
-            row = plan_share_for_doc(c, doc_id, owner)
+            row = live_share(c, doc_id, ent)
         if row is not None:
             kind = "reopen" if reopen else "freeze"
             plan_docs.record_event(c, row["plan_id"], f"{kind}:{version}", kind, by, at,
@@ -1505,10 +1513,16 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
     ) if folder is None and not (link(db, p["id"]) or {}).get("doc_id") else None
     if destination:
         doc_templates.require(db, p["id"], doc_templates.SHARE, sections, team, destination)
-    cur = plan_docs.revision(db, p["id"])
+    # A newer draft stays local until sync. Start the share with the same
+    # numbered revision that a private save would have uploaded.
+    pending = link(db, p["id"])
+    target = None if (pending or {}).get("doc_id") else _save_target(db, p["id"])[0]
+    cur = plan_docs.revision(db, p["id"], target)
+    if target is not None and target != p["rev"]:
+        doc_templates.require(db, p["id"], doc_templates.SHARE, cur["sections"], team,
+                              folder if isinstance(folder, dict) else destination)
     content = _content(cur)          # a plan the API would refuse takes no claim
     kept = _saved(db, p["id"])
-    pending = link(db, p["id"])
     # A save claim with no document yet is a create whose answer never came: the save looks for what
     # it made. With a share's claim on the plan too, _create looks for it instead.
     if (kept and kept["owner"] == ent.sub and not (pending or {}).get("doc_id")

@@ -4,6 +4,7 @@ import shutil
 import threading
 from contextlib import closing, contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from starlette.testclient import TestClient
@@ -282,7 +283,7 @@ def test_a_kept_plan_stays_where_it_was_kept_and_never_remakes_a_deleted_project
 
 
 def test_restore_refuses_a_plan_with_a_cached_review_lock(db, session, monkeypatch):
-    monkeypatch.setattr(shared_docs, "account", lambda store=None: "owner")
+    monkeypatch.setattr(shared_docs, "signed_in", lambda store=None: SimpleNamespace(sub="owner", org_id="org"))
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, "## Plan\n\nOriginal.")["id"]

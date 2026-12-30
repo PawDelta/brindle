@@ -2885,13 +2885,14 @@ def saved_rev(db, plan_id: str) -> int | None:
     """The Library's revision of never-shared plan ``plan_id``'s latest version, as saved from here; None
     when its saved copy isn't known to hold that version (older, or not saved from here), or stands for
     another copy of the plan here (``_local``), which the Library's mark would go on."""
+    from brindle.pro import shared_docs
+
     doc_id = db.conn.execute("SELECT library_doc_id FROM plans WHERE id=?", (plan_id,)).fetchone()["library_doc_id"]
     if doc_id is None or _local(db, doc_id) != plan_id:
         return None
     latest = db.latest_plan_version(plan_id)
-    saved = db.conn.execute("SELECT local_rev, remote_rev FROM plan_library_saves WHERE plan_id=?",
-                            (plan_id,)).fetchone()
-    if latest is None or saved is None or saved["local_rev"] != latest["rev"]:
+    saved = shared_docs._saved(db, plan_id)
+    if latest is None or not shared_docs._holds_target(saved, (latest["rev"], latest["version"])):
         return None
     return saved["remote_rev"]
 

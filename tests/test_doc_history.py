@@ -1,5 +1,7 @@
 """Document history keeps actions after mutable review state moves on."""
 
+from types import SimpleNamespace
+
 import pytest
 from starlette.testclient import TestClient
 
@@ -12,7 +14,7 @@ from test_plans import AUTH, DECISIONS, TOKEN, session  # noqa: F401
 @pytest.fixture(autouse=True)
 def signed_in(monkeypatch):
     """The account that shared these plans is the one signed in."""
-    monkeypatch.setattr(shared_docs, "account", lambda store=None: "owner")
+    monkeypatch.setattr(shared_docs, "signed_in", lambda store=None: SimpleNamespace(sub="owner", org_id="org"))
 
 
 def test_timeline_and_revision_changes_through_daemon(db, session):
@@ -159,8 +161,9 @@ def test_relay_updates_reach_the_live_reimport_not_an_older_retained_share(db, s
                       " VALUES ('shared-doc', 'body', 'World', 0, 'World', 'Earth', ?)", (pid,))
         c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
                   " VALUES (?, 4, 1, 'asking', 'person', 38, 5)", (live,))
-    signed_in = {"sub": None}
-    monkeypatch.setattr(shared_docs, "account", lambda store=None: signed_in["sub"])
+    db.conn.execute("UPDATE plan_shares SET org_id='org' WHERE doc_id='shared-doc'")
+    identity = SimpleNamespace(sub=None, org_id="other")
+    monkeypatch.setattr(shared_docs, "signed_in", lambda store=None: identity)
 
     def actions(pid):
         return [(e["kind"], e["actor"]) for e in plan_docs.timeline(db, pid)["events"] if e["kind"] != "revision"]
@@ -168,11 +171,15 @@ def test_relay_updates_reach_the_live_reimport_not_an_older_retained_share(db, s
     review = {"rev": 5, "sign_offs": [{"sub": "lee", "rev": 5, "at": 41}],
               "versions": [{"rev": 5, "version": 5, "state": "withdrawn"}, {"rev": 5, "version": 6, "state": "asking"}]}
     shared_docs.remember_live_state(db, "shared-doc", 5, "dana", 40)       # nobody verified: nothing is kept
-    signed_in["sub"] = "lee"
+    identity.sub = "lee"
     teammate_version = live_docs._frozen_version(db, "shared-doc", 5, review)
     assert (teammate_version["id"], teammate_version["approvalNumber"]) == (5, 6)
     assert actions(live) == actions(retained) == []
-    signed_in["sub"] = "owner"
+    identity.sub = "owner"
+    assert live_docs._frozen_version(db, "shared-doc", 5, review)["localVersion"] is None
+    assert live_docs._frozen_version(db, "shared-doc", 5)["localVersion"] is None
+    assert actions(live) == []
+    identity.org_id = "org"
     shared_docs.remember_live_state(db, "shared-doc", 5, "dana", 40)
     author_version = live_docs._frozen_version(db, "shared-doc", 5, review)
     assert (author_version["id"], author_version["approvalNumber"]) == (5, 6)
