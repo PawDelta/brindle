@@ -358,6 +358,7 @@ export const JOURNEYS: Journey[] = [
       await page.text(tip("codex"), /75%/);
 
       await page.click(usage);
+      await page.click(id("usage-details"));
       await page.count(id("usage"), 1);
       await page.press("Agents", '[role="tablist"][aria-label="Settings"]');
       await page.attr(provider("claude"), "data-state", "shortfall");

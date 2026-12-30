@@ -555,6 +555,7 @@ function SessionBar({ client, root, repo, node, sessionProvider, alive, sessionS
 }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
+  const [saving, setSaving] = useState(false);
   // The last agent shown: the ⋯ menu stays mounted on it when the tree empties under a running action.
   const last = useRef<AgentNode | null>(null);
   if (node) last.current = node;
@@ -592,10 +593,10 @@ function SessionBar({ client, root, repo, node, sessionProvider, alive, sessionS
         </button>
       )}
       {practice}
-      <SessionUsage repo={repo} root={root} agent={node?.agent} sessionProvider={sessionProvider} onOpen={onUsage} />
-      <TokenSavingSwitch
+      <SessionUsage repo={repo} root={root} agent={node?.agent} sessionProvider={sessionProvider} onOpen={onUsage} saving={saving} menu={<TokenSavingSwitch
         client={client}
         root={root}
+        onSaving={setSaving}
         onChanged={(scope, enabled) => setNotice({
           text: (scope === "manual"
             ? enabled
@@ -608,7 +609,7 @@ function SessionBar({ client, root, repo, node, sessionProvider, alive, sessionS
           failed: false,
         })}
         onFailed={(e) => setNotice(failure(e))}
-      />
+      />} />
       {paused ? (
         <LoadingButton className={main} data-session-start={root} busy={recovery.busy} disabled={recovery.busy} onClick={() => recovery.resume()}>
           Continue
