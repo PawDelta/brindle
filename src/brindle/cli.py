@@ -482,12 +482,15 @@ def start(
 
 
 def _check_updates(repo_root: str) -> None:
-    from brindle import updates
+    from brindle import __version__, updates
     from brindle.config import load_repo_config
 
     cfg = load_repo_config(repo_root)
     latest = updates.newer_version()
-    if not latest or cfg.auto_update is not True:
+    if not latest:
+        return
+    if cfg.auto_update is not True:
+        typer.echo(f"  brindle {__version__} → {latest} available: uv tool upgrade brindle")
         return
     try:
         subprocess.Popen(["uv", "tool", "upgrade", "brindle"], start_new_session=True,
