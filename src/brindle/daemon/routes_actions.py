@@ -550,6 +550,8 @@ def put_session_token_saving(db: DB, params: dict, body: Body) -> Any:
     if "manual" in body:
         if "enabled" in body:
             raise ServiceError("invalid", "Choose one saving setting at a time")
+        # Guard checks the caller. The settings writer also refuses writes
+        # from an agent process, so report that refusal instead of a false success.
         if os.environ.get("BRINDLE_AGENT_ID"):
             raise ServiceError("forbidden", "Agents cannot change personal settings", 403)
         db.set_manual_token_saving(_get(body, "manual", bool, required=True))

@@ -29,8 +29,10 @@ route `POST /v1/sessions/{root}/provider-switch` (routes_actions.py),
    from other task sizes. Reviewers still follow the rules for independent review.
    Both modes keep a custom agent's instructions when changing models. A custom
    profile with its own model stays pinned, even as the default at 97%.
-   Explicit choices and locked model orders still apply, as does the dedicated
-   Opus escalation after a heavy task fails. Already assigned tasks keep their
+   Explicit choices and locked model orders still apply. With manual saving on,
+   Claude backups in an unlocked `reviewer_fallbacks` list can come after
+   eligible non-Claude reviewers, even those outside the list. The dedicated
+   Opus escalation after a heavy task fails still applies. Already assigned tasks keep their
    models, even if queued. Running supervisors stay on their provider.
    Turning manual saving off restores each session's automatic settings.
 2. **Target**: a provider other than the current one that `preflight.check` finds
