@@ -28,22 +28,31 @@ class Library:
         self.calls: list[tuple[str, str]] = []
         self.down: Exception | None = None
         self.lookup_status = 200
+        self.legacy = False
+        self.conflict = False
 
     def __call__(self, method, path, body=None, *, client=None, store=None, expect=None):
         if self.down is not None:
             raise self.down
         self.calls.append((method, path.split("?")[0]))
         if method == "POST" and path == "/analysis-docs":
+            if self.legacy and "plan_version" in body["design"]:
+                return 422, {"error": "invalid_request", "fields": ["design"]}
             doc_id = f"doc{len(self.docs) + 1}"
             self.docs[doc_id] = {"scope": body["scope"], "source": body["source"], "heads": [body["design"]],
-                                 "scopes": []}
+                                 "scopes": [], "versions": [body["design"].get("plan_version", 1)]}
             return 200, {"id": doc_id, "version": 1}
         if method == "GET" and path.startswith("/analysis-docs?"):
             listed = [{"doc_id": d, "source": doc["source"], "created_at": n} for n, (d, doc) in enumerate(self.docs.items())]
             return self.lookup_status, {"docs": listed} if self.lookup_status == 200 else {"error": "unavailable"}
         doc = self.docs[path.split("/")[2]]
         if method == "POST" and path.endswith("/design/revisions"):
+            if self.conflict:
+                return 409, {"error": "stale_plan_version"}
+            if self.legacy and "plan_version" in body:
+                return 422, {"error": "invalid_request", "fields": ["<unknown>"]}
             doc["heads"].append({k: v for k, v in body.items() if k != "rev"})
+            doc.setdefault("versions", []).append(body.get("plan_version", len(doc["heads"])))
             return 200, {"rev": len(doc["heads"])}
         if method == "GET" and path.endswith("/design"):
             return 200, {"rev": len(doc["heads"])}
@@ -108,6 +117,85 @@ def revise(db, pid: str, rev: int, text: str) -> None:
 
 def doc_of(db, pid: str) -> str | None:
     return db.conn.execute("SELECT library_doc_id FROM plans WHERE id=?", (pid,)).fetchone()[0]
+
+
+@pytest.mark.parametrize("direct_share", [False, True])
+def test_first_save_keeps_local_approval_number(db, session, library, direct_share):
+    pid = new_plan(db, "v_00000000000a", "Draft")
+    for rev in range(2, 12):
+        revise(db, pid, rev, f"Proposal {rev}")
+        plans.ask_for_approval(db, pid, rev, approval=PERSON_IN_APP, now=NOW + rev)
+
+    if direct_share:
+        shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 12)
+    else:
+        shared_docs.save_private(db, pid, now=NOW + 12)
+    [doc] = library.docs.values()
+    assert doc["versions"] == [10]
+    if not direct_share:
+        revise(db, pid, 12, "Next proposal")
+        plans.ask_for_approval(db, pid, 12, approval=PERSON_IN_APP, now=NOW + 13)
+        shared_docs.save_private(db, pid, now=NOW + 14)
+        assert doc["versions"] == [10, 11]
+
+
+def test_older_library_still_saves_without_local_approval_number(db, session, library):
+    library.legacy = True
+    pid = new_plan(db, "v_00000000000a", "Draft")
+    for rev in (2, 3):
+        revise(db, pid, rev, f"Proposal {rev}")
+        with db.tx() as c:
+            c.execute("UPDATE plan_revisions SET decisions=? WHERE plan_id=? AND rev=?",
+                      (json.dumps([{"id": "cache", "title": "Cache", "section": "goal", "options": []}]), pid, rev))
+        plans.ask_for_approval(db, pid, rev, approval=PERSON_IN_APP, now=NOW + rev)
+        assert shared_docs.save_private(db, pid, now=NOW + rev)
+    [doc] = library.docs.values()
+    assert [head["sections"][0]["markdown"] for head in doc["heads"]] == ["Proposal 2", "Proposal 3"]
+    assert all(head["decisions"][0]["section"] == "goal" for head in doc["heads"])
+    assert shared_docs.save_owed(db, now=NOW + 4) == 0
+
+
+def test_draft_then_local_approval_number_on_the_same_revision(db, session, library):
+    pid = new_plan(db, "v_00000000000a", "Draft")
+    doc = library.docs[shared_docs.save_private(db, pid, now=NOW)]
+    assert "plan_version" not in doc["heads"][0]
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW + 1)
+    assert shared_docs.save_owed(db, now=NOW + 2) == 1
+    assert doc["heads"][-1]["plan_version"] == 1
+    assert shared_docs.save_owed(db, now=NOW + 3) == 0
+
+
+def test_share_waits_for_pending_local_approval_number(db, session, library, monkeypatch):
+    pid = new_plan(db, "v_00000000000a", "Draft")
+    saved = shared_docs.save_private(db, pid, now=NOW)
+    for rev in (2, 3):
+        revise(db, pid, rev, f"Proposal {rev}")
+        plans.ask_for_approval(db, pid, rev, approval=PERSON_IN_APP, now=NOW + rev)
+    scope = {"kind": "group", "id": "t_1"}
+    library.conflict = True
+    with pytest.raises(shared_docs.CreateInFlight):
+        shared_docs.share(db, pid, scope, now=NOW + 4)
+    assert not library.docs[saved]["scopes"]
+    assert shared_docs.link(db, pid) is None
+    library.conflict = False
+
+    def during_save(method, path, *args, **kwargs):
+        result = library(method, path, *args, **kwargs)
+        if path.endswith("/design/revisions"):
+            revise(db, pid, 4, "Proposal 4")
+            plans.ask_for_approval(db, pid, 4, approval=PERSON_IN_APP, now=NOW + 5)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(analysis_docs, "_call", during_save)
+        with pytest.raises(shared_docs.CreateInFlight):
+            shared_docs.share(db, pid, scope, now=NOW + 5)
+    assert not library.docs[saved]["scopes"]
+    assert shared_docs.link(db, pid) is None
+    shared_docs.share(db, pid, scope, now=NOW + 6)
+    assert library.docs[saved]["scopes"] == [scope]
+    assert [head.get("plan_version") for head in library.docs[saved]["heads"]] == [None, 2, 3]
+    assert library.text(saved) == "Proposal 4"
 
 
 def test_the_pass_saves_every_plan_private_at_its_latest_version(db, session, library):

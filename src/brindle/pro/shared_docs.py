@@ -857,6 +857,15 @@ def _claim_new(db: DB, plan_id: str, owner: str, org_id: str, now: float) -> tup
                             (now, plan_id, now - CLAIM_FOR)).rowcount == 1
         won = c.execute("INSERT OR IGNORE INTO plan_shares (plan_id, owner, org_id, claimed_at) VALUES (?,?,?,?)",
                         (plan_id, owner, org_id, now)).rowcount == 1
+        if won:
+            # A new approval may have arrived while the private upload was in flight.
+            saved = _saved(db, plan_id)
+            if saved is not None and saved["owner"] == owner:
+                target = _save_target(db, plan_id)
+                if ((saved["claimed_at"] is not None and saved["claimed_at"] >= now - CLAIM_FOR)
+                        or (saved["library_doc_id"] and target[0] is not None
+                            and (saved["local_rev"], saved["local_version"]) != target)):
+                    raise CreateInFlight("the latest plan has not reached your Library yet")
     share = link(db, plan_id)
     return share, (resumed if share["doc_id"] is not None or won or resumed else None)
 
@@ -923,7 +932,9 @@ def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: boo
         raise CreateInFlight("this plan is already being shared: its upload hasn't reached your Library yet")
     with db.tx() as c:
         c.execute("UPDATE plan_shares SET local_rev=? WHERE plan_id=?", (cur["rev"], p["id"]))
-    status, made, body = _post_new(p, owner, cur, content, client, store)
+        version = c.execute("SELECT MAX(version) FROM plan_versions WHERE plan_id=? AND rev=?",
+                            (p["id"], cur["rev"])).fetchone()[0]
+    status, made, body = _post_new(p, owner, cur, content, client, store, version)
     if status == 200:
         _file_in_repo(made["id"], folder, client, store)
         return _linked(db, claim, made["id"], made["version"], cur["rev"])
@@ -934,31 +945,30 @@ def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: boo
     raise ad.Refused.from_response(status, made, body)
 
 
-def _post_new(p: dict, owner: str, cur: dict, content: dict, client, store) -> tuple[int, dict, dict]:
+def _post_new(p: dict, owner: str, cur: dict, content: dict, client, store,
+              version: int | None) -> tuple[int, dict, dict]:
     """Make the plan's document in ``owner``'s Library, private (scope user), holding revision
     ``cur``: ``(status, answer, body sent)``. An older server refusing Decision.section gets the
     text without it. The key of the plan's repository goes with it, so a teammate's Build finds
     their checkout of it (plan_ownership, F2)."""
     from brindle import plan_ownership
 
-    sent = _payload(content, client)
     repo_key = plan_ownership.share_repo_key(p, client=client, store=store)
     # The plan's own title: without it the Library names the doc by the text's first # heading, which a
     # plan's text (its lede and ## sections) seldom has, else by the plan's id.
     title = p["visual"].get("title") if isinstance(p.get("visual"), dict) else None
     body = {"scope": {"kind": "user", "id": owner}, "files": [{"name": f"plan-{p['id']}.md", "md": cur["markdown"]}],
             **({"title": title.strip()[:TITLE_MAX]} if isinstance(title, str) and title.strip() else {}),
-            "source": {"kind": "goal", "ref": p["id"], "session": p["root_id"]}, "design": sent}
+            "source": {"kind": "goal", "ref": p["id"], "session": p["root_id"]}}
     # The key is an HMAC, which masking would take for a secret: sent beside the masked body, and only
     # when there is one.
     keys = {"keys": {"repo_key": repo_key}} if repo_key else {}
-    status, made = ad._call("POST", "/analysis-docs", body, client=client, store=store, **keys)
-    if _refused_section(status, made, sent):
-        body = {**body, "design": _without_section(sent)}
-        status, made = ad._call("POST", "/analysis-docs", body, client=client, store=store, **keys)
-        if status == 200:
-            _no_decision_section.add(_server_key(client))
-    return status, made, body
+
+    def create(design: dict) -> tuple[int, dict]:
+        return ad._call("POST", "/analysis-docs", {**body, "design": design}, client=client, store=store, **keys)
+
+    status, made, sent = _write_design(create, content, client, version, creating=True)
+    return status, made, {**body, "design": sent}
 
 
 # -- saving every plan, private until shared ---------------------------------------------
@@ -967,8 +977,9 @@ SAVED_STATES = ("open", "redirected", "approved")   # the plans the Library keep
 
 
 def _saved(db: DB, plan_id: str) -> dict | None:
-    """The plan's row in ``plan_library_saves``, or None."""
-    row = db.conn.execute("SELECT * FROM plan_library_saves WHERE plan_id=?", (plan_id,)).fetchone()
+    """The plan's private save and the document it belongs to, or None."""
+    row = db.conn.execute("SELECT s.*, p.library_doc_id FROM plan_library_saves s JOIN plans p ON p.id=s.plan_id"
+                          " WHERE s.plan_id=?", (plan_id,)).fetchone()
     return None if row is None else dict(row)
 
 
@@ -976,11 +987,16 @@ def to_save(db: DB, plan_id: str) -> int | None:
     """The revision the plan's Library document should hold: its latest version's, else
     its draft's. None when there is nothing to save: a plan still being written, or one
     closed unapproved."""
+    return _save_target(db, plan_id)[0]
+
+
+def _save_target(db: DB, plan_id: str) -> tuple[int | None, int | None]:
+    """Pick the revision and its approval number together, before any Library calls."""
     row = db.conn.execute("SELECT state, rev FROM plans WHERE id=?", (plan_id,)).fetchone()
     if row is None or row["state"] not in SAVED_STATES:
-        return None
+        return None, None
     latest = db.latest_plan_version(plan_id)
-    return latest["rev"] if latest is not None else (row["rev"] or None)
+    return (latest["rev"], latest["version"]) if latest is not None else (row["rev"] or None, None)
 
 
 def _claim_save(db: DB, plan_id: str, owner: str, now: float) -> dict | None:
@@ -989,8 +1005,9 @@ def _claim_save(db: DB, plan_id: str, owner: str, now: float) -> dict | None:
     another save holds it (it is respected, never doubled), or when another account's
     Library holds the plan's document."""
     with db.tx() as c:
-        # A workspace can disappear after the sweep selected a pending save.
-        if not c.execute("SELECT 1 FROM plans p JOIN agents a ON a.id=p.root_id WHERE p.id=?",
+        # A workspace can disappear or a share can claim the plan after selection.
+        if not c.execute("SELECT 1 FROM plans p JOIN agents a ON a.id=p.root_id WHERE p.id=?"
+                         " AND NOT EXISTS (SELECT 1 FROM plan_shares WHERE plan_id=p.id)",
                          (plan_id,)).fetchone():
             return None
         row = c.execute("SELECT * FROM plan_library_saves WHERE plan_id=?", (plan_id,)).fetchone()
@@ -1011,13 +1028,15 @@ def _claim_save(db: DB, plan_id: str, owner: str, now: float) -> dict | None:
 
 
 def _settle_save(db: DB, plan_id: str, claim: dict, *, doc_id: str | None = None, local_rev: Any = ...,
-                 remote_rev: Any = ..., refused_at: float | None = None) -> None:
+                 local_version: int | None = None, remote_rev: Any = ..., refused_at: float | None = None) -> None:
     """End the save ``claim`` holds, keeping what it learned. A claim taken over since keeps the row."""
     with db.tx() as c:
         mine = c.execute("UPDATE plan_library_saves SET claimed_at=NULL, refused_at=?,"
                          " local_rev=CASE WHEN ? THEN ? ELSE local_rev END,"
+                         " local_version=CASE WHEN ? THEN ? ELSE local_version END,"
                          " remote_rev=CASE WHEN ? THEN ? ELSE remote_rev END WHERE plan_id=? AND claimed_at=?",
                          (refused_at, local_rev is not ..., None if local_rev is ... else local_rev,
+                          local_rev is not ..., local_version,
                           remote_rev is not ..., None if remote_rev is ... else remote_rev,
                           plan_id, claim["claimed_at"])).rowcount
         if mine and doc_id is not None:
@@ -1087,9 +1106,10 @@ def save_private(db: DB, plan_id: str, *, client=None, store=None, now: float | 
         return share_["doc_id"]
     if doc_id is not None and db.conn.execute("SELECT 1 FROM plan_unshares WHERE doc_id=?", (doc_id,)).fetchone():
         return None                 # its teams still read it until the pass unshares it: nothing goes in before
-    want = to_save(db, plan_id)
+    want, version = _save_target(db, plan_id)
     kept = _saved(db, plan_id)
-    if want is None or (doc_id is not None and kept is not None and kept["local_rev"] == want):
+    if want is None or (doc_id is not None and kept is not None
+                        and (kept["local_rev"], kept["local_version"]) == (want, version)):
         return doc_id
     cur = plan_docs.revision(db, plan_id, want)
     try:
@@ -1114,24 +1134,26 @@ def save_private(db: DB, plan_id: str, *, client=None, store=None, now: float | 
             _settle_save(db, plan_id, claim)
             return None
         if doc_id is None:
-            return _make(db, p, claim, cur, content, want, at, client, store)
+            return _make(db, p, claim, cur, content, version, at, client, store)
         with db.tx() as c:          # adopted: its head is read before the save is posted on it
             c.execute("UPDATE plans SET library_doc_id=? WHERE id=?", (doc_id, plan_id))
         claim = {**claim, "remote_rev": None}
-    return _post_saved(db, plan_id, doc_id, claim, cur, want, at, client, store)
+    return _post_saved(db, plan_id, doc_id, claim, cur, version, at, client, store)
 
 
-def _make(db: DB, p: dict, claim: dict, cur: dict, content: dict, want: int, at: float, client, store) -> str | None:
+def _make(db: DB, p: dict, claim: dict, cur: dict, content: dict, version: int | None, at: float,
+          client, store) -> str | None:
     """The plan's first save: its private document, made now. With no answer (or a server
     error) it may have landed, so the claim stays: once it is presumed dead, the next save
     looks for the document before making another."""
     try:
-        status, made, _ = _post_new(p, claim["owner"], cur, content, client, store)
+        status, made, _ = _post_new(p, claim["owner"], cur, content, client, store, version)
     except Exception:  # noqa: BLE001 - no answer: unknown
         log.info("brindle: plan %s's save to the Library got no answer", p["id"], exc_info=True)
         return None
     if status == 200 and isinstance(made.get("id"), str):
-        _settle_save(db, p["id"], claim, doc_id=made["id"], local_rev=want, remote_rev=made.get("version"))
+        _settle_save(db, p["id"], claim, doc_id=made["id"], local_rev=cur["rev"], local_version=version,
+                     remote_rev=made.get("version"))
         return made["id"]
     if status < 500:
         log.info("brindle: the Library refused plan %s's save (HTTP %s)", p["id"], status)
@@ -1139,7 +1161,7 @@ def _make(db: DB, p: dict, claim: dict, cur: dict, content: dict, want: int, at:
     return None
 
 
-def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, want: int, at: float,
+def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, version: int | None, at: float,
                 client, store) -> str | None:
     """Post revision ``cur`` to the plan's private document as its new head."""
     base = claim["remote_rev"]
@@ -1147,20 +1169,22 @@ def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, want:
         if base is None:
             base = ad.api("GET", _path(doc_id), client=client, store=store).get("rev")
 
-        def write(tail: str, body: dict) -> tuple[int, dict]:
-            return ad._call("POST", _path(doc_id, tail), {"rev": base, **body}, client=client, store=store)
+        def write(body: dict) -> tuple[int, dict]:
+            return ad._call("POST", _path(doc_id, "/revisions"), {"rev": base, **body}, client=client, store=store)
 
-        status, resp, _ = _write_revision(write, cur, client)
+        status, resp, _ = _write_design(write, _content(cur), client, version)
     except Exception:  # noqa: BLE001 - offline: owed, and the next pass sends it
         log.info("brindle: couldn't save plan %s to the Library", plan_id, exc_info=True)
         _settle_save(db, plan_id, claim)
         return None
     if status == 200:
-        _settle_save(db, plan_id, claim, local_rev=want, remote_rev=resp.get("rev"))
+        _settle_save(db, plan_id, claim, local_rev=cur["rev"], local_version=version, remote_rev=resp.get("rev"))
         return doc_id
     log.info("brindle: the Library refused plan %s's save (HTTP %s)", plan_id, status)
-    # A stale head is read again by the next save; any other refusal waits before it.
-    _settle_save(db, plan_id, claim, remote_rev=None, refused_at=None if status == 409 else at)
+    # A stale head is read again by the next save. A conflicting approval number
+    # cannot be fixed by changing the base revision.
+    stale_head = status == 409 and resp.get("error") != "stale_plan_version"
+    _settle_save(db, plan_id, claim, remote_rev=None, refused_at=None if stale_head else at)
     return None
 
 
@@ -1173,7 +1197,7 @@ def save_owed(db: DB, *, client=None, store=None, now: float | None = None) -> i
     done = 0
     account = ...                   # read once, and only when an unshared plan owes an upload
     rows = db.conn.execute(
-        "SELECT p.id, p.library_doc_id, s.local_rev, s.refused_at, sh.doc_id AS shared FROM plans p"
+        "SELECT p.id, p.library_doc_id, s.local_rev, s.local_version, s.refused_at, sh.doc_id AS shared FROM plans p"
         " JOIN agents a ON a.id=p.root_id"
         " LEFT JOIN plan_library_saves s ON s.plan_id=p.id LEFT JOIN plan_shares sh ON sh.plan_id=p.id"
         f" WHERE p.state IN ({','.join('?' * len(SAVED_STATES))})"
@@ -1184,8 +1208,9 @@ def save_owed(db: DB, *, client=None, store=None, now: float | None = None) -> i
         if r["shared"] is not None:
             owed = r["library_doc_id"] != r["shared"]       # only named here: no upload
         else:
-            want = to_save(db, r["id"])
-            owed = (want is not None and (r["library_doc_id"] is None or r["local_rev"] != want)
+            want, version = _save_target(db, r["id"])
+            owed = (want is not None and (r["library_doc_id"] is None
+                                          or (r["local_rev"], r["local_version"]) != (want, version))
                     and (r["refused_at"] is None or r["refused_at"] < at - REFUSED_WAIT))
         if not owed:
             continue
@@ -1229,6 +1254,10 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
         doc_templates.require(db, p["id"], doc_templates.SHARE, sections, team, destination)
     cur = plan_docs.revision(db, p["id"])
     content = _content(cur)          # a plan the API would refuse takes no claim
+    kept = _saved(db, p["id"])
+    if kept and kept["owner"] == ent.sub and kept["library_doc_id"] and not link(db, p["id"]):
+        if save_private(db, p["id"], client=client, store=store, now=now) is None:
+            raise CreateInFlight("the latest plan has not reached your Library yet")
     with plan_docs.revision_guard(db, p["id"]), _creating_lock:
         # First: a share refused because this process's create is still out must not touch its claim.
         if p["id"] in _creating:
@@ -2174,15 +2203,37 @@ def as_built_write(write, body: dict, **marks) -> tuple[int, dict]:
     return status, resp
 
 
-def _write_revision(write, content: dict, client) -> tuple[int, dict, dict]:
-    sent = _payload(_content(content), client)
-    status, resp = write("/revisions", sent)
-    if _refused_section(status, resp, sent):
-        sent = _without_section(sent)
-        status, resp = write("/revisions", sent)
-        if status == 200:
-            _no_decision_section.add(_server_key(client))
+def _refused_plan_version(resp: dict, creating: bool) -> bool:
+    """Old Libraries expose only the top-level field, masking unknown names."""
+    detail = resp.get("detail")
+    if isinstance(detail, list) and detail:
+        return any(isinstance(e, dict) and e.get("type") == "extra_forbidden"
+                   and isinstance(e.get("loc"), list) and e["loc"][-1:] == ["plan_version"] for e in detail)
+    fields = (["design"], ["design.plan_version"], ["plan_version"]) if creating else (["<unknown>"], ["plan_version"])
+    return resp.get("error") == "invalid_request" and resp.get("fields") in fields
+
+
+def _write_design(write, content: dict, client, version: int | None, *, creating: bool = False) -> tuple[int, dict, dict]:
+    sent = _payload(content, client)
+    if type(version) is int and version > 0:
+        sent = {**sent, "plan_version": version}
+    dropped_section = False
+    while True:  # Each refusal can remove one optional field, in either order.
+        status, resp = write(sent)
+        if status == 422 and "plan_version" in sent and _refused_plan_version(resp, creating):
+            sent = {k: v for k, v in sent.items() if k != "plan_version"}
+        elif _refused_section(status, resp, sent):
+            sent = _without_section(sent)
+            dropped_section = True
+        else:
+            break
+    if dropped_section and status == 200:
+        _no_decision_section.add(_server_key(client))
     return status, resp, sent
+
+
+def _write_revision(write, content: dict, client) -> tuple[int, dict, dict]:
+    return _write_design(lambda body: write("/revisions", body), _content(content), client, None)
 
 
 def restore_revision(db: DB, p: dict, share: dict, old: dict, *, from_rev: int | None = None,
