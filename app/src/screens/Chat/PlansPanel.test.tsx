@@ -89,6 +89,24 @@ it("places the handover picker between Build and Release for an owned plan in th
     .toEqual(["Build", "Ask a teammate", "Release"]);
 });
 
+it("keeps an open plan's Mark shipped off what it last read once the plan can't be read again", async () => {
+  const { client } = mount({ prepare(client) {
+    const meta = client.meta.bind(client);
+    vi.spyOn(client, "meta").mockImplementation(async () => ({ ...await meta(), api_version: "1.1" }));
+    vi.spyOn(client, "account").mockResolvedValue({ subject: "me", org_id: "acme" } as Awaited<ReturnType<DaemonClient["account"]>>);
+    vi.mocked(client.doc).mockResolvedValue({ ...firstPlan, files: [], mentions: [], shared_with: [],
+      verdict: { approved: true }, design: { rev: 1, ownership: {
+        author: { id: "me" }, owner: { id: "me" }, can: { move: ["shipped"] },
+      } } });
+  } });
+  const panel = within(screen.getByTestId("plans-panel"));
+  fireEvent.click(await panel.findByRole("button", { name: firstPlan.title }));
+  const mark = await panel.findByRole<HTMLButtonElement>("button", { name: "Mark shipped" });
+  vi.mocked(client.doc).mockRejectedValue(new DaemonError("unavailable", "offline", 503));
+  await act(async () => libraryChanged());
+  await waitFor(() => expect(mark.disabled).toBe(true));
+});
+
 it("uses a channel plan link outside the loaded messages in both Plans and its Board", async () => {
   const repo = "/repo/search";
   const channel = { ...first, name: "Search", links: [{ kind: "repo", address: "example/search", repo_root: repo }] };

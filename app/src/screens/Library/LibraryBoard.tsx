@@ -21,10 +21,10 @@ import { useOpenRequests, type RequestsClient } from "../Chat/useOpenRequests";
 import { PlanRequest, planRequests, type PlanRequestClient } from "./PlanRequest";
 import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
 import { applyMove, asksTeammate, BOARD_STAGES, cardMove, changedAgo, isAsBuilt, isPlanDoc, latestRows, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type CardMove, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
-import { archiveCall, Face, PlanArchiveAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
+import { archiveCall, Face, ownPhase, PlanArchiveAction, PlanShipAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 import { ProposalCard } from "./ProposalCard";
 import { useLibraryChat, type LibraryChat } from "./useLibraryChat";
-import { isMine, nameOf, needsFooter, OwnerLine, OwnershipActions, partsOf, ShippedBy, showsOwner, type Ownership } from "./PlanOwnership";
+import { behindHere, isMine, nameOf, needsFooter, OwnerLine, OwnershipActions, partsOf, sharedInLibrary, ShippedBy, shipsHere, showsOwner, type Ownership } from "./PlanOwnership";
 import { BoardTaskWindow, type TaskClient, type TaskDraft } from "./BoardTaskWindow";
 import { givenName, useWho } from "./people";
 
@@ -323,6 +323,8 @@ export const localCardIds = (docs: AnalysisDoc[]) => new Set(docs.filter((d) => 
 
 type LibraryBoardProps = { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
   questionSource?: LibraryDocs;
+  /* The plans or their records are from before the Library last changed: being read again, or that failed. */
+  refreshing?: boolean;
   unavailable?: { id: string; title: string }[];
   taskClient?: TaskClient;
   taskRepo?(id: string): string | undefined;
@@ -363,7 +365,7 @@ const NO_INBOX: InboxItemDTO[] = [];
 const noStore = () => () => undefined;
 const BOTH = ["assignee", "sender"] as const;
 
-function Board({ docs, unavailable, localIds, queue, records: read, questionSource, folderOf, onOpen, archiveClient, ownership: means, ask, takes, order: ordering, channel, card: focus, part: focusPart, proposals: proposing, chat,
+function Board({ docs, refreshing, unavailable, localIds, queue, records: read, questionSource, folderOf, onOpen, archiveClient, ownership: means, ask, takes, order: ordering, channel, card: focus, part: focusPart, proposals: proposing, chat,
   taskClient, taskRepo, taskDraftState, onOpenTaskLink, refresh }: LibraryBoardProps & { chat: LibraryChat | null }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
   const who = useWho();
@@ -383,8 +385,13 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
   }, [focus]);
   const owned = (d: AnalysisDoc) => {
     const record = records.get(d.id);
-    const ownership = record?.design?.ownership;
-    const archive = archiveCall(d, archiveClient) ? <PlanArchiveAction doc={d} client={archiveClient} /> : undefined;
+    const unread = d.draft ? !!d.copy_unchecked : !(record && "design" in record) || !!record.stale;    // its Library copy isn't read yet, or couldn't be
+    // Shared by either read's word: the listing may be the last one kept, from before it was shared.
+    const shared = unread || sharedInLibrary(d) || (!!record && sharedInLibrary(record));
+    const stale = refreshing || !!record?.stale;     // no new mark from either button on what was read before
+    const { here, ownership } = shipsHere(ownPhase(d, archiveClient), record?.design?.ownership, shared, behindHere(record?.design?.rev, d.copy_rev));
+    const archive = here || archiveCall(d, archiveClient)
+      ? <span className="inline-flex flex-wrap items-center gap-1.5">{here && <PlanShipAction doc={d} client={archiveClient!} to={here} stale={stale} />}<PlanArchiveAction doc={d} client={archiveClient} /></span> : undefined;
     if (!means || !ownership) return { footer: archive };
     // Only an approved, building or shipped plan has an owner to show; any other keeps the actions `can` allows.
     const stage = stageOf(d.id, queue, record);
@@ -393,7 +400,7 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
       owner: approved ? <><OwnerLine ownership={ownership} viewer={means.viewer} /><ShippedBy ownership={ownership} viewer={means.viewer} /></> : undefined,
       mine: approved && isMine(ownership, means.viewer),
       footer: needsFooter(ownership, stage, means.request(d.id))
-        ? <><OwnershipActions key={d.id} docId={d.id} ownership={ownership} parts={partsOf(record?.design)} rev={record?.design?.rev} asBuilt={isAsBuilt(record)} means={means} approved={approved} tasks={record?.tasks} />{archive}</> : archive,
+        ? <><OwnershipActions key={d.id} docId={d.id} ownership={ownership} parts={partsOf(record?.design)} rev={record?.design?.rev} asBuilt={isAsBuilt(record)} means={means} approved={approved} tasks={record?.tasks} stale={stale} />{archive}</> : archive,
     };
   };
   const parts = (d: AnalysisDoc) => {

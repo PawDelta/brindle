@@ -486,7 +486,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
   );
 }
 
-type Listing = { state: "loading" } | { state: "loaded"; docs: AnalysisDoc[] } | { state: "unavailable"; error: string } | { state: "failed"; error: string };
+type Listing = { state: "loading" } | { state: "loaded"; docs: AnalysisDoc[]; asked: string } | { state: "unavailable"; error: string } | { state: "failed"; error: string };
 const EMPTY_DOCS: AnalysisDoc[] = [];
 const EMPTY_QUEUE: Queue = new Map();
 const NO_FOLDERS: FolderGroup[] = [];
@@ -639,7 +639,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
       (got) => {
         if (!live || !signIn.current()) return;
         if (got.docs.length) recordReads.current.set(got.docs, { asked, read: readRecords(got.docs, asked) });
-        setListing({ state: "loaded", docs: got.docs });
+        setListing({ state: "loaded", docs: got.docs, asked });
         learn(got.docs.flatMap((d) => (d.scope ? [d.scope] : [])));
       },
       (e: unknown) => live && signIn.current() && setListing((last) => notEntitled(e)
@@ -693,19 +693,22 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
   const localIds = useMemo(() => localCardIds(docs), [docs]);
   /* What each listed design's detail says (its review, its plan's tasks, its folder): read once per
      listing, and again after a change in the sidebar. */
-  const [{ records, recordedDocs }, setRecords] = useState(() => ({ records: new Map<string, DesignRecord>(), recordedDocs: EMPTY_DOCS }));
+  const [{ records, recordedDocs, recordsAsked }, setRecords] = useState(() => ({ records: new Map<string, DesignRecord>(), recordedDocs: EMPTY_DOCS, recordsAsked: "" }));
   useEffect(() => {
     let live = true;
-    if (docs.length === 0) { setRecords({ records: new Map(), recordedDocs: docs }); return; }
+    if (docs.length === 0) { setRecords({ records: new Map(), recordedDocs: docs, recordsAsked: generation.current }); return; }
     // The listing's own read, once and only at the changes it was asked at; read again after a later
     // change (the same listing, or one answered the same).
     const early = recordReads.current.get(docs);
     recordReads.current.delete(docs);
-    (early?.asked === generation.current ? early.read : readRecords(docs, generation.current)).then((got) => live && signIn.current() && setRecords({ records: got, recordedDocs: docs }));
+    const asked = generation.current;
+    (early?.asked === asked ? early.read : readRecords(docs, asked)).then((got) => live && signIn.current() && setRecords({ records: got, recordedDocs: docs, recordsAsked: asked }));
     return () => {
       live = false;
     };
   }, [readRecords, docs, changes, signIn]);
+  // From before the last change until both are read again, and after a listing that failed.
+  const refreshing = listing.state !== "loaded" || listing.asked !== generation.current || recordedDocs !== docs || recordsAsked !== generation.current;
   // Who owns each approved shared plan, and the board's actions on it, from a daemon that has the routes.
   // Its requests and replies are kept here, by document, so a card changing column or a re-listed board keeps them.
   const ownership = useOwnership(client, repo, (id) => records.get(id)?.design?.ownership);
@@ -925,7 +928,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
         />
       )}
       {boardShown && (
-        <LibraryBoard docs={shown} unavailable={unavailable} localIds={localIds} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed} archiveClient={client}
+        <LibraryBoard docs={shown} refreshing={refreshing} unavailable={unavailable} localIds={localIds} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed} archiveClient={client}
           takes={ask && "chatRequests" in client && "chatAct" in client ? client as unknown as DaemonClient : null}
           questionSource={filteredListing ? fullLibrary : { docs: recordedDocs, records }}
           taskClient={client} taskDraftState={taskDraftState} taskRepo={(id) => inRepo ?? placements.get(id)?.repo ?? undefined} onOpenTaskLink={onOpenTaskLink} refresh={refresh}
