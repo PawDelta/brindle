@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import shutil
+import sys
 import threading
 import time
 from dataclasses import replace
@@ -13,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, airgap, git, pr_review, providers, tmux, workspaces
+from brindle import agents, airgap, git, pr_review, providers, spawn, tmux, workspaces
 from brindle.db import Agent
 
 SECRET = "ghp_" + "a1B2" * 9
@@ -370,6 +371,54 @@ def test_large_pr_test_inventory_fits_the_codex_launch(repo, review, tmp_path, m
 
     monkeypatch.setattr(agents, "spawn", build_launch)
     assert review("approve", head=head).approved
+
+
+def test_review_scratch_probe_leaves_pinned_checkout_pristine(db, repo, review, monkeypatch):
+    fake_spawn = agents.spawn
+    probes = []
+    head = _change(repo, "tests/conftest.py", """\
+from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture
+def source():
+    return Path(__file__).parents[1] / 'on-pr'
+""")
+
+    def run_probe(db, ws, profile, *, prompt, **kw):
+        tree = Path(ws.path)
+        directory = next((Path(part) for part in prompt.split("`")
+                          if part.startswith(str(tree.parent) + os.sep)), None)
+        assert directory is not None and not directory.is_relative_to(tree)
+        copy = directory / "checkout"
+        shutil.copytree(tree, copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        probe = copy / "tests" / "test_probe.py"
+        probe.write_text("def test_probe(source):\n    assert source.read_text() == 'on-pr'\n", encoding="utf-8")
+        probes.append((directory, probe))
+        result = spawn.action([sys.executable, "-m", "pytest", "-q", str(probe)], cwd=copy,
+                              env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}, no_terminal=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert git.head(tree) == head
+        assert not git.dirty_files(tree)
+        assert not pr_review._ignored_files(tree)
+        if len(probes) == 2:
+            shutil.rmtree(copy)
+        return fake_spawn(db, ws, profile, prompt=prompt, **kw)
+
+    monkeypatch.setattr(agents, "spawn", run_probe)
+    assert review("approve", head=head).approved
+    assert _left_behind(db, repo, review.seen) == (None, False, False)
+    (retained_directory, retained_probe), = probes
+    assert retained_probe.is_file()
+
+    assert review("approve", head=head).approved
+    assert _left_behind(db, repo, review.seen) == (None, False, False)
+    _, (cleaned_directory, _) = probes
+    assert not cleaned_directory.parent.exists()
+    assert retained_probe.is_file()
+    shutil.rmtree(retained_directory.parent)
 
 
 @pytest.mark.parametrize("mode", ["silent", "edits", pytest.param("crash", marks=pytest.mark.variant(
