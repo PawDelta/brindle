@@ -9,7 +9,8 @@
       "status": 200,
       "body": {
         "enabled": true,
-        "low": false
+        "low": false,
+        "manual": false
       }
     }
   },
@@ -4304,7 +4305,8 @@
       "status": 200,
       "body": {
         "enabled": true,
-        "low": true
+        "low": true,
+        "manual": false
       }
     }
   },
@@ -4320,7 +4322,8 @@
       "status": 200,
       "body": {
         "enabled": false,
-        "low": true
+        "low": true,
+        "manual": false
       }
     }
   },
@@ -8615,7 +8618,8 @@
       "status": 200,
       "body": {
         "enabled": false,
-        "low": true
+        "low": true,
+        "manual": false
       }
     }
   },
@@ -8629,7 +8633,8 @@
       "status": 200,
       "body": {
         "enabled": true,
-        "low": true
+        "low": true,
+        "manual": false
       }
     }
   },
@@ -8734,7 +8739,8 @@
       "status": 200,
       "body": {
         "enabled": false,
-        "low": true
+        "low": true,
+        "manual": false
       }
     }
   },
@@ -13029,7 +13035,8 @@
       "status": 200,
       "body": {
         "enabled": false,
-        "low": true
+        "low": true,
+        "manual": false
       }
     }
   },
@@ -17318,7 +17325,8 @@
       "status": 200,
       "body": {
         "enabled": true,
-        "low": false
+        "low": false,
+        "manual": false
       }
     }
   }

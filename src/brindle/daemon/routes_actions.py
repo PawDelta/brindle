@@ -514,7 +514,7 @@ def _token_saving_forecasts(ws: Workspace, root: Agent) -> tuple[list, set[str]]
                                  saving=saving), saving
 
 
-def _token_saving_reply(ws: Workspace, enabled: bool, read: tuple[list, set[str]]) -> Any:
+def _token_saving_reply(db: DB, ws: Workspace, enabled: bool, read: tuple[list, set[str]]) -> Any:
     """``low``: a plan is at its limit and saving would apply, so the switch is offered."""
     from brindle import config
     from brindle.service.dto import SessionTokenSavingDTO
@@ -522,32 +522,48 @@ def _token_saving_reply(ws: Workspace, enabled: bool, read: tuple[list, set[str]
     forecasts, saving = read
     low = config.load_repo_config(ws.repo_root).make_it_last and bool(
         autopilot.saving_cycles(f for f in forecasts if f.provider in saving))
-    return SessionTokenSavingDTO(enabled=enabled, low=low).to_json()
+    return SessionTokenSavingDTO(enabled=enabled, low=low, manual=db.manual_token_saving()).to_json()
+
+
+def _read_token_saving(db: DB, root: Agent, ws: Workspace, *, restored: bool = False) -> Any:
+    from brindle import keystore
+
+    enabled = db.session_token_saving(root.id)
+    try:
+        with keystore.no_prompts():
+            return _token_saving_reply(db, ws, enabled, _token_saving_forecasts(ws, root))
+    except Exception as exc:  # an unavailable forecast must not hide manual saving
+        log.warning("Token saving forecast unavailable (%s)", type(exc).__name__)
+        # Keep a just-restored session switch visible without claiming a new low-quota reading.
+        reply = {"enabled": enabled, "low": restored}
+        with contextlib.suppress(OSError, ValueError):
+            reply["manual"] = db.manual_token_saving()
+        return reply
 
 
 def session_token_saving(db: DB, params: dict, body: Body) -> Any:
-    from brindle import keystore
-
-    root, ws = _token_saving_session(db, params["root"])
-    with keystore.no_prompts():   # re-read on every usage reading: a background read
-        read = _token_saving_forecasts(ws, root)
-    return _token_saving_reply(ws, db.session_token_saving(root.id), read)
+    return _read_token_saving(db, *_token_saving_session(db, params["root"]))
 
 
 def put_session_token_saving(db: DB, params: dict, body: Body) -> Any:
-    from brindle.service.dto import SessionTokenSavingDTO
-
+    """Change either global manual saving or this session's automatic saving."""
     root, ws = _token_saving_session(db, params["root"])
+    if "manual" in body:
+        if "enabled" in body:
+            raise ServiceError("invalid", "Choose one saving setting at a time")
+        # Guard checks the caller. The settings writer also refuses writes
+        # from an agent process, so report that refusal instead of a false success.
+        if os.environ.get("BRINDLE_AGENT_ID"):
+            raise ServiceError("forbidden", "Agents cannot change personal settings", 403)
+        db.set_manual_token_saving(_get(body, "manual", bool, required=True))
+        return _read_token_saving(db, root, ws)
     if not _get(body, "enabled", bool, required=True):
         # Turning off records the windows forecast to run short, so those are needed first.
         read = _token_saving_forecasts(ws, root)
-        return _token_saving_reply(ws, autopilot.set_session_token_saving(db, root.id, False, read[0]), read)
-    enabled = autopilot.set_session_token_saving(db, root.id, True)
-    try:
-        return _token_saving_reply(ws, enabled, _token_saving_forecasts(ws, root))
-    except Exception:  # noqa: BLE001 - saving is back on; an unknown forecast keeps the switch shown
-        log.exception("forecast for %s's token saving failed", root.id)
-        return SessionTokenSavingDTO(enabled=enabled, low=True).to_json()
+        enabled = autopilot.set_session_token_saving(db, root.id, False, read[0])
+        return _token_saving_reply(db, ws, enabled, read)
+    autopilot.set_session_token_saving(db, root.id, True)
+    return _read_token_saving(db, root, ws, restored=True)
 
 
 def switch_session_provider(db: DB, params: dict, body: Body) -> Any:

@@ -290,8 +290,8 @@ def _park(db: DB, h: Handover, now: float) -> str | None:
 def replacement(db: DB, agent: Agent, ws: Workspace, after: list[str], *, provider: str | None = None) -> str | None:
     """The cascade's best runnable profile for ``agent``'s task, on none of
     the providers ``after`` (the profiles it ran on) used, as a fresh assign
-    of it would be checked (the repo's policy included)."""
-    from brindle import agents, autopilot, budget, cascade, policy as pol, profiles, provider_homes, session_switch
+    of it would be checked (the repo's policy and manual token saving included)."""
+    from brindle import agents, autopilot, budget, cascade, model_choice, policy as pol, profiles, provider_homes, session_switch
     from brindle.config import load_repo_config
 
     cfg = load_repo_config(ws.repo_root)
@@ -323,12 +323,13 @@ def replacement(db: DB, agent: Agent, ws: Workspace, after: list[str], *, provid
     # The budgets a fresh assign by its supervisor would be held to (task, goal, month, the org's).
     gate = budget.Gate(db, cfg, ws.repo_root, agent.parent_id)
     pin = provider or session_switch.routing_pin(db, agent.parent_id)
-    from brindle import model_choice
-
-    return cascade.workers(cfg, ws.repo_root, tier, gate=gate, after=after, policy=refusal, agent=agent.agent,
-                           standing_fable=model_choice.standing_fable(db, ws.repo_root, tier, agent.id),
-                           availability=role_availability if agent.agent else None,
-                           **({"provider": pin} if pin else {})).first
+    defer = None if autopilot.tier_locked(cfg, tier, agent.agent) \
+        else autopilot.manual_saving(db, ws.repo_root, resolved.get)
+    found = cascade.workers(cfg, ws.repo_root, tier, gate=gate, after=after, policy=refusal, agent=agent.agent,
+                            standing_fable=model_choice.standing_fable(db, ws.repo_root, tier, agent.id),
+                            availability=role_availability if agent.agent else None, full=defer is not None,
+                            **({"provider": pin} if pin else {}))
+    return next(iter(found.saving(defer)), None)
 
 
 def _tier(agent: Agent, cfg, ws: Workspace) -> str:
