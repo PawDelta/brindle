@@ -1223,7 +1223,7 @@ def close_exited(db: DB, repo_root: str | None = None) -> list[Agent]:
 def send(db: DB, agent_id: str, message: str, typed: bool = False) -> str:
     """Send the person's message to an agent (queued until it's idle).
     ``typed``: the app watched them key it in."""
-    return agents.send_message(db, agent_id, message, person=True, typed=typed)
+    return agents.send_message(db, agent_id, message, person=True, typed=typed, answer_complete=True)
 
 
 def merge(db: DB, ws: Workspace, squash: bool = False) -> str:

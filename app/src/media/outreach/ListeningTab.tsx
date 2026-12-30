@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CARD, PlatformMark, SectionHead } from "../parts";
+import { LIST, PlatformMark, SectionHead } from "../parts";
 import { ArrowUpRightIcon } from "../icons";
 import { ItemDraft, type Act } from "./act";
 import { BookIcon, FollowsIcon } from "./icons";
@@ -13,9 +13,9 @@ import type { Lead, Past, Search } from "./types";
 
 function SearchChips({ searches }: { searches: Search[] }) {
   return (
-    <ul aria-label="Searches" className="mb-s4 flex flex-wrap gap-2">
+    <ul aria-label="Searches" className="mb-s4 flex flex-wrap gap-x-5 gap-y-1.5">
       {searches.map((s) => (
-        <li key={s.id} className="flex items-center gap-2 rounded-[var(--m-r-sm)] bg-surface-2 px-3.5 py-1.5 text-[13px] text-ink-2">
+        <li key={s.id} className="flex items-center gap-2 text-[13px] text-ink-2">
           <span className="flex items-center gap-1">{s.platforms.map((p) => <PlatformMark key={p} platform={p} size={14} />)}</span>
           {s.text}
         </li>
@@ -35,13 +35,7 @@ function LeadRow({ lead, selected, onSelect }: { lead: Lead; selected: boolean; 
       onSelect={onSelect}
       tail={
         <>
-          {lead.held ? (
-            <span className="text-ink-2">{lead.found}</span>
-          ) : lead.cold ? (
-            <span className="rounded-full bg-surface-2 px-2.5 py-0.5 text-xs text-ink-2">{lead.found}</span>
-          ) : (
-            <span>{lead.found}</span>
-          )}
+          <span>{lead.found}</span>
           {lead.held ? (
             <span className="flex w-16 items-center justify-end gap-2 text-ink" data-held><span aria-hidden className="size-1.5 rounded-full bg-sap" />Held</span>
           ) : sends ? (
@@ -89,8 +83,8 @@ export function ListeningTab({ leads, searches, setAside, act }: { leads: Lead[]
   const section = (name: string, items: Lead[]) =>
     items.length > 0 && (
       <section aria-label={name} className="mb-s4">
-        <div className="pb-3"><SectionHead count={items.length}>{name}</SectionHead></div>
-        <ul className={`${CARD} space-y-0.5 p-2`}>{items.map((l) => <LeadRow key={l.id} lead={l} selected={l.id === selected?.id} onSelect={() => setPicked(l.id)} />)}</ul>
+        <div className="pb-2"><SectionHead count={items.length}>{name}</SectionHead></div>
+        <ul className={LIST}>{items.map((l) => <LeadRow key={l.id} lead={l} selected={l.id === selected?.id} onSelect={() => setPicked(l.id)} />)}</ul>
       </section>
     );
   return (

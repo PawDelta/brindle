@@ -6,7 +6,7 @@ import { shortcut } from "../lib/platform";
 import type { MediaView } from "../routes";
 import { useMediaStoreChanging } from "./enabled";
 import { ACCOUNTS, NAV_COUNTS, SOURCES, TODAY } from "./fixtures";
-import { AtIcon, CalendarIcon, LayersIcon, PenIcon, RepliesIcon, SearchGlyph, SettingsIcon, SparkleIcon, TodayNavIcon } from "./icons";
+import { AtIcon, CalendarIcon, LayersIcon, PenIcon, RepliesIcon, SearchGlyph, SettingsIcon, SetupNavIcon, TodayNavIcon } from "./icons";
 import { LAUNCH } from "./launch/fixtures";
 import { LaunchNavIcon, ResultsNavIcon } from "./launch/icons";
 import type { LaunchPost } from "./launch/model";
@@ -151,7 +151,7 @@ function MediaSearch({ client, onView }: { client?: DaemonClient; onView(view: M
 
 /* Set up is in the list only while it is open (it is the first run, or Add account's page). A paused account's page
    belongs to Accounts, and Settings opens the Team page (whose own Settings link goes on to the app's settings). */
-const SETUP_NAV = { id: "setup" as MediaView, label: "Set up", icon: SparkleIcon };
+const SETUP_NAV = { id: "setup" as MediaView, label: "Set up", icon: SetupNavIcon };
 
 export function MediaSidebar({ client, view, draftCount, onView, onDev }: {
   client?: DaemonClient; view: MediaView; draftCount?: number;

@@ -21,8 +21,9 @@ import type { MediaSource, MediaAccount, TodayData } from "../media/types";
 import type { OfficialAccount } from "../media/connect/officialConnect";
 import { checkedAt, normalizePostUrl, releaseLaunch, type StoredLaunch, type StoredResults } from "../media/launch/model";
 import type { LaunchFields, MadeLaunch, TellReply } from "../media/launch/made";
-import type { MediaCustomerInsightsDTO } from "../api/schema";
+import type { MediaAnalyticsDTO, MediaCustomerInsightsDTO } from "../api/schema";
 import { INSIGHTS as MEDIA_INSIGHTS } from "../media/insights/fixtures";
+import { ANALYTICS as MEDIA_ANALYTICS } from "../media/insights/analyticsFixture";
 import { needsCountConsent, type ActivePingStatus } from "../api/activePing";
 import { DaemonClient, fromBase64, toBase64, type GithubConnection, type LiveDocState, type Plan, type RoutingGoalDTO, type RoutingWeights } from "../api/client";
 import { liveReviewGate } from "../api/liveReview";
@@ -70,7 +71,7 @@ import { threadKey } from "../store/chat";
 import type { AgentDefinition, DefinitionDisposition, DefinitionSave } from "../api/client";
 import { hunksOf, parseDiff } from "../screens/Branch/parseDiff";
 import type { AnalysisDoc, ChatSlackState, DocFormat, DocFormatView, TeamRulesDTO } from "../api/client";
-import type { AccountInfo, ConnectionReady, Cost, DebugEntry, ProviderConnection, DebugState, Diff, DoctorCheck, KbHit, KbSource, KeyInfo, KindExtras, Meta, NativeLead, PreflightItem, ProfileDetail, ProviderInstalled, Repo, RoutingPut, RoutingScope, RulePackInfo, Usage, UserSettings } from "../api/client";
+import type { AccountInfo, CodingToolDTO, ConnectionReady,Cost, DebugEntry, ProviderConnection, DebugState, Diff, DoctorCheck, KbHit, KbSource, KeyInfo, KindExtras, Meta, NativeLead, PreflightItem, ProfileDetail, ProviderInstalled, Repo, RoutingPut, RoutingScope, RulePackInfo, Usage, UserSettings } from "../api/client";
 
 export const BASE_URL = "http://127.0.0.1:47321";
 export const TOKEN = "test-token";
@@ -181,6 +182,8 @@ export interface DaemonData {
      person's own settings that are not a repo's. A PATCH with a value the
      engine doesn't know is refused (400). */
   userSettings: UserSettings;
+  /* GET and PATCH /coding-tools (routes_coding_tools): none when left out. */
+  codingTools?: CodingToolDTO[];
   /* The supervisor CLI the person last picked (config.supervisor_pick, ~/.brindle/config.json
      `supervisor`): a provider-less start prefers it after the routing's supervisor choice. */
   supervisorPick?: string | null;
@@ -3430,6 +3433,7 @@ export class FakeDaemon {
   mediaTell?: (sentence: string) => TellReply;
   mediaLaunchOfferDecisions: string[] = [];
   mediaInsights: MediaCustomerInsightsDTO = structuredClone(MEDIA_INSIGHTS);
+  mediaAnalytics: MediaAnalyticsDTO = structuredClone(MEDIA_ANALYTICS);
   mediaResults: StoredResults = {
     receipts: { dateLabel: "", today: "", sends: [], caps: [], resetAt: "" },
     digest: null,
@@ -3931,6 +3935,7 @@ export class FakeDaemon {
       return json({ offers: this.mediaToday.launchOffers ?? [] });
     }
     if (method === "GET" && path === "/media/insights") return json(this.mediaInsights);
+    if (method === "GET" && path === "/media/analytics") return json(this.mediaAnalytics);
     if (method === "GET" && path === "/media/results") {
       return json(this.mediaOn ? this.mediaResults : {
         receipts: { ...this.mediaResults.receipts, sends: [], caps: [] }, digest: null,
@@ -4346,6 +4351,8 @@ export class FakeDaemon {
       return error("not_found", `no route PUT ${path}`, 404);
     }
     if (method === "PATCH") {
+      const tool = this.data.codingTools?.find((t) => path === `/coding-tools/${t.name}`);
+      if (tool) return json(Object.assign(tool, body as object));
       if (path === "/config") return this.patchConfig((body ?? {}) as Record<string, unknown>);
       if (path === "/user-settings") return this.patchUserSettings((body ?? {}) as Record<string, unknown>);
       return error("not_found", `no route PATCH ${path}`, 404);
@@ -4587,6 +4594,7 @@ export class FakeDaemon {
       // routes_read.read_file: {path, content, base}, base being the blob sha the PUT takes.
       return json({ path: query.path, content, base: fakeBlob(content) });
     }
+    if (path === "/coding-tools") return json({ tools: (d.codingTools ?? []).map((t) => ({ ...t })) });
     if (path === "/providers/installed") {
       if (this.failNextDetects > 0) {
         this.failNextDetects--;

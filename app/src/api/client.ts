@@ -84,6 +84,7 @@ import type {
   GoalDTO,
   InboxItemDTO,
   LibraryFolderDTO,
+  MediaAnalyticsDTO,
   MediaCustomerInsightsDTO,
   MediaDraftDTO,
   MediaLaunchPostActionDTO,
@@ -1642,6 +1643,20 @@ export interface UserSettings {
   /* Whether a saved agent's instructions go to Claude Haiku for review: null until the person has said. */
   definition_review?: "on" | "off" | null;
 }
+
+/* GET /coding-tools: one declarative coding CLI and what the person chose for it
+   (`auth` null: not set up). PATCH /coding-tools/{name} takes a CodingToolChange. */
+export interface CodingToolDTO {
+  name: string;
+  title: string;
+  allowed_auth: string[];
+  /* It asks to trust brindle's worktrees before it runs there. */
+  worktree_consent: boolean;
+  auth: string | null;
+  trust_worktree: boolean;
+}
+
+export type CodingToolChange = { auth?: string; trust_worktree?: boolean };
 
 /* GET and PUT /debug (staff-only debug logging, owner decision): whether
    this account is staff, and whether debug logs upload to brindle. Only
@@ -3866,6 +3881,15 @@ export class DaemonClient {
     return this.patch<UserSettings>("/user-settings", body);
   }
 
+  /* The declarative coding CLIs and the person's setup of each (routes_coding_tools.py). */
+  codingTools() {
+    return this.get<{ tools: CodingToolDTO[] }>("/coding-tools");
+  }
+
+  patchCodingTool(name: string, change: CodingToolChange) {
+    return this.patch<CodingToolDTO>(`/coding-tools/${encodeURIComponent(name)}`, change);
+  }
+
   debug(appVersion?: string) {
     return this.get<DebugState>("/debug", appVersion ? { app_version: appVersion } : undefined);
   }
@@ -4458,6 +4482,10 @@ export class DaemonClient {
 
   mediaInsights() {
     return this.get<MediaCustomerInsightsDTO>("/media/insights");
+  }
+
+  mediaAnalytics(range: { from: string; to: string; platform?: string }) {
+    return this.get<MediaAnalyticsDTO>("/media/analytics", range);
   }
 
   mediaResults(week?: string, delivery?: string) {

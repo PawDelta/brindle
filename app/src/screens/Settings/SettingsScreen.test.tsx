@@ -615,6 +615,17 @@ describe("settings screen", () => {
     await waitFor(() => expect(deletes()).toContain("/keys/REVIEW_KEY"));
   });
 
+  it("providers: a half-typed key never follows you to the neighbouring provider", async () => {
+    const unset = (name: string) => ({ name, set: false, last4: "", status: null, checked_at: null });
+    setup({ config: { user: {}, repo: {}, local: {}, keys: [unset("MISTRAL_API_KEY"), unset("GROQ_API_KEY")] } }, { tab: "providers" });
+    fireEvent.click(await screen.findByRole("button", { name: /More providers/ }));
+    const [first, second] = screen.getAllByTestId(/^other-key-/);
+    fireEvent.click(first);
+    fireEvent.change(screen.getByLabelText("Paste your key"), { target: { value: "sk-for-the-first" } });
+    fireEvent.click(second);
+    expect(screen.getByLabelText<HTMLInputElement>("Paste your key").value).toBe("");
+  });
+
   it("providers: a managed cloud shows its policy and offers no writes the engine refuses", async () => {
     setup({ connections: { claude: { method: "cloud", managed: "Company account", cloud: "vertex", login: { valid: false, expired: true, expires_at: null } } } }, { tab: "providers" });
     const row = within(await screen.findByTestId("provider-claude"));
@@ -721,6 +732,38 @@ describe("settings screen", () => {
     await waitFor(() => expect(screen.getByTestId("provider-antigravity").getAttribute("data-state")).toBe("signed_out"));
     expect(daemon.installs).toEqual(["opencode", "antigravity", "antigravity"]);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("providers: a declarative coding tool is set up in its row, never signed in to, even before its setup is read: its choices are saved as picked and alone don't read as ready", async () => {
+    // The rows arrive first, and the setup read then fails.
+    let fail: (e: Error) => void = () => undefined;
+    const read = vi.spyOn(DaemonClient.prototype, "codingTools").mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    const { daemon } = setup(
+      {
+        providers: [...freshProviders(), { provider: "gemini", name: "Gemini CLI", state: "installed", path: "/usr/local/bin/gemini", version: "0.74.1", signed_in: null, installs: [] }],
+        codingTools: [{ name: "gemini", title: "Gemini CLI", allowed_auth: ["api_key", "cloud"], worktree_consent: true, auth: null, trust_worktree: false }],
+      },
+      { tab: "providers" },
+    );
+    const row = await screen.findByTestId("provider-gemini");
+    const signIn = () => within(row).queryByRole("button", { name: "Sign in to Gemini CLI" });
+    expect(signIn()).toBeNull();
+    await act(async () => fail(new Error("engine busy")));
+    expect(signIn()).toBeNull();
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Try again" }));
+    fireEvent.click(await within(row).findByRole("button", { name: "Set up Gemini CLI" }));
+    read.mockRestore();
+    const trust = within(row).getByRole("switch", { name: /trust its own worker folders/ });
+    expect(trust.getAttribute("aria-checked")).toBe("false");
+    expect(within(row).queryByTestId("sign-in-flow")).toBeNull();
+    fireEvent.change(within(row).getByRole("combobox", { name: "Sign-in type" }), { target: { value: "cloud" } });
+    await waitFor(() => expect((trust as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(trust);
+    await waitFor(() => expect(trust.getAttribute("aria-checked")).toBe("true"));
+    expect((within(row).getByRole("combobox", { name: "Sign-in type" }) as HTMLSelectElement).value).toBe("cloud");
+    // No credential is known (signed_in: null), so the saved choices show without the ready mark.
+    expect(within(row).queryByText("✓")).toBeNull();
+    expect(daemon.requests.filter((r) => r.method === "PATCH" && r.path === "/coding-tools/gemini").map((r) => r.body)).toEqual([{ auth: "cloud" }, { trust_worktree: true }]);
   });
 
   it("providers: Sign in runs the CLI's own login in the browser-first card, and the row reads signed in after", async () => {

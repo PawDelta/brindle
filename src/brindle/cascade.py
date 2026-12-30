@@ -384,7 +384,8 @@ def workers(cfg, repo_root: str, tier: str, *, gate=None, ceiling: str | None = 
             weights: dict | None = None, policy: Callable[[str], str | None] | None = None,
             full: bool = False, agent: str | None = None,
             provider: str | None = None,
-            availability: Callable[[str], str | None] | None = None) -> Result:
+            availability: Callable[[str], str | None] | None = None,
+            standing_fable: bool = False) -> Result:
     """The cascade for a worker of ``tier``: what ``autopilot.eligible``
     checks for its own tier, over the whole pool, plus the assignment
     policy (``policy``: why it refuses a profile for this task, as a fresh
@@ -404,7 +405,7 @@ def workers(cfg, repo_root: str, tier: str, *, gate=None, ceiling: str | None = 
     def why_not(name: str) -> str | None:
         if name in rule.get("avoid", []):
             return f"Avoid rule for {tier}, skipped {name}"
-        if not cfg.routing_allows(name, design_heavy):
+        if not cfg.routing_allows(name, design_heavy, standing_fable=standing_fable):
             return f"Fable is reserved for design-heavy tasks, skipped {name}"
         why = availability(name) if availability is not None else autopilot._unavailable(name, cfg, repo_root, gate, tier)
         if why is None and policy is not None and (no := policy(name)):

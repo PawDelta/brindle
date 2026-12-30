@@ -350,7 +350,8 @@ def test_a_version_probe_that_failed_is_asked_again(tmp_path, monkeypatch):
     monkeypatch.setattr(pidctl, "WINDOWS", True)
     exe = tmp_path / "claude.exe"
     exe.write_text("")
-    answers = [OSError("busy"), subprocess.CompletedProcess([], 0, "2.1.139 (Claude Code)", "")]
+    answers = [OSError("busy"), subprocess.CompletedProcess([], 1, "2.1.139", ""),
+               subprocess.CompletedProcess([], 0, "2.1.139 (Claude Code)", "")]
 
     def read(argv, **kw):
         answer = answers.pop(0)
@@ -360,6 +361,7 @@ def test_a_version_probe_that_failed_is_asked_again(tmp_path, monkeypatch):
 
     monkeypatch.setattr(spawn, "read", read)
     assert providers_install.probe_version(str(exe)) is None
+    assert providers_install.probe_version(str(exe)) is None     # a failed run's version doesn't count
     assert providers_install.probe_version(str(exe)) == "2.1.139"     # else no launch until the file changed
 
 

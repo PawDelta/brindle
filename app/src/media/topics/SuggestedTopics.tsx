@@ -3,8 +3,7 @@ import { DaemonError } from "../../api/errors";
 import type { MediaTopicDecisionDTO, MediaTopicsDTO } from "../../api/schema";
 import { StoreContext } from "../../store/useStore";
 import { machine } from "../../lib/platform";
-import { SparkleIcon, TagIcon } from "../icons";
-import { MediaCard, SectionHead } from "../parts";
+import { button, EMPTY, LIST, quiet, ROW_PAD, SectionHead } from "../parts";
 import { PLATFORM_NAMES, type Platform } from "../types";
 
 type Decide = (id: string, decision: MediaTopicDecisionDTO["decision"]) => Promise<void>;
@@ -52,23 +51,20 @@ export function SuggestedTopics({ suggestions, onDecide, onDraft }: MediaTopicsD
     }
   };
   return (
-    <MediaCard as="section" aria-label="Suggested topics" className="mt-s4 px-s3 py-s2">
-      <SectionHead>Suggested topics</SectionHead>
+    <section aria-label="Suggested topics" className="mt-s4">
+      <div className="pb-2"><SectionHead>Suggested topics</SectionHead></div>
       {suggestions.length === 0 ? (
-        <p className="mt-s1 text-sm text-ink-3">No suggestions yet.</p>
+        <p className={EMPTY}>No suggestions yet.</p>
       ) : (
-        <ol className="mt-s1 divide-y divide-line">
+        <ol className={LIST}>
           {suggestions.map(({ id, title, reason, choices, decision }) => {
             const platform = PLATFORM_NAMES[choices.platform as Platform] ?? choices.platform;
             const drafting = busy === id;
             const notice = notices[id];
             return (
-              <li key={id} className="flex items-start gap-3 py-3 last:pb-0">
-                <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-xl bg-canvas text-ink-2">
-                  <TagIcon size={16} />
-                </span>
+              <li key={id} className={`flex items-center gap-4 ${ROW_PAD}`}>
                 <div className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-s2 gap-y-0.5">
-                  <p className="min-w-0 break-words text-sm font-medium">{title}</p>
+                  <p className="min-w-0 break-words text-sm font-medium leading-5">{title}</p>
                   <span className="text-xs text-ink-3">{platform} · <span className="capitalize">{choices.format}</span></span>
                   <p className="basis-full break-words text-[13px] leading-5 text-ink-3">{reason}</p>
                   {notice && (
@@ -79,16 +75,16 @@ export function SuggestedTopics({ suggestions, onDecide, onDraft }: MediaTopicsD
                 </div>
                 {decision === "accepted" ? (
                   onDraft && (
-                    <button type="button" className="btn btn-secondary shrink-0 gap-1.5" disabled={busy !== null}
+                    <button type="button" className={`${button} shrink-0`} disabled={busy !== null}
                       onClick={() => void run(id, true, () => onDraft(id))}>
-                      <SparkleIcon size={14} />{drafting ? `Drafting on your ${machine()}…` : "Draft this"}
+                      {drafting ? `Drafting on your ${machine()}…` : "Draft this"}
                     </button>
                   )
                 ) : (
                   onDecide && (
                     <div className="flex shrink-0 items-center gap-1">
-                      <button type="button" className="btn btn-quiet" disabled={busy !== null} onClick={() => void run(id, false, () => onDecide(id, "dismissed"))}>Dismiss</button>
-                      <button type="button" className="btn btn-secondary" disabled={busy !== null} onClick={() => void run(id, false, () => onDecide(id, "accepted"))}>Accept</button>
+                      <button type="button" className={quiet} disabled={busy !== null} onClick={() => void run(id, false, () => onDecide(id, "dismissed"))}>Dismiss</button>
+                      <button type="button" className={button} disabled={busy !== null} onClick={() => void run(id, false, () => onDecide(id, "accepted"))}>Accept</button>
                     </div>
                   )
                 )}
@@ -97,6 +93,6 @@ export function SuggestedTopics({ suggestions, onDecide, onDraft }: MediaTopicsD
           })}
         </ol>
       )}
-    </MediaCard>
+    </section>
   );
 }

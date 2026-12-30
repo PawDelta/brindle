@@ -124,6 +124,9 @@ export interface ApiSchema {
   InboxRelatedTargetDTO: InboxRelatedTargetDTO;
   KeptVisualDTO: KeptVisualDTO;
   LibraryFolderDTO: LibraryFolderDTO;
+  MediaAnalyticsDTO: MediaAnalyticsDTO;
+  MediaAnalyticsPostDTO: MediaAnalyticsPostDTO;
+  MediaAnalyticsTakeawayDTO: MediaAnalyticsTakeawayDTO;
   MediaBestTimeDTO: MediaBestTimeDTO;
   MediaCustomerInsightsDTO: MediaCustomerInsightsDTO;
   MediaDraftDTO: MediaDraftDTO;
@@ -1992,9 +1995,11 @@ export interface InboxItemDTO {
   fix?: string | null;
   from_name?: string | null;
   from_person?: PersonDTO | null;
+  held_tasks?: number | null;
   inbox_group?: string | null;
   item_key?: string | null;
   kind: string;
+  limited_until?: number | null;
   media_offer?: MediaOfferDTO | null;
   media_stories?: MediaStoryDTO[] | null;
   merged?: number | null;
@@ -2016,6 +2021,7 @@ export interface InboxItemDTO {
   request_id?: string | null;
   root_id?: string | null;
   section?: string | null;
+  session_goal?: string | null;
   session_repo?: string | null;
   session_title?: string | null;
   set_aside?: boolean | null;
@@ -2029,10 +2035,13 @@ export interface InboxItemDTO {
   to_person?: PersonDTO | null;
   total?: number | null;
   url?: string | null;
+  visual_has_choice?: boolean | null;
   visual_id?: string | null;
   visual_kind?: ("plan" | "visual") | null;
   visual_rev?: number | null;
   waiting_approval?: WaitingApprovalDTO | null;
+  worker_name?: string | null;
+  worker_task?: string | null;
   workspace_id?: string | null;
 }
 /**
@@ -2274,6 +2283,57 @@ export interface LibraryFolderDTO {
   name: string;
   repo?: string | null;
   visibility?: "private" | "shared";
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaAnalyticsDTO".
+ */
+export interface MediaAnalyticsDTO {
+  end: string;
+  posts: MediaAnalyticsPostDTO[];
+  priorEnd: string;
+  priorStart: string;
+  start: string;
+  takeaways: MediaAnalyticsTakeawayDTO[];
+}
+/**
+ * A live post in the range (``period`` "this") or the equal period before it ("before"). Null where a network
+ * reports no such measure, or none has been collected yet.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaAnalyticsPostDTO".
+ */
+export interface MediaAnalyticsPostDTO {
+  clicks: number | null;
+  format: string;
+  id: string;
+  impressions: number | null;
+  likes: number | null;
+  period: string;
+  platform: string;
+  replies: number | null;
+  reposts: number | null;
+  sentAt: string;
+  title: string;
+  url: string | null;
+}
+/**
+ * How two groups of this period's posts compare on reach. ``clear`` is false when the averages differ by less
+ * than the threshold; ``sure`` and ``smallerSide`` are null then.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaAnalyticsTakeawayDTO".
+ */
+export interface MediaAnalyticsTakeawayDTO {
+  best: string;
+  bestValue: number;
+  clear: boolean;
+  dimension: string;
+  gap: number;
+  smallerSide: number | null;
+  sure: string | null;
+  worst: string;
+  worstValue: number;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema

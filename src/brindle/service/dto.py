@@ -471,6 +471,46 @@ class MediaCustomerInsightsDTO(_DTO):
     notes: list[MediaFindingDTO]
 
 
+class MediaAnalyticsPostDTO(_DTO):
+    """A live post in the range (``period`` "this") or the equal period before it ("before"). Null where a network
+    reports no such measure, or none has been collected yet."""
+    id: str
+    platform: str
+    title: str
+    sentAt: str
+    format: str
+    period: str
+    impressions: int | None
+    likes: int | None
+    reposts: int | None
+    replies: int | None
+    clicks: int | None
+    url: str | None
+
+
+class MediaAnalyticsTakeawayDTO(_DTO):
+    """How two groups of this period's posts compare on reach. ``clear`` is false when the averages differ by less
+    than the threshold; ``sure`` and ``smallerSide`` are null then."""
+    dimension: str
+    best: str
+    worst: str
+    bestValue: float
+    worstValue: float
+    gap: float
+    smallerSide: int | None
+    sure: str | None
+    clear: bool
+
+
+class MediaAnalyticsDTO(_DTO):
+    start: str
+    end: str
+    priorStart: str
+    priorEnd: str
+    posts: list[MediaAnalyticsPostDTO]
+    takeaways: list[MediaAnalyticsTakeawayDTO]
+
+
 class MediaOfferExampleDTO(_DTO):
     handle: str
     text: str
@@ -565,6 +605,9 @@ class InboxItemDTO(_DTO):
     root_id: str | None = None     # the agent's session: with agent_id, where the app links to
     session_title: str | None = Field(default=None, exclude_if=lambda value: value is None)
     session_repo: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    session_goal: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    worker_name: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    worker_task: str | None = Field(default=None, exclude_if=lambda value: value is None)
     detail: str | None = None
     notice_id: str | None = None   # an org notice's: POST /inbox/{notice_id}/read
     request_id: str | None = None  # a doc request's id, or a recurring notification's source occurrence
@@ -573,13 +616,17 @@ class InboxItemDTO(_DTO):
     # A part_ready's or part_moved's: the part of the plan ``doc`` it is about.
     part: str | None = Field(default=None, exclude_if=lambda value: value is None)
     fix: str | None = None        # a setup item's: what the app's fix button repairs (codex_hook_trust)
-    preflight: PreflightItemDTO | None = None  # a worker's first-run consent
+    preflight: PreflightItemDTO | None = None  # a worker's first-run consent, or a credentials card's repair
     permission: PermissionDTO | None = None
     action: InboxActionDTO | None = None
     choices: list[InboxChoiceDTO] | None = None   # a handover card's answers, each posted to ``action``
     visual_id: str | None = None   # a visual's open question: GET /v1/sessions/{root_id}/visuals
     visual_kind: Literal["plan", "visual"] | None = None
     visual_rev: int | None = None  # a "visual" item's: the revision whose read or answer clears this card
+    visual_has_choice: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    held_tasks: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    # A provider switch's: when the limited provider resets (Unix seconds; none: unknown).
+    limited_until: float | None = Field(default=None, exclude_if=lambda value: value is None)
     plan_writing: bool | None = None    # an empty plan draft awaiting its first proposal
     # A plan_approved item's: the version ``from_person`` approved. A plan_compare's: the version
     # compared; a plan_compared's: that one, or the as-built version made from it.
@@ -593,7 +640,7 @@ class InboxItemDTO(_DTO):
     # its split cards merged of the total, and the titles of the ones not done
     plan_id: str | None = None
     doc_id: str | None = None
-    title: str | None = None
+    title: str | None = None   # also what a pr_failed, review, merge_failed or job_incident card is about
     merged: int | None = None
     total: int | None = None
     not_done: list[str] | None = None
