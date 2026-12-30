@@ -121,9 +121,10 @@ export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): Ver
     const matches = versions.every(v => v.state === "withdrawn"
       ? !merged.has(v.version) : merged.get(v.version) === v.rev);
     if (matches && versions.some(v => v.version === latest)) {
-      const revisions = new Set(versions.map(v => v.rev));
+      // Local-only rows use this machine's revisions, which can coincide with Library revisions.
+      const numbers = new Set(versions.map(v => v.version));
       for (const v of doc.local_versions) {
-        if (v.version < latest && !revisions.has(v.rev)) archived.push({ ...v, state: "archived" });
+        if (v.version < latest && !numbers.has(v.version)) archived.push({ ...v, state: "archived" });
       }
     }
   }

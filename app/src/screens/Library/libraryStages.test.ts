@@ -190,6 +190,10 @@ it("shows the active approval number and keeps earlier versions archived, newest
       { version: 5, rev: 6, state: "archived" },
     ],
   });
+  // The author still holding the build doesn't undo the plan handoff.
+  const ownership = owned("claimed");
+  ownership.owner.id = "u_teammate";
+  expect(versionLine(local, { design: { ...handedOff.design, ownership } }).latest).toBe(7);
 });
 
 it("a teammate building the author's plan keeps local-only archives alongside Library versions", () => {
@@ -198,8 +202,9 @@ it("a teammate building the author's plan keeps local-only archives alongside Li
   const record: DesignRecord = { design: { ownership, latest_version: 4, versions: [
     { version: 2, rev: 3, state: "archived" }, { version: 4, rev: 6, state: "approved" },
   ] } };
+  // Local revision 3 and Library revision 3 are different texts.
   const doc = { ...ofPlan("p", "v_p", 1), latest_version: 4,
-    local_versions: [{ version: 4, rev: 6 }, { version: 2, rev: 3 }, { version: 1, rev: 1 }] };
+    local_versions: [{ version: 4, rev: 6 }, { version: 2, rev: 3 }, { version: 1, rev: 3 }] };
   expect(versionLine(doc, record).archived.map(v => v.version)).toEqual([2, 1]);
   // The list predates the Library's new approval.
   expect(versionLine({ ...doc, local_versions: doc.local_versions.slice(1) }, record))
