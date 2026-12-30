@@ -210,7 +210,10 @@ def test_llama_admission_checks_model_size_and_available_memory(monkeypatch, kno
     assert problem is not None
 
 
-def test_llama_http_error_redacts_the_key(monkeypatch):
+def test_llama_http_error_redacts_the_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
+    serve.record_started(serve.llama_base_url().removesuffix("/v1"), 4242)
     key = "a" * 64
     monkeypatch.setattr(serve, "llama_key", lambda: key)
 
@@ -248,6 +251,8 @@ def test_resident_llama_model_counts_only_for_the_recorded_process(tmp_path, mon
 
 def test_llama_rejects_a_different_served_alias_without_replacing_the_server(tmp_path, monkeypatch):
     monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
+    serve.record_started(serve.llama_base_url().removesuffix("/v1"), 4242)
     loading = True
     sent = []
 

@@ -236,7 +236,10 @@ def test_runner_caps_prompt_budget_at_the_live_slot_size(db, repo, monkeypatch):
 
 
 @pytest.mark.parametrize("status", [None, 401])
-def test_context_probe_keeps_credential_failures_distinct(monkeypatch, status):
+def test_context_probe_keeps_credential_failures_distinct(tmp_path, monkeypatch, status):
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
+    serve.record_started(serve.llama_base_url().removesuffix("/v1"), 4242)
     if status is None:
         def unreadable_key():
             raise OSError("invalid local runtime API key file")
