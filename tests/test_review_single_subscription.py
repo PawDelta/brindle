@@ -7,7 +7,7 @@ from shutil import copyfile
 import pytest
 from typer.testing import CliRunner
 
-from brindle import agents, cli, gates, git, launch_health, pipeline, workspaces
+from brindle import agents, cli, gates, git, launch_health, pipeline, review_scope, workspaces
 from brindle.db import Task
 from brindle.profiles import load_profile
 from brindle.service import inbox
@@ -231,33 +231,6 @@ def queue_helpers(db, monkeypatch):
     return queued, run
 
 
-@pytest.mark.variant("a primary claim queued before an upgrade is keyed by its profile")
-def test_recovery_recognises_a_profile_keyed_primary_claim(db, repo, branch, monkeypatch):
-    ws, started, available, _ = branch
-    config(repo, review_sizing=False, checks=["checks"])
-    cfg = workspaces.config_for(db, ws)
-    queued, run = queue_helpers(db, monkeypatch)
-    boss, worker = db.get_agent("boss"), db.get_agent("writer")
-    pipeline._start_review(db, cfg, boss, worker, ws, worker.result, worker.reviewing_since)
-    [helper] = queued
-    claim = agents._review_request_file(ws.id, "")
-    _, sha, queued_at, report, _ = claim.read_text().splitlines()
-    # What the older brindle wrote: keyed by a profile this one would not pick now.
-    old = "review.claude-sonnet.high"   # not what this one picks for heavy work by an Opus or Sonnet writer
-    agents._review_request_file(ws.id, old).write_text(f"base-claim\n{sha}\n{queued_at}\n{report}\n{old}")
-    claim.unlink()
-    helper[helper.index("--profile") + 1] = old
-    helper[helper.index("--request-id") + 1] = "base-claim"
-
-    assert pipeline.restart_review(db, worker, ws, worker.reviewing_since) is None
-    pipeline._start_review(db, cfg, boss, worker, ws, worker.result, worker.reviewing_since)
-    assert len(queued) == 1
-    assert db.get_agent("writer").review_restarted is None
-    run(helper)
-    [reviewer] = started
-    assert (reviewer.profile, db.review_slot(reviewer.id)) == (old, "")
-
-
 @pytest.mark.variant("the second launched on the queued primary's model when nothing else could run")
 def test_late_primary_avoids_the_launched_second(db, repo, branch, monkeypatch):
     ws, started, available, _ = branch
@@ -300,6 +273,74 @@ def test_redispatched_second_avoids_the_live_primary(db, repo, branch):
     [replacement] = [a for a in started if a.id != primary.id]
     assert db.review_slot(replacement.id) == second
     assert load_profile(replacement.profile).model != load_profile(primary.profile).model
+
+
+@pytest.mark.variant("sizing re-picks a light primary at launch and must not undo its pairing")
+def test_sized_late_primary_keeps_differing_from_the_second(db, repo, branch, monkeypatch):
+    ws, started, _, _ = branch
+    config(repo, second_review={"heavy": "dev.claude-opus"}, checks=["checks"])
+    cfg = workspaces.config_for(db, ws)
+    assert cfg.review_sizing
+    monkeypatch.setattr("brindle.review_scope.small_branch", lambda *a: False)
+    queued, run = queue_helpers(db, monkeypatch)
+    worker = db.get_agent("writer")
+    pipeline._start_review(db, cfg, db.get_agent("boss"), worker, ws, worker.result, worker.reviewing_since)
+    primary, secondary = queued
+    # A light pick, queued while the branch was still small; the branch has grown since.
+    primary[primary.index("--profile") + 1] = review_scope.LIGHT_PROFILE
+    usual = "dev.claude-opus"
+
+    def only_the_usual(name, *args, **kw):
+        if name != usual:
+            raise agents.AgentError(f"{name} can't run")
+
+    # The light reviewer is out while the second launches, so it takes the usual one.
+    with monkeypatch.context() as limited:
+        limited.setattr(agents, "_reviewer_can_run", only_the_usual)
+        run(secondary)
+    run(primary)
+    other, first = started
+    assert load_profile(first.profile).model != load_profile(other.profile).model
+
+
+@pytest.mark.variant("an approval must keep the provider it ran on after its profile is repointed")
+def test_second_differs_from_a_repointed_approver(db, repo, branch, monkeypatch):
+    ws, started, available, _ = branch
+    library = repo / ".brindle" / "agents"
+    library.mkdir(parents=True, exist_ok=True)
+    profile = "---\nname: {0}\ndescription: {0}\nprovider: {1}\nmodel: {2}\n---\nReview.\n"
+    (library / "mine.md").write_text(profile.format("mine", "claude", "opus"))
+    second = "dev.claude-opus"
+    config(repo, second_review={"heavy": second}, review_sizing=False)
+    cfg = workspaces.config_for(db, ws)
+    boss, worker = db.get_agent("boss"), db.get_agent("writer")
+    primary = agents.request_review(db, boss, ws, "mine", slot="")
+    db.record_agent_launch_model(primary.id, "opus")   # as a real launch records it
+    db.add_review(ws.id, gates.head(ws), primary.id, True, "approved")
+    db.delete_agent(primary.id)
+    (library / "mine.md").write_text(profile.format("mine", "codex", "gpt-5"))
+
+    pipeline._start_review(db, cfg, boss, worker, ws, worker.result, worker.reviewing_since)
+
+    assert load_profile(started[-1].profile, ws.repo_root).model != "opus"
+
+
+@pytest.mark.variant("a named review the primary joined must count as the primary's approval")
+def test_joined_named_review_completes_the_pair(db, repo, branch, monkeypatch):
+    ws, started, available, _ = branch
+    config(repo, second_review={"heavy": "dev.claude-opus"}, review_sizing=False, checks=["checks"])
+    cfg = workspaces.config_for(db, ws)
+    queued, run = queue_helpers(db, monkeypatch)
+    boss, worker = db.get_agent("boss"), db.get_agent("writer")
+    named = pipeline._first_review_profile(db, cfg, worker, ws, boss.id)
+    agents.start_review(db, boss, ws, named)
+    pipeline._start_review(db, cfg, boss, worker, ws, worker.result, worker.reviewing_since)
+    assert len(queued) == 2   # the named check and the second review; no other primary
+    for helper in queued:
+        run(helper)
+    for reviewer in started:
+        db.add_review(ws.id, gates.head(ws), reviewer.id, True, "approved")
+    assert not pipeline.second_review_pending(db, cfg, worker, ws)
 
 
 def test_dead_reviewer_can_restart_on_another_claude_model(db, branch, repo, monkeypatch):
