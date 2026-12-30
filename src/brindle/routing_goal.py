@@ -385,7 +385,7 @@ def preview(weights: dict | None, repo_root: str, db=None) -> dict:
     false: not yet measured on your tasks; ``runs``: the tasks the mix is
     from). ``landed`` places ``you`` against that same Fable reference (§6a),
     so the point and the table's numbers always agree."""
-    from brindle import autopilot, cascade, config
+    from brindle import autopilot, cascade, config, model_choice
 
     cfg = config.load_repo_config(repo_root)
     pri = priors()
@@ -394,7 +394,8 @@ def preview(weights: dict | None, repo_root: str, db=None) -> dict:
         dict.fromkeys(("usd", "minutes", "first_try"), 0.0)
     roles, covered = [], 0.0
     for t in config.WEIGHTS:
-        _, usable, _, _ = autopilot.eligible(cfg, repo_root, t)
+        _, usable, _, _ = autopilot.eligible(
+            cfg, repo_root, t, standing_fable=model_choice.standing_fable(db, repo_root, t))
         locked = bool(cfg.routing_locked.get(t))
         # As routing orders them (brindle.cascade): the measured table, on the goal's weights.
         previous = (usable if locked else cascade.order(usable, t) or [None])[0] if usable else None

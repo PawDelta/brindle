@@ -348,13 +348,14 @@ def handle_hook(db, agent_id: str, event: str, payload: dict) -> dict | None:
 
 
 def end_turn(db, agent, base: dict, error: str, provider: str = "antigravity", *,
-             aborted: bool = False, limited_until: float | None = None) -> None:
+             aborted: bool = False, limited_until: float | None = None, upstream: str | None = None) -> None:
     """A turn ended (agy's Stop; OpenCode's session.idle, see brindle.opencode),
     on ``error`` if it isn't empty. Neither can continue a turn the way
     Claude Code's Stop hook does, so whatever brindle has to say next is typed
     in as a new turn. ``aborted``: the person cancelled it, which says nothing
     of the provider, so it isn't taken as a success (``turn_succeeded``).
-    ``limited_until``: when the usage limit in ``error`` lifts, if the provider said."""
+    ``limited_until``: when the usage limit in ``error`` lifts, if the provider said.
+    ``upstream``: which of OpenCode's providers its last model call went to, if known."""
     from brindle import agents, quota
 
     agent_id = agent.id
@@ -372,7 +373,8 @@ def end_turn(db, agent, base: dict, error: str, provider: str = "antigravity", *
             provider_switch.sweep(db, time.time())
         error_type = "rate_limit" if limited else ("auth" if autherr else "error")
         agents.handle_hook(db, agent_id, "stop-failure",
-                           {**base, "error_type": error_type, "error": error, "limited_until": limited_until})
+                           {**base, "error_type": error_type, "error": error, "limited_until": limited_until,
+                            "upstream": upstream})
         failed = db.get_agent(agent_id)
         if failed is not None and failed.status != "failed":   # not a sign-in problem
             from brindle import limit_report
@@ -384,7 +386,7 @@ def end_turn(db, agent, base: dict, error: str, provider: str = "antigravity", *
                 _tell_parent_stopped_on_error(db, failed, error_type)
         return
     if not aborted:
-        agents.turn_succeeded(db, agent)   # before the queued-mail path, which skips the Stop hook
+        agents.turn_succeeded(db, agent, upstream=upstream)   # before the queued-mail path, which skips the Stop hook
     if db.pending_count(agent_id):
         # A new turn, not a continuation: only then does agy give the
         # agent its MCP tools.

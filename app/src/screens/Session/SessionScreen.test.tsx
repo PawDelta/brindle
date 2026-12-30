@@ -772,8 +772,9 @@ describe("SessionScreen", () => {
   });
 
   it("shows a locked agent as a card, and a failed one saying why, with nothing popping up over it", async () => {
-    const credentials: InboxItemDTO = { kind: "credentials", reason: "credentials need attention", agent_id: "w1", workspace_id: "proj/feat-ls", detail: "claude auth login" };
-    const failed = { ...worker, agents: [{ ...worker.agents![0], status: "failed" }] };
+    // Another agent's item, on the same CLI but another key: never the failed worker's to show.
+    const credentials: InboxItemDTO = { kind: "credentials", reason: "credentials need attention", agent_id: "w9", workspace_id: "proj/other", detail: `${worker.agents![0].provider} auth login` };
+    const failed = { ...worker, agents: [{ ...worker.agents![0], status: "failed", failed_why: "auth" }] };
     const locked = { ...root, agents: [{ ...root.agents![0], locked: "sam@example.com" }] };
     const { daemon } = mount({ sup1: live, w1: live }, { workspaces: [locked, failed], inbox: [credentials] });
     const card = await screen.findByTestId("state-card");
@@ -786,7 +787,8 @@ describe("SessionScreen", () => {
     pick("w1");
     const why = await screen.findByTestId("state-card");
     expect(why.dataset.kind).toBe("failed");
-    expect(why.textContent).toContain("claude auth login");
+    expect(why.textContent).not.toContain(credentials.detail);
+    expect(why.textContent).not.toContain("Sign in");
     expect(screen.getByTestId("session-status").textContent).toContain("credentials need attention");
     expect(screen.queryByTestId("terminal")).toBeNull(); // its pane, a shell prompt by now, is never the surface
     expect(within(why).queryByRole("button", { name: /Sign in/ })).toBeNull();

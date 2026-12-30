@@ -63,6 +63,7 @@ export const KIND_LABEL: Record<string, string> = {
   waiting: "Waiting for you",
   permission: "Permission",
   question: "Question",
+  paused: "Session paused",
   review: "Branch to review",
   merge_failed: "Merge failed",
   pr_ready: "Pull request",
@@ -155,6 +156,7 @@ export const KIND_SHORT: Record<string, string> = {
   waiting: "waiting",
   permission: "permission",
   question: "question",
+  paused: "paused",
   review: "review",
   merge_failed: "merge",
   pr_ready: "PR",
@@ -200,6 +202,9 @@ export function describeItem(item: InboxItemDTO): string {
     }
     case "question":
       return "Has a question for you";
+    /* brindle stopped the session itself (budget, usage limit, credentials): the detail says why. */
+    case "paused":
+      return "brindle paused this session. Reply in it to continue";
     /* plans.paused_inbox_items: its reason says which draft holds which version. */
     case "plan_paused":
     case "plan_approved":
@@ -227,7 +232,7 @@ export function describeItem(item: InboxItemDTO): string {
       return `Proposes ${n === 1 ? "a check command" : `${n} check commands`} for the repo (below)`;
     }
     case "credentials":
-      return `${providerLabel(loginProvider(item))} needs a sign-in`;
+      return item.preflight?.kind === "key" ? item.preflight.title : `${providerLabel(loginProvider(item))} needs a sign-in`;
     case "login":
       return "brindle's cloud sign-in expired";
     case "plan_offer":
@@ -276,7 +281,7 @@ export const answerable = (item: InboxItemDTO): boolean =>
 /* What a permission asks, in one readable line: the tool, then the command
    or path in mono, from the request the hook recorded (`target`), which is
    what a choice answers; or, for a prompt only the agent's terminal can
-   take, the prompt's own words (its "$ command" line in mono). `whole` is
+   take, the prompt's own words. `whole` is
    the request in full: a choice is never made on a line the person can't
    read whole. */
 export function permissionLine(item: InboxItemDTO): { lead: string | null; code: string | null; whole: string } {
@@ -285,10 +290,7 @@ export function permissionLine(item: InboxItemDTO): { lead: string | null; code:
   if (p?.via === "pane") return { lead: p.wording ?? null, code: null, whole: p.target ? `${p.tool ? `${p.tool}: ` : ""}${p.target}` : (item.detail ?? "") };
   if (p?.target) return { lead: p.tool ? `${p.tool}` : null, code: p.target, whole: `${p.tool ? `${p.tool}: ` : ""}${p.target}` };
   const words = (p?.wording ?? item.detail ?? "").trim();
-  const first = words.split("\n").map((l) => l.trim()).find((l) => l && !/^[╭╰│─]/.test(l)) ?? describeItem(item);
-  // The prompt's own command line, only where no choice is offered here (the answer goes in at its prompt).
-  const code = answerable(item) ? undefined : words.split("\n").map((l) => l.trim()).find((l) => l.startsWith("$ "));
-  return { lead: code ? first : null, code: code ? code.slice(2) : null, whole: words || first };
+  return { lead: null, code: null, whole: words || describeItem(item) };
 }
 
 /* The body POST /inbox/{id}/permission takes: the request exactly as shown, and the choice. */
@@ -302,6 +304,9 @@ export const permissionAnswer = (item: InboxItemDTO, choice: string): Record<str
    from its choices, a provider's or brindle's own sign-in started), rather
    than in the review sheet. */
 export const completable = (item: InboxItemDTO): boolean => item.kind === "credentials" || item.kind === "login" || answerable(item) || fixable(item);
+
+/* A pause can't be dismissed (the engine refuses), only set aside with Later: the session stays stopped until answered. */
+export const dismissible = (item: InboxItemDTO): boolean => item.kind !== "paused";
 
 /* An item that needs a decision, not just a reply: the review sheet opens
    on it when its session is opened from the inbox. */
@@ -318,6 +323,11 @@ export const itemKey = (item: InboxItemDTO) => {
   if (opensVisual(item)) {
     // One session can have several independent notices and questions.
     id = item.visual_id ?? "";
+  } else if (item.kind === "question" && item.choices?.length) {
+    id = `menu:${id}`;
+  } else if (item.kind === "permission" && !item.item_key) {
+    // An agent's next request is another item: Later on one must not hold the next.
+    id = `${id}:${item.permission?.request_id ?? ""}`;
   } else if (item.kind === "setup") {
     const consent = item.preflight;
     id = consent ? JSON.stringify([item.root_id, consent.id, consent.action?.body]) : item.fix ?? "";
@@ -330,7 +340,7 @@ export const itemKey = (item: InboxItemDTO) => {
     id = item.request_id;
   } else if (isWaitingApproval(item)) {
     id = JSON.stringify([item.root_id, item.waiting_approval?.plan ?? item.doc]);
-  } else if ((TEAM_ROW_KINDS.includes(item.kind) || item.chat) && item.item_key) {
+  } else if ((TEAM_ROW_KINDS.includes(item.kind) || item.chat || item.kind === "permission") && item.item_key) {
     // A team row belongs to no agent: its Library key tells one design's progress, or one thread, from the next.
     id = item.item_key;
   }
@@ -352,7 +362,7 @@ export const itemDecision = (item: InboxItemDTO) => prDecision(item) ?? JSON.str
 
 /* The groups the inbox can be filtered to, by kind. */
 export const FILTERS: { key: string; label: string; kinds: string[] }[] = [
-  { key: "questions", label: "Questions", kinds: ["question", "waiting"] },
+  { key: "questions", label: "Questions", kinds: ["question", "paused", "waiting"] },
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
   { key: "plans", label: "Plans", kinds: ["plan_offer", "plan_paused", "plan_approved", "plan_compare", "plan_compared", "plan_ship_ready", ...OWNERSHIP_KINDS] },
   { key: "reviews", label: "Reviews", kinds: ["review", "merge_failed", "github_review"] },
@@ -391,19 +401,6 @@ export const askKey = (a: { agent_id: string; request_id: string }) => `ask:${a.
 /* What "new" is told by: a permission request by its own identity (the one a group holds
    has the same), anything else by itemKey. */
 export const seenKey = (item: InboxItemDTO) => (item.kind === "permission" && item.agent_id && item.permission?.request_id ? askKey({ agent_id: item.agent_id, request_id: item.permission.request_id }) : itemKey(item));
-
-/* Requests set aside with Later (UC-24), by seenKey (askKey for a held one). Kept only while the app runs
-   and the request is in the inbox: a key can come back for another prompt (a window prompt's is its agent's,
-   a pane's and some holds' its words'), which must offer its answers. */
-const aside = new Set<string>();
-export const isSetAside = (keys: string[]): boolean => keys.length > 0 && keys.every((k) => aside.has(k));
-export function setAsideRequests(keys: string[], on: boolean): void {
-  for (const k of keys) if (on) aside.add(k); else aside.delete(k);
-}
-export function pruneAside(live: Iterable<string>): void {
-  const keep = new Set(live);
-  for (const key of aside) if (!keep.has(key)) aside.delete(key);
-}
 
 /* Forget shown keys no longer live, so a returning one counts as new. `asks`
    picks which kind: askKey's, or the inbox items'. */

@@ -14,7 +14,7 @@ import { button, quiet } from "../../components/ui";
 import { useAppState } from "../../store/useStore";
 import type { Route } from "../../routes";
 import { CloudLoginStatus, useCloudLogin } from "./CloudSignIn";
-import { REVIEW_KINDS, itemKey, loginProvider } from "./items";
+import { REVIEW_KINDS, dismissible, itemKey, loginProvider } from "./items";
 import type { InboxActions } from "./useInboxActions";
 
 export interface ItemActionsProps {
@@ -64,9 +64,11 @@ export function ItemActions({ item, actions, onGo, onNavigate, repo, onDone, com
           <ProviderSignIn
             provider={provider}
             small={compact}
+            loginContext={item.preflight?.action?.body}
+            // The agent's own next launch, not any profile of the provider's: a trust or a consent isn't the sign-in's.
             check={async () => {
-              const routing = await client.routing(repo ?? "");
-              return routing.profiles.some((x) => x.provider === provider && x.installed && x.signed_in);
+              const next = await client.preflight(provider, repo, item.preflight?.action?.body);
+              return next.items.every((i) => i.done || i.kind === "trust" || i.kind === "consent");
             }}
             onDone={onDone}
           />
@@ -81,7 +83,7 @@ export function ItemActions({ item, actions, onGo, onNavigate, repo, onDone, com
             Go to it ↗
           </button>
         )}
-        {!hideDismiss && <DismissAction item={item} actions={actions} compact={compact} />}
+        {!hideDismiss && dismissible(item) && <DismissAction item={item} actions={actions} compact={compact} />}
       </div>
       {item.kind === "login" && <CloudLoginStatus job={cloud.job} compact={compact} />}
       {note && (

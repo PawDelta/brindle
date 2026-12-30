@@ -251,6 +251,8 @@ function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus,
   const workerComing = !workersReadyFor(panes, root, agent) && !!agent && !!root && agent.id !== root;
   const returning = (!panesReadyFor(panes, root) || workerComing) && !!agent && !agent.locked && agent.status !== "done" && agent.status !== "failed";
   const card: Card | null = returning ? { kind: "returning" } : surfaceCard(agent, alive, sessionStatus, view, credentials, unshowable);
+  // The agent's own state says so too: the Inbox can stand one agent's item for several on one sign-in or key.
+  const lapsed = !!credentials || (agent?.status === "failed" && agent.failed_why === "auth");
   const name = agent ? providerName(agent.provider) : "the session";
   const { resume, busy, notice, preflight: savedPreflight, setPreflight } = recovery;
   const preflight = sessionStatus === "resuming" ? null : savedPreflight;
@@ -356,7 +358,11 @@ function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus,
                   {card.why && <p className="text-sm text-ink-2">{card.why}</p>}
                   {!card.why && <p className="text-sm text-ink-2">Nothing of {name} is on screen until it runs again.</p>}
                   <div className="flex flex-wrap items-center gap-s1">
-                    {credentials && card.kind === "failed" && <span className="text-sm text-ink-3">Sign in from the Inbox, then restart it.</span>}
+                    {lapsed && card.kind === "failed" && (
+                      <span className="text-sm text-ink-3">
+                        {!credentials ? "Fix them, then restart it." : credentials.preflight?.kind === "key" ? "Its Inbox item says which key to replace. Then restart it." : "Sign in from the Inbox, then restart it."}
+                      </span>
+                    )}
                     {card.kind === "failed" && card.unshowable && (
                       <button
                         type="button"
@@ -370,7 +376,7 @@ function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus,
                       </button>
                     )}
                     {!(card.kind === "ended" && card.locked) && !(card.kind === "failed" && card.unshowable) && (
-                      <LoadingButton className={credentials && card.kind === "failed" ? button : main} data-session-start={root ?? agent?.id} busy={busy} disabled={busy} onClick={() => resume()}>
+                      <LoadingButton className={lapsed && card.kind === "failed" ? button : main} data-session-start={root ?? agent?.id} busy={busy} disabled={busy} onClick={() => resume()}>
                         {card.kind === "failed" ? "Restart" : "Continue"}
                       </LoadingButton>
                     )}

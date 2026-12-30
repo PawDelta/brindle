@@ -258,7 +258,7 @@ def test_mcp_tools(db, repo, ws, spawned, monkeypatch):
         assert "isn't yours to rewind" in asyncio.run(mcp_server.rewind_agent("w1", 1))
     assert spawned == []
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
-    asked = "Use Opus for the next attempt"
+    asked = "Use Opus"
     visual_offers.person_spoke(db, db.get_agent("boss"), asked, typed=True)
     out = asyncio.run(mcp_server.rewind_agent("w1", 1, agent_profile="developer-heavy", note="try again", asked=asked))
     assert "Rewound w1 to turn 1" in out and "new1 (developer-heavy/claude)" in out

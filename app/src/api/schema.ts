@@ -1995,9 +1995,11 @@ export interface InboxItemDTO {
   fix?: string | null;
   from_name?: string | null;
   from_person?: PersonDTO | null;
+  held_tasks?: number | null;
   inbox_group?: string | null;
   item_key?: string | null;
   kind: string;
+  limited_until?: number | null;
   media_offer?: MediaOfferDTO | null;
   media_stories?: MediaStoryDTO[] | null;
   merged?: number | null;
@@ -2019,6 +2021,7 @@ export interface InboxItemDTO {
   request_id?: string | null;
   root_id?: string | null;
   section?: string | null;
+  session_goal?: string | null;
   session_repo?: string | null;
   session_title?: string | null;
   set_aside?: boolean | null;
@@ -2032,10 +2035,13 @@ export interface InboxItemDTO {
   to_person?: PersonDTO | null;
   total?: number | null;
   url?: string | null;
+  visual_has_choice?: boolean | null;
   visual_id?: string | null;
   visual_kind?: ("plan" | "visual") | null;
   visual_rev?: number | null;
   waiting_approval?: WaitingApprovalDTO | null;
+  worker_name?: string | null;
+  worker_task?: string | null;
   workspace_id?: string | null;
 }
 /**

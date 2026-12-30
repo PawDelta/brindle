@@ -6,7 +6,7 @@
    `automatic`) has one. */
 
 import type { AppUpdateStatus, AppUpdates } from "../api/tauri";
-import { activeRows, isChat, isOwnNextStep, onTriage, unread, type ChatPrefs, type Part } from "../screens/Inbox/queue";
+import { activeRows, isChat, isDocToReview, isNoticeRow, isOwnNextStep, onTriage, unread, type ChatPrefs, type Part } from "../screens/Inbox/queue";
 import { inboxActionHidden, type AppState, type AppStore } from "./store";
 
 export interface AppUpdateItem {
@@ -38,18 +38,20 @@ export function chatPrefs(state: Pick<AppState, "chat">): ChatPrefs {
 
 function attentionRows(state: AppState, part: Part) {
   const { inbox, inboxActions } = state;
-  return activeRows(inbox.filter((item) => !inboxActionHidden(inboxActions, item)), part, null, chatPrefs(state));
+  return activeRows(inbox.filter((item) => !inboxActionHidden(inboxActions, item)), part, null, chatPrefs(state))
+    .filter((row) => !isDocToReview(row));
 }
 
 /* Everything waiting on the person: the engine's inbox, the Team chat messages to them not read yet (a
    mention, a direct message, a reply: Team chat card c2, decided with the server's "the Inbox number is
    the count of unread rows"), and the app's own item. Other team news stops nothing and isn't counted,
    so the count can reach zero; it shows inside the Inbox. */
-export const waitingCount = (state: AppState): number => attentionRows(state, "wait").length
-  + attentionRows(state, "team").filter((row) => row.items.some(isChat) && unread(row)).length
+export const waitingCount = (state: AppState): number => attentionRows(state, "wait").filter((row) => !isNoticeRow(row)).length
+  + attentionRows(state, "team").filter((row) => row.items.some(isChat) && unread(row) && !isNoticeRow(row)).length
   + (appUpdateItem(state.appUpdate) ? 1 : 0);
 
-export const sidebarWaitingCount = (state: AppState): number => attentionRows(state, "wait").filter((row) => !isOwnNextStep(row)).length;
+export const sidebarWaitingCount = (state: AppState): number => attentionRows(state, "wait")
+  .filter((row) => !isOwnNextStep(row) && !isNoticeRow(row)).length;
 
 export function subscribeInboxAttention(store: AppStore, listener: () => void): () => void {
   const unsubscribe = store.subscribe(listener);

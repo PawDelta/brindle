@@ -1079,7 +1079,8 @@ describe("visuals", () => {
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "session", root: "sup1", repo: REPO }} />);
     const entry = await screen.findByTestId("visuals-button");
     expect(within(entry).getByLabelText("unread")).toBeTruthy();
-    await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("2"));
+    // The question counts; the visual that only asks to be looked at doesn't.
+    await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("1"));
     fireEvent.click(entry);
     fireEvent.click(screen.getByTestId("visual-row-v_notice"));
     await screen.findByTestId("visual-reader");
@@ -1113,12 +1114,12 @@ describe("visuals", () => {
       if (!pending) daemon.data.inbox = daemon.data.inbox.filter((i) => i.visual_id !== id);
       await act(async () => { daemon.publish(kind, { repo_root: REPO, root_id: "sup1", payload: { visual: id, visual_rev: 1, ...(pending === undefined ? {} : { pending }) } }); });
     };
-    const cards = () => screen.queryAllByTestId("inbox-row").map((c) => c.textContent?.includes("Flow notice") ? "notice" : "prompt");
+    const cards = () => screen.queryAllByTestId("inbox-row").map((c) => c.textContent?.includes("Flow notice") ? "notice" : "prompt").sort();
     const badge = () => screen.queryByTestId("inbox-badge")?.textContent ?? null;
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "inbox" }} />);
     await waitFor(() => expect(cards()).toEqual(["notice", "prompt"]));
     await act(async () => sync.idle());
-    expect(badge()).toBe("2");
+    expect(badge()).toBe("1");
     // A busy daemon: the inbox reads the events start don't answer until let go, oldest first.
     const reads: ((items: InboxItemDTO[]) => void)[] = [];
     const held = vi.spyOn(client, "inbox").mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
