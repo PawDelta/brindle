@@ -124,6 +124,21 @@ export interface ApiSchema {
   InboxRelatedTargetDTO: InboxRelatedTargetDTO;
   KeptVisualDTO: KeptVisualDTO;
   LibraryFolderDTO: LibraryFolderDTO;
+  LocalCurrentJobDTO: LocalCurrentJobDTO;
+  LocalOfferDTO: LocalOfferDTO;
+  LocalRefusalDTO: LocalRefusalDTO;
+  LocalRemovalPlanDTO: LocalRemovalPlanDTO;
+  LocalRuntimeModelDTO: LocalRuntimeModelDTO;
+  LocalRuntimeModelsDTO: LocalRuntimeModelsDTO;
+  LocalRuntimeSettingsDTO: LocalRuntimeSettingsDTO;
+  LocalRuntimeStatusDTO: LocalRuntimeStatusDTO;
+  LocalSavedModelDTO: LocalSavedModelDTO;
+  LocalSavedModelsDTO: LocalSavedModelsDTO;
+  LocalServerDTO: LocalServerDTO;
+  LocalServersDTO: LocalServersDTO;
+  LocalSetupJobDTO: LocalSetupJobDTO;
+  LocalSizeRoutingDTO: LocalSizeRoutingDTO;
+  LocalToolTestDTO: LocalToolTestDTO;
   MediaAnalyticsDTO: MediaAnalyticsDTO;
   MediaAnalyticsPostDTO: MediaAnalyticsPostDTO;
   MediaAnalyticsTakeawayDTO: MediaAnalyticsTakeawayDTO;
@@ -2283,6 +2298,195 @@ export interface LibraryFolderDTO {
   name: string;
   repo?: string | null;
   visibility?: "private" | "shared";
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "LocalCurrentJobDTO".
+ */
+export interface LocalCurrentJobDTO {
+  job: LocalSetupJobDTO | null;
+}
+/**
+ * A background setup or model download; also the payload (``job``) of ``local_models.job`` events.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "LocalSetupJobDTO".
+ */
+export interface LocalSetupJobDTO {
+  cause?: string;
+  code?: string;
+  file?: string | null;
+  free?: number | null;
+  id: string;
+  kind: "setup" | "download";
+  model: string;
+  needed?: number | null;
+  phase: string;
+  reason?: string;
+  received?: number;
+  state: "running" | "done" | "failed";
+  total?: number | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "LocalOfferDTO".
+ */
+export interface LocalOfferDTO {
+  custom: boolean;
+  id: string;
+  model: string;
+  size: number | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "LocalRefusalDTO".
+ */
+export interface LocalRefusalDTO {
+  code: string;
+  reason: string;
+}
+/**
+ * The result of the ``local_models.removal_plan`` job.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "LocalRemovalPlanDTO".
+ */
+export interface LocalRemovalPlanDTO {
+  files: number;
+  id: string;
+  size: number;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "LocalRuntimeModelDTO".
+ */
+export interface LocalRuntimeModelDTO {
+  agents?: number | null;
+  assigned: string[] | null;
+  fits: boolean | null;
+  in_use: boolean | null;
+  installed: boolean | null;
+  memory?: number | null;
+  min_memory_gb: number;
+  name: string;
+  on_disk: number | null;
+  running?: boolean | null;
+  size: number;
+  sizes: string[];
+  starting?: boolean | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "LocalRuntimeModelsDTO".
+ */
+export interface LocalRuntimeModelsDTO {
+  models: LocalRuntimeModelDTO[];
+}
+/**
+ * The person's own runtime settings; null is brindle's default.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "LocalRuntimeSettingsDTO".
+ */
+export interface LocalRuntimeSettingsDTO {
+  context_tokens?: {
+    [k: string]: unknown;
+  };
+  extra?: {
+    [k: string]: unknown;
+  };
+  lora_path?: {
+    [k: string]: unknown;
+  };
+  model_path?: {
+    [k: string]: unknown;
+  };
+  parallel?: {
+    [k: string]: unknown;
+  };
+  problem?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "LocalRuntimeStatusDTO".
+ */
+export interface LocalRuntimeStatusDTO {
+  engine: boolean | null;
+  installed: boolean | null;
+  job: LocalSetupJobDTO | null;
+  machine_memory?: number | null;
+  memory: number | null;
+  offer: LocalOfferDTO | null;
+  overrides: {
+    [k: string]: unknown;
+  } | null;
+  refusal: LocalRefusalDTO | null;
+  removable: boolean | null;
+  routing: {
+    [k: string]: LocalSizeRoutingDTO;
+  };
+  running: boolean | null;
+  size: number | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "LocalSizeRoutingDTO".
+ */
+export interface LocalSizeRoutingDTO {
+  configured: boolean | null;
+  overridden: boolean | null;
+  routed: boolean | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "LocalSavedModelDTO".
+ */
+export interface LocalSavedModelDTO {
+  base_url: string;
+  context_tokens?: number | null;
+  model: string;
+  profile: string;
+  sizes: string[];
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "LocalSavedModelsDTO".
+ */
+export interface LocalSavedModelsDTO {
+  models: LocalSavedModelDTO[];
+}
+/**
+ * A model server the person runs (brindle.native.local_models.LocalServer). ``problem`` with ``code``:
+ * why its models couldn't be listed. ``installed``: only for the usual ports; null can't be told.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "LocalServerDTO".
+ */
+export interface LocalServerDTO {
+  base_url: string;
+  code?: string;
+  installed?: boolean | null;
+  models?: string[];
+  name: string;
+  problem?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "LocalServersDTO".
+ */
+export interface LocalServersDTO {
+  servers: LocalServerDTO[];
+}
+/**
+ * The result of the ``local_models.tool_test`` job.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "LocalToolTestDTO".
+ */
+export interface LocalToolTestDTO {
+  code?: string;
+  ok: boolean;
+  reason?: string;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema

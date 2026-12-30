@@ -96,9 +96,22 @@ def is_reviewer_id(name: str) -> bool:
     return canonical(name).startswith(("reviewer", "review."))
 
 
-# The config keys that name profiles: one id each, or a list of ids.
+# The config keys that name profiles: one id each, a list of ids, or a table of them by size or agent.
 _CONFIG_PROFILE_KEYS = ("default_agent", "reviewer", "review_profile", "supervisor_profile", "learned_rules_profile")
 _CONFIG_PROFILE_LISTS = ("learning_candidates", "reviewer_fallbacks", "supervisor_fallbacks")
+_CONFIG_PROFILE_TABLES = ("routing", "routing_rules", "agent_models", "second_review")
+
+
+def named_in_config(data: dict, profile: str) -> bool:
+    """Whether ``data`` (a parsed config file) names ``profile`` in a setting that chooses one."""
+    def names(value: object) -> bool:
+        if isinstance(value, dict):
+            return any(names(part) for entry in value.items() for part in entry)
+        if isinstance(value, list):
+            return any(names(part) for part in value)
+        return value == profile
+
+    return any(names(data.get(key)) for key in (*_CONFIG_PROFILE_KEYS, *_CONFIG_PROFILE_LISTS, *_CONFIG_PROFILE_TABLES))
 
 
 def rename_in_config(data: dict, keep: frozenset = frozenset()) -> tuple[dict, dict[str, str]]:

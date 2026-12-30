@@ -663,10 +663,26 @@ def get(provider: str, *, identity_key: str | None = None, now: float | None = N
     return q if q.windows or q.limited_until else None
 
 
-def _native_down(repo_root: str | None) -> bool:
-    from brindle.native import serve
+def native_down(repo_root: str | None, profile=None) -> bool:
+    """A native profile is down when its own local server isn't answering, the
+    provider as a whole only when none of its local servers is: the built-in
+    Ollama profiles are always listed, running or not."""
+    from dataclasses import replace
 
-    return any(not serve.reachable(s) for s in serve.local_servers(repo_root))
+    from brindle.native import runner, serve
+
+    if profile is None:
+        servers = serve.local_servers(repo_root)
+        return bool(servers) and not any(serve.reachable(s) for s in servers)
+    base = profile.base_url or ""
+    if not (serve.is_llama(base) or serve.is_local(base)):
+        return False    # hosted: nothing here to probe
+    try:
+        # Only the address is needed; a key may be stored rather than in this process's environment.
+        endpoint = runner.endpoint_for(replace(profile, api_key_env=None))
+    except ValueError:
+        return True
+    return not serve.reachable(serve.Server(serve._host(endpoint.base_url), [endpoint.model]))
 
 
 def _key_billed(provider: str, *, auth: str | None = None) -> bool:
@@ -867,7 +883,7 @@ def known_headroom(provider: str, cfg: RepoConfig | None = None, repo_root: str 
     """Percent of ``provider``'s allowance left when known: 100 minus its
     fullest serving plan window, 0 while limited, or None when usage is unknown."""
     if provider == "native":
-        return 0.0 if _native_down(repo_root) else 100.0
+        return 0.0 if native_down(repo_root) else 100.0
     cur = time.time() if now is None else now
     q = get(provider, now=cur, repo_root=repo_root, env=env)
     if q is None:
@@ -895,7 +911,7 @@ def status(provider: str, repo_root: str | None = None, *, now: float | None = N
            env: dict[str, str] | None = None) -> str:
     """``"limited"``, ``"ok"``, or ``"unknown"`` for ``provider``'s usage."""
     if provider == "native":
-        return "limited" if _native_down(repo_root) else "ok"
+        return "limited" if native_down(repo_root) else "ok"
     cur = time.time() if now is None else now
     q = get(provider, now=cur, repo_root=repo_root, env=env)
     if q is None:
@@ -957,7 +973,7 @@ def note(provider: str, repo_root: str | None = None) -> str | None:
     Thu 9:00am", or None when there's nothing to say."""
     name = NAMES.get(provider, provider)
     if provider == "native":
-        return "local model server not answering" if _native_down(repo_root) else None
+        return "local model server not answering" if native_down(repo_root) else None
     q = get(provider, repo_root=repo_root)
     if q is not None and q.limited_until:
         return f"{name} limit reached, available again {_when(q.limited_until)}"

@@ -78,7 +78,7 @@ class Journey:
 
     def load(self, scenario, **changed_accounts):
         accounts, self.usage = load_scenario(scenario, config.brindle_home(), self.monkeypatch, **changed_accounts)
-        self.monkeypatch.setattr(quota, "_native_down", lambda repo_root: accounts["native"] == "off")
+        self.monkeypatch.setattr(quota, "native_down", lambda repo_root, profile=None: accounts["native"] == "off")
         self.read_usage()
 
     def read_usage(self, *, later=0, **used):
