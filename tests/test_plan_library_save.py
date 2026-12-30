@@ -511,10 +511,13 @@ def test_sharing_a_saved_plan_surfaces_a_permanent_refusal_not_in_flight(db, ses
     assert refused.value.status == 403
 
 
+@pytest.mark.parametrize("approved_while_shared", [False, True])
 @pytest.mark.parametrize("recovered", [False, True])
 @pytest.mark.variant("A version the Library already holds from a direct share is not resent after its share is dropped, "
-                     "whether the share's save row was kept or recovered from the document.")
-def test_a_version_shared_directly_is_not_resent_after_its_share_is_dropped(db, session, library, recovered):
+                     "whether the share's save row was kept or recovered from the document, and whether a later "
+                     "version was approved and synced while shared.")
+def test_a_version_shared_directly_is_not_resent_after_its_share_is_dropped(db, session, library, recovered,
+                                                                          approved_while_shared):
     pid = new_plan(db, "v_00000000000a", "First")
     plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
     scope = {"kind": "group", "id": "t_1"}
@@ -531,18 +534,33 @@ def test_a_version_shared_directly_is_not_resent_after_its_share_is_dropped(db, 
             c.execute("INSERT INTO plan_shares (plan_id, owner, claimed_at) VALUES (?, 'me', ?)", (pid, NOW))
         shared_docs.share(db, pid, scope, now=NOW + shared_docs.CLAIM_FOR + 1)
         assert doc["versions"] == [1]
-    revise(db, pid, 2, "Later draft")
-    doc["heads"].append({**doc["heads"][-1], "sections": [{"id": "goal", "title": "Goal", "kind": "markdown",
-                                                          "markdown": "Later draft"}]})
+    def section(text: str) -> list[dict]:
+        return [{"id": "goal", "title": "Goal", "kind": "markdown", "markdown": text}]
+
+    text, draft_rev = "First", 2
+    if approved_while_shared:
+        revise(db, pid, 2, "Second")
+        plans.ask_for_approval(db, pid, 2, approval=PERSON_IN_APP, now=NOW + 1)
+        doc["heads"].append({**doc["heads"][-1], "sections": section("Second")})
+        doc["versions"].append(2)
+        doc["active"].append(2)
+        with db.tx() as c:   # the sync delivered it: its revision and the number the Library gave it
+            c.execute("INSERT OR REPLACE INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev, version)"
+                      " VALUES (?,?,2,2,2)", (pid, doc_id))
+        text, draft_rev = "Second", 3
+    revise(db, pid, draft_rev, "Later draft")
+    doc["heads"].append({**doc["heads"][-1], "sections": section("Later draft")})
     doc["versions"].append(None)                    # the later draft, synced to the Library
     with db.tx() as c:
-        c.execute("UPDATE plan_shares SET local_rev=2, remote_rev=2 WHERE plan_id=?", (pid,))   # as the sync left it
+        c.execute("UPDATE plan_shares SET local_rev=?, remote_rev=? WHERE plan_id=?",
+                  (draft_rev, len(doc["heads"]), pid))   # as the sync left it
         shared_docs.drop_share(c, c.execute("SELECT * FROM plan_shares WHERE plan_id=?", (pid,)).fetchone())
         c.execute("DELETE FROM plan_unshares")
 
     assert shared_docs.save_private(db, pid, now=NOW + 2) == doc_id
-    assert library.text(doc_id) == "First"
+    assert library.text(doc_id) == text
     assert doc["versions"].count(1) == 1
+    assert doc["versions"].count(2) == (1 if approved_while_shared else 0)
 
 
 def test_the_pass_saves_every_plan_private_at_its_latest_version(db, session, library):

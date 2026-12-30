@@ -1240,7 +1240,7 @@ def _make(db: DB, p: dict, claim: dict, cur: dict, content: dict, version: int |
     if status < 500:
         log.info("brindle: the Library refused plan %s's save (HTTP %s)", p["id"], status)
         _settle_save(db, p["id"], claim, refused_at=at)
-        if sharing:
+        if sharing and status != 200:
             raise ad.Refused.from_response(status, made, body)
     return None
 
@@ -3212,11 +3212,15 @@ def drop_share(c, row) -> None:
         c.execute("INSERT OR REPLACE INTO plan_unshares (doc_id, owner, created_at) VALUES (?,?,?)",
                   (row["doc_id"], row["owner"], time.time()))
         # The save row follows the head the share left (its synced revision), so a later save never takes an
-        # older save's text for the head. Its approval number is kept as accepted, never sent again.
+        # older save's text for the head. Every approval number the share delivered is kept as accepted, never
+        # sent again; a head with no approval keeps the number its row held.
         c.execute("UPDATE plan_library_saves SET local_rev=(SELECT local_rev FROM plan_shares WHERE plan_id=?1),"
                   " remote_rev=(SELECT remote_rev FROM plan_shares WHERE plan_id=?1),"
-                  " local_version=(SELECT MAX(v.version) FROM plan_versions v WHERE v.plan_id=?1 AND v.rev="
-                  " (SELECT local_rev FROM plan_shares WHERE plan_id=?1)) WHERE plan_id=?1", (row["plan_id"],))
+                  " local_version=COALESCE((SELECT MAX(v.version) FROM plan_versions v WHERE v.plan_id=?1 AND v.rev="
+                  " (SELECT local_rev FROM plan_shares WHERE plan_id=?1)), local_version),"
+                  " accepted_version=NULLIF(MAX(COALESCE(accepted_version, 0), COALESCE((SELECT MAX(r.version)"
+                  " FROM plan_share_revs r WHERE r.plan_id=?1 AND r.doc_id=?2), 0)), 0)"
+                  " WHERE plan_id=?1", (row["plan_id"], row["doc_id"]))
     c.execute("DELETE FROM plan_share_threads WHERE plan_id=?", (row["plan_id"],))
     c.execute("DELETE FROM plan_shares WHERE plan_id=?", (row["plan_id"],))
 
