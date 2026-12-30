@@ -190,6 +190,7 @@ def _frozen_version(db: DB, doc_id: str, frozen: Any, review: dict | None = None
     nobody else is credited here."""
     if not frozen:
         return None
+    from brindle import plan_ownership
     from brindle.pro import shared_docs as sd
 
     if review is not None:
@@ -200,10 +201,16 @@ def _frozen_version(db: DB, doc_id: str, frozen: Any, review: dict | None = None
         review = json.loads(share["review"]) if share is not None and share["review"] else {}
     rev = frozen if isinstance(frozen, int) and not isinstance(frozen, bool) else review.get("rev")
     rev = rev if isinstance(rev, int) else 0
-    version = None if plan_id is None else db.conn.execute(
-        "SELECT version FROM plan_versions WHERE plan_id=? AND library_rev=? ORDER BY version DESC LIMIT 1",
-        (plan_id, rev)).fetchone()
-    number = version["version"] if version is not None else sd.approval_number(review.get("versions"), rev)
+    versions = review.get("versions")
+    number = None
+    if plan_id is None or plan_ownership.library_numbered(db.conn, plan_id, versions):
+        number = sd.approval_number(versions, rev)
+    if number is None and plan_id is not None:
+        version = db.conn.execute(
+            "SELECT version FROM plan_versions WHERE plan_id=? AND library_rev=? ORDER BY version DESC LIMIT 1",
+            (plan_id, rev)).fetchone()
+        if version is not None:
+            number = version["version"]
     replica = _replica(db, doc_id)
     sections: dict[str, str] = {}
     writers: list[str] = []
