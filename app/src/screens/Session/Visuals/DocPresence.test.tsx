@@ -118,6 +118,13 @@ it.each([true, false])("shows the frozen approval number with a local version li
   expect(screen.getByTestId("doc-version").dataset.version).toBe("7");
   expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").firstElementChild?.textContent).toMatch(/\b7\b/);
   expect((screen.getByTestId("plan-approve-build") as HTMLButtonElement).disabled).toBe(true);
+  // The sync then records that freeze here as Version 7, which the daemon says only when asked again.
+  daemon.liveState(plan.id).version!.localVersion = 7;
+  const synced = atPhase(plan, "asking", 7);
+  current = hasVersions ? synced : { ...synced, versions: undefined };
+  await act(async () => view.rerender(read({ ...visual, answer: { at: 2 } as VisualDTO["answer"] })));
+  await settle();
+  expect((screen.getByTestId("plan-approve-build") as HTMLButtonElement).disabled).toBe(false);
   // The local read can report a new draft before the live channel drops the last freeze.
   current = { ...atPhase({ ...plan, rev: 8, gate: null, live: true, lede: "Redrafted" }, "draft"), version: plan.version,
     draft_reviewers: [{ sub: "Lee", required: true }] };

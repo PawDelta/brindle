@@ -677,6 +677,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // Counts this person's changes to the review while a version is frozen: each asks the live
   // channel for the version again, so its sign-offs are the Library's now.
   const [refreshes, setRefreshes] = useState(0);
+  // The daemon read the frozen version before the plan recorded it here (the sync that does so reads
+  // nothing again): ask for it again once the plan's version moves.
+  const heldVersion = latestVersionNumber(receivedPlan);
+  const unheld = frozen?.localVersion !== undefined && frozen.localVersion !== heldVersion;
+  useEffect(() => { if (unheld) setRefreshes((n) => n + 1); }, [unheld, heldVersion, frozen?.id]);
   const [raw, setRaw] = useState(false);
   const account = useAccount();
   const accountKey = JSON.stringify([account?.signed_in, account?.subject ?? account?.email,
