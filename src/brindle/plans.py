@@ -1470,9 +1470,10 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
             separate = intent.grant_from_recent(db, root.id, "plan", title=str(title or _title(markdown) or ""))
         except ServiceError as e:
             raise ServiceError(e.code, f"{e.message}; if this fills the waiting draft, pass "
-                               f"plan_id={drafts[0]['id']!r}", e.status) from e
+                               f"plan_id={drafts[0]['id']!r}", e.http_status) from e
     draft_row = drafts[0] if drafts and separate is None else None
     fill = draft_row is not None
+    implicit = fill and plan_id is None
     if fill:
         plan_id = None
     # The doc format: a new plan starts from the default template, a revision keeps the one
@@ -1607,6 +1608,10 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         # ahead of its visual's (the supervisor's publications).
         rev = 1 if visual_rev == 1 or fill else db.next_plan_rev(c, vid)
         args = (rev, markdown, json.dumps(decisions), json.dumps(split), ask, now)
+        if implicit and c.execute("SELECT COUNT(*) FROM plans WHERE root_id=? AND state=?",
+                                  (root.id, WRITING)).fetchone()[0] > 1:
+            raise ServiceError("ambiguous_draft", "another planning draft opened meanwhile: pass plan_id for the "
+                               "one this text is for", 409)
         if fill:
             if not c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, updated_at=?,"
                              " owner=?, state='open' WHERE id=? AND state=?", (*args, owner, vid, WRITING)).rowcount:
@@ -1697,13 +1702,16 @@ def already_asked(c, root_id: str, asked_at: float) -> bool:
     return c.execute("SELECT 1 FROM plans WHERE root_id=? AND created_at=?", (root_id, asked_at)).fetchone() is not None
 
 
-def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
+def begin(db: DB, root_id: str, asked_at: float | None = None, answered_at: float | None = None) -> str | None:
     """The person asked for a plan (a message, or Yes to the offer to plan the goal): open the
     plan now, as an empty draft the supervisor is writing, and return its id. The supervisor's
     first propose_plan fills it. Each ask opens its own, beside any the session has open, dated
     ``asked_at``, when the person sent the message; a repeated report of that message
-    (:func:`already_asked`) opens nothing. With no ``asked_at`` (Yes to the offer), a draft
-    nobody has filled yet is that plan."""
+    (:func:`already_asked`) opens nothing. With no ``asked_at`` (Yes to the offer, given at
+    ``answered_at``), a draft nobody has filled yet is that plan.
+
+    Nothing lets a proposal write this plan before the draft's own transaction does. A cancel
+    the person typed after asking opens nothing."""
     if not visuals.enabled():
         return None
     root = db.get_agent(root_id)
@@ -1717,10 +1725,14 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
 
     queued: list[int] = []
 
-    def regrant(c) -> None:
-        # The ask is only claimed until here (or was zeroed by another draft filled or withdrawn
-        # since): this draft takes it in one transaction. A cancel in chat deletes the row.
-        c.execute("UPDATE visual_scoped_grants SET remaining=1 WHERE root_id=? AND scope='plan'", (root_id,))
+    since = next((at for at in (asked_at, answered_at) if at is not None), None) or time.time()
+
+    def allow(c) -> None:
+        row = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
+                        (root_id, visual_offers.PLAN_CANCEL_MARK)).fetchone()
+        if row is not None and float(row["value"]) >= since:
+            raise ServiceError("cancelled", "the person called this ask off", 409)
+        visual_offers._allow_plan(c, root_id)
 
     def write(c, vid: str, visual_rev: int) -> None:
         if (c.execute(unfilled, (root_id, WRITING)).fetchone() if asked_at is None
@@ -1739,12 +1751,12 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
 
     try:
         v = visuals.publish(db, root, "Plan", _page("Plan", "The supervisor is writing this plan."),
-                            kind="plan", extra=write, infer_intent=False, grant=regrant)
+                            kind="plan", extra=write, infer_intent=False, grant=allow)
     except Exception as e:
-        if isinstance(e, ServiceError) and e.code == "exists":
+        if isinstance(e, ServiceError) and e.code in ("exists", "cancelled"):
             return None
-        with db.tx() as c:      # the ask stays spendable: the supervisor's proposal can still write it
-            regrant(c)
+        with db.tx() as c:      # the person did ask: the supervisor's proposal can still write it
+            allow(c)
         log.warning("brindle: couldn't open a planning draft for %s: %s", root_id, e)
         raise
     bus.publish_agent(db, "message.queued", root_id, message_id=queued[0], sender_id=None)
@@ -2596,8 +2608,7 @@ def cancel(db: DB, plan_id: str, rev: Any, *, person: bool, caller: Agent | None
                          (CANCELLED, at, p["id"], p["rev"])).rowcount:
             raise ServiceError("decided", "this plan is already decided", 409)
         if p["state"] == WRITING:
-            # Zeroed, not deleted: begin tells this from the person calling the ask off in chat.
-            c.execute("UPDATE visual_scoped_grants SET remaining=0 WHERE root_id=? AND scope='plan'", (root,))
+            c.execute("DELETE FROM visual_scoped_grants WHERE root_id=? AND scope='plan'", (root,))
             c.execute("DELETE FROM visual_person_words WHERE root_id=? AND source='grant:plan'", (root,))
             # An outstanding offer would otherwise hold work again once the draft closes.
             c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND (offer LIKE ? OR offer=?)",
@@ -2743,7 +2754,7 @@ def answer_offer(db: DB, root_id: str, offer_id: Any, accept: bool) -> None:
     """The person's answer to brindle's offer to plan session ``root_id``'s goal
     first: ``offer_id``, the offer on their screen, so an answer to an older
     goal's offer never settles a newer one. One transaction settles it, and
-    on Yes grants the one planning doc it asks for, and queues the message
+    on Yes opens the draft of the one planning doc it asks for (:func:`begin`), and queues the message
     telling the supervisor. Yes keeps the tasks behind the offer queued until
     the plan is approved; No releases them."""
     from brindle import agents, tasks
@@ -2751,18 +2762,17 @@ def answer_offer(db: DB, root_id: str, offer_id: Any, accept: bool) -> None:
     if not isinstance(offer_id, str) or not offer_id:
         raise ServiceError("invalid", "offer (the offer on screen) is required", 400)
     told = OFFER_YES + doc_templates.planning_brief() if accept else OFFER_NO   # read before the transaction
+    answered_at = time.time()
     with db.tx() as c:
         claimed = c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND offer=?",
                             (OFFER_ACCEPTED if accept else OFFER_DISMISSED, root_id,
                              OFFER_OPEN + offer_id)).rowcount == 1
         if claimed:
-            if accept:
-                visual_offers._claim_plan(c, root_id)
             queued = _queue_message(c, root_id, told, plan_id=None, sender_id=PERSON_SENDER)
     if not claimed:
         raise ServiceError("stale", "this offer is no longer open", 409)
     if accept:
-        begin(db, root_id)      # the plan is ready for the person's screen now
+        begin(db, root_id, answered_at=answered_at)      # the plan is ready for the person's screen now
     bus.publish_agent(db, "autopilot.goal", root_id)
     bus.publish_agent(db, "message.queued", root_id, message_id=queued, sender_id=PERSON_SENDER)
     try:

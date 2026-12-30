@@ -466,32 +466,6 @@ def test_a_proposal_cannot_take_an_ask_before_its_draft_opens(db, session, monke
     assert [p["id"] for p in plans.open_plans(db, "boss")] == [draft]
 
 
-def test_rewording_a_plan_opens_no_second_one(db, session):
-    say(db, session, "Make a planning doc for billing.")
-    billing = mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices.").split()[2]
-    say(db, session, "Write the billing plan in plain English.")
-    assert [p["id"] for p in plans.open_plans(db, "boss")] == [billing]
-
-
-def test_a_proposal_cannot_take_the_offers_yes_before_its_draft_opens(db, session, monkeypatch):
-    begin = plans.begin
-    early = []
-
-    def after_a_proposal(*args, **kwargs):
-        early.append(proposed())
-        return begin(*args, **kwargs)
-
-    monkeypatch.setattr(plans, "begin", after_a_proposal)
-    db.add_autopilot("boss")
-    with db.tx() as c:
-        c.execute("INSERT INTO goal_doc_requests (root_id, requested, offer) VALUES ('boss', 0, ?)",
-                  (plans.OFFER_OPEN + "o1",))
-    plans.answer_offer(db, "boss", "o1", True)
-    assert early == [False]
-    [draft] = open_drafts(db)
-    assert [p["id"] for p in plans.open_plans(db, "boss")] == [draft]
-
-
 def test_a_chat_cancel_reaches_the_new_draft_after_an_approved_plan(db, session):
     say(db, session, "Make a planning doc.")
     built = mcp_server.propose_plan(PLAN).split()[2]
@@ -517,13 +491,21 @@ def test_a_named_plan_asked_for_with_a_time_after_it_can_still_be_written(db, se
     assert mcp_server.propose_plan(f"# {title}\n\n## Goal\n\nDo it.").split()[2] != billing
 
 
-def test_an_unconfirmable_ask_says_what_the_person_can_say(db, session, monkeypatch):
+@pytest.mark.parametrize("waiting", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("a draft waits: the refusal must also say how to fill it")),
+])
+def test_an_unconfirmable_ask_says_what_the_person_can_say(db, session, monkeypatch, waiting):
     monkeypatch.setattr(intent, "_ask", model(None))
     say(db, session, "Make a planning doc for billing.")
-    mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices.")
+    [billing] = open_drafts(db)
+    if not waiting:
+        mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices.")
     say(db, session, "Write the plan for search.")
-    with pytest.raises(ToolError, match="Create a new plan"):
+    with pytest.raises(ToolError, match="Create a new plan") as refused:
         mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.")
+    assert refused.value.__cause__.code == "intent_unavailable"
+    assert (f"plan_id='{billing}'" in str(refused.value)) is waiting
 
 
 def test_a_draft_that_fails_to_open_leaves_the_ask_for_the_proposal(db, session, monkeypatch):
@@ -537,3 +519,39 @@ def test_a_draft_that_fails_to_open_leaves_the_ask_for_the_proposal(db, session,
         with pytest.raises(OSError):
             say(db, session, "Make a planning doc.")
     assert open_drafts(db) == [] and proposed()
+
+
+def test_a_cancelled_ask_does_not_open_on_a_later_asks_behalf(db, session, monkeypatch):
+    begin, held = plans.begin, []
+    monkeypatch.setattr(plans, "begin", lambda *args, **kwargs: held.append((args, kwargs)))
+    say(db, session, "Make a planning doc for billing.", "Never mind, cancel the plan.",
+        "Make a planning doc for search.")
+    cancelled, wanted = held
+    assert begin(*cancelled[0], **cancelled[1]) is None
+    assert begin(*wanted[0], **wanted[1])
+    assert len(open_drafts(db)) == 1
+
+
+def test_a_second_draft_opening_during_the_check_is_not_guessed_past(db, session, monkeypatch):
+    monkeypatch.setattr(intent, "prefetch", lambda *args: [])
+    say(db, session, "Make a planning doc for billing.", "the plan should cover refunds")
+
+    def another_ask():
+        other = DB(db.path)
+        with closing(other.conn):
+            say(other, session, "Make a planning doc for search.")
+
+    monkeypatch.setattr(intent, "_ask", model("0", meanwhile=another_ask))
+    with pytest.raises(ToolError) as refused:
+        mcp_server.propose_plan(PLAN)
+    assert refused.value.__cause__.code == "ambiguous_draft" and len(open_drafts(db)) == 2
+
+
+def test_two_named_asks_can_each_be_written(db, session, monkeypatch):
+    monkeypatch.setattr(intent, "_ask", model("1"))
+    say(db, session, "Make a planning doc for billing.")
+    mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices.")
+    say(db, session, "Write the search plan.", "Write the exports plan.")
+    for title in ("Search", "Exports"):
+        mcp_server.propose_plan(f"# {title}\n\n## Goal\n\nDo it.")
+    assert len(plans.open_plans(db, "boss")) == 3

@@ -182,11 +182,11 @@ def _grant(c, root: str, scope: str = "visual") -> None:
               "ON CONFLICT(root_id, scope) DO UPDATE SET remaining=1", (root, scope))
 
 
-def _claim_plan(c, root: str) -> None:
-    """A plan ask no proposal can spend: plans.begin spends it as it opens the draft, in that
-    transaction. Cancelling in chat deletes it."""
-    _grant(c, root, "plan")
-    c.execute("UPDATE visual_scoped_grants SET remaining=0 WHERE root_id=? AND scope='plan'", (root,))
+def _allow_plan(c, root: str) -> None:
+    """One planning doc for an ask plans.begin is opening, inside its transaction. Unlike _grant it
+    leaves the words linked to the ask, so spending the permission spends them too."""
+    c.execute("INSERT INTO visual_scoped_grants (root_id, remaining, explicit, scope) VALUES (?,1,0,'plan') "
+              "ON CONFLICT(root_id, scope) DO UPDATE SET remaining=1", (root,))
 
 
 def move_consent(c, old_root: str, new_root: str) -> None:
@@ -260,6 +260,8 @@ _DEFINITE_PLAN = re.compile(
     r"(?P<topic>(?:\w+\s+)*)plan(?:ning)?(?:\s+doc(?:ument)?)?$", re.I)
 # request_intent: the words fit a new plan and a change to one the session has. Also those words' ``source``.
 UNDECIDED = "undecided"
+# The agent_marks kind holding when the person last called a plan off in chat.
+PLAN_CANCEL_MARK = "plan_cancelled_at"
 
 
 def _plan_scope(ask: re.Match[str]) -> str | None:
@@ -522,6 +524,8 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             spare = "visual" if names_plan and not names_visual else "plan" if names_visual and not names_plan else ""
             cancels_plan = names_plan or (not spare and _plan_wanted(c, root.id))
             c.execute("DELETE FROM visual_scoped_grants WHERE root_id=? AND scope!=?", (root.id, spare))
+            if spare != "plan":     # plans.begin opens nothing for an ask sent before this
+                db.set_mark_tx(c, root.id, PLAN_CANCEL_MARK, repr(message_at))
             cutoff = time.time() if said_at is None else min(said_at, time.time())
             c.execute("DELETE FROM visual_person_words WHERE root_id=? AND created_at<=? "
                       "AND (source IS NULL OR source!=?)", (root.id, cutoff, f"grant:{spare}"))
@@ -550,10 +554,10 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
                     own_words = _keep_words(c, root.id, text, created_at=message_at) is None
                 _link(c, root.id, text, UNDECIDED)
             else:
-                if scope == "plan":
-                    _claim_plan(c, root.id)
-                else:
+                if scope != "plan":     # a plan ask grants nothing yet: plans.begin does
                     _grant(c, root.id, scope)
+                else:                   # a clear ask settles what was left undecided before it
+                    c.execute("DELETE FROM visual_person_words WHERE root_id=? AND source=?", (root.id, UNDECIDED))
                 _link(c, root.id, text, f"grant:{scope}")
         if not fold_only and not cancelled and own_words and not repeated and scope in (None, UNDECIDED):
             prefetch = intent.prefetch_kinds(text)

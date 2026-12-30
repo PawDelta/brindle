@@ -1269,6 +1269,7 @@ def test_existing_plan_reference(db, session):
     first = mcp_server.propose_plan(PLAN).split()[2]
     for text in ("Make the plan shorter.", "Make this plan simpler.", "Build the plan.",
                  "Build the approved plan.", "Make the first plan shorter.", "Make the billing plan shorter.",
+                 "Write the billing plan in plain English.",
                  "Build our billing plan.", "Can you do the other plan now?", "I want you to build the whole plan.",
                  "Open the plan view.", "Show me the planning doc.", "Make the new plan shorter."):
         visual_offers.person_spoke(db, boss, text, typed=True)

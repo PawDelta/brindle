@@ -5,7 +5,7 @@ types, and grants a planning doc or a visual then. A wording it misses can
 start classification in the background. If publication needs a grant,
 :func:`grant_from_recent` uses that answer or runs the check on demand. The
 model reads the latest typed messages since the session's previous plan or
-visual and names the message that asked. That message grants one publication
+visual (and any still undecided, see ``visual_offers``) and names the message that asked. That message grants one publication
 and is spent by it.
 
 Only the person's own words reach the model: the messages the app watched
@@ -312,7 +312,8 @@ def recent_words(c, root: str):
     since = c.execute("SELECT MAX(created_at) FROM visuals WHERE root_id=?", (root,)).fetchone()[0] or 0
     return c.execute(
         "SELECT id, words, source FROM visual_person_words WHERE root_id=? AND staged=0 AND words!='' "
-        "AND (source IS NULL OR source=?) AND created_at>? AND created_at>? ORDER BY id DESC LIMIT ?",
+        # An undecided message is deleted once used, so a later publication doesn't end it.
+        "AND (source=? OR (source IS NULL AND created_at>?)) AND created_at>? ORDER BY id DESC LIMIT ?",
         (root, visual_offers.UNDECIDED, since, time.time() - visual_offers.FOLD, RECENT)).fetchall()[::-1]
 
 
