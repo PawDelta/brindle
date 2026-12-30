@@ -79,10 +79,10 @@ export function TokenSavingSwitch({ client, root, onChanged, onFailed }: {
   return (
     <>
       {typeof value.manual === "boolean" && control("manual", value.manual,
-        "Save Claude · all sessions",
-        "Save Claude quota for new assignments across all sessions. Turn off to return to automatic saving when quota runs low.")}
+        "Save capacity · all sessions",
+        "Save capacity on new assignments across all sessions. Turn off to return to automatic saving when quota runs low.")}
       {value.low && control("session", value.enabled,
-        "Auto saving · this session",
+        "Save capacity when low · this session",
         "Allow automatic token saving for new assignments in this session when quota runs low. Running workers keep their model.")}
     </>
   );

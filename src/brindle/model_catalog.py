@@ -337,14 +337,22 @@ ALIASES: View[str] = View(BUILTIN_ALIASES, lambda listed: listed.aliases)
 CLAUDE_FLOATING_ALIASES = ("opus", "opus[1m]", "sonnet", "sonnet[1m]")
 _PROVIDER_DEFAULTS = {"claude": "sonnet", "codex": "gpt-6.2-sol", "opencode": "opencode/big-pickle",
                       "antigravity": "gemini-helium"}
+# A supervisor plans, reviews and merges for its whole session: left unset, it gets the
+# provider's heavy-tier model rather than the everyday default.
+_SUPERVISOR_DEFAULTS = {"claude": "opus", "codex": "gpt-6.2-astra"}
 # For unpinned Claude and Codex profiles. Explicit config and managed Claude routes take priority.
 PREFER_CLI_DEFAULTS = False
 
 
-def default_model(provider: str) -> str | None:
+def default_key(provider: str, supervisor: bool = False) -> str | None:
+    """The alias or id ``default_model`` resolves."""
+    return (supervisor and _SUPERVISOR_DEFAULTS.get(provider)) or _PROVIDER_DEFAULTS.get(provider)
+
+
+def default_model(provider: str, supervisor: bool = False) -> str | None:
     """Catalog default to pass explicitly when a profile leaves its model unset: the
     version brindle shipped with, which a launch can move on (agents._with_newest_model)."""
-    key = _PROVIDER_DEFAULTS.get(provider)
+    key = default_key(provider, supervisor)
     return BUILTIN_ALIASES.get(key, key) if key else None
 
 

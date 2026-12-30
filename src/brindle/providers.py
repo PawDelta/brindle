@@ -207,12 +207,12 @@ def _codex_configured_model(config: dict, active: dict) -> str | None:
 
 
 def codex_default_model(cwd: str, *, env: dict[str, str] | None = None,
-                        upgrade: Callable[[str], str] = str) -> str | None:
+                        upgrade: Callable[[str], str] = str, supervisor: bool = False) -> str | None:
     """Select the effective config model, then apply the default precedence
     (``upgrade`` as in default_launch_model)."""
     from brindle import codex_hook, model_catalog
 
-    fallback = model_catalog.default_model("codex")
+    fallback = model_catalog.default_model("codex", supervisor)
     try:
         server = codex_hook._AppServer(codex_binary(), [], cwd=cwd, **({"env": env} if env is not None else {}))
         try:
@@ -247,13 +247,15 @@ def codex_default_model(cwd: str, *, env: dict[str, str] | None = None,
 
 
 def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | None = None,
-                         upgrade: Callable[[str], str] = str, repo_root: str | None = None) -> str | None:
+                         upgrade: Callable[[str], str] = str, repo_root: str | None = None,
+                         supervisor: bool = False) -> str | None:
     """Resolve an unpinned CLI profile to the model Brindle can pass explicitly. ``upgrade`` moves
-    a version brindle chose itself to a newer one the launch can run, never one the person set."""
+    a version brindle chose itself to a newer one the launch can run, never one the person set.
+    ``supervisor``: brindle's own fallback is the supervisor's (model_catalog.default_model)."""
     from brindle import company_login, model_catalog
 
     provider = profile.provider
-    fallback = model_catalog.default_model(provider)
+    fallback = model_catalog.default_model(provider, supervisor)
     if not fallback:
         return None
     effective = env if env is not None else {**os.environ, **profile.env}
@@ -261,7 +263,7 @@ def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | No
         # Codex reads effective (possibly worktree-local) configuration itself.
         if env is None:
             effective["CODEX_HOME"] = profile.env.get("CODEX_HOME") or codex_home()
-        return codex_default_model(cwd, env=effective, upgrade=upgrade)
+        return codex_default_model(cwd, env=effective, upgrade=upgrade, supervisor=supervisor)
     if provider == "opencode":
         from brindle import opencode
 
@@ -279,12 +281,12 @@ def default_launch_model(profile: Profile, cwd: str, *, env: dict[str, str] | No
         return model
     model = _claude_configured_model(profile, cwd, effective)
     if not model:
-        implicit = effective.get("ANTHROPIC_DEFAULT_SONNET_MODEL") if model_catalog.PREFER_CLI_DEFAULTS else None
+        alias = model_catalog.default_key("claude", supervisor)
+        implicit = effective.get(f"ANTHROPIC_DEFAULT_{alias.upper()}_MODEL") if model_catalog.PREFER_CLI_DEFAULTS else None
         if implicit:
             return implicit
         # Resolve the default's alias through the org's grants, as a profile naming it does;
         # only an unresolved alias (no policy) falls back to the shipped version.
-        alias = model_catalog._PROVIDER_DEFAULTS["claude"]
         granted = claude_launch_model(alias, cwd, repo_root=repo_root, upgrade=upgrade)
         return granted if granted and granted != alias else upgrade(fallback)
     if model in model_catalog.CLAUDE_FLOATING_ALIASES:

@@ -2826,7 +2826,8 @@ def _with_default_model(profile, ws: Workspace, agent: Agent, m=_UNREAD):
         effective = _effective_window_env(agent, ws, m)
     model = providers.default_launch_model(
         profile, ws.path, env=effective, repo_root=ws.repo_root,
-        upgrade=_version_upgrade(profile, ws, agent=agent, m=m, effective=effective))
+        upgrade=_version_upgrade(profile, ws, agent=agent, m=m, effective=effective),
+        supervisor=agent.parent_id is None and agent.mode == "interactive")
     return replace(profile, model=model)
 
 

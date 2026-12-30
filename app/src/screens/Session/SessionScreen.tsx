@@ -599,8 +599,8 @@ function SessionBar({ client, root, repo, node, sessionProvider, alive, sessionS
         onChanged={(scope, enabled) => setNotice({
           text: (scope === "manual"
             ? enabled
-              ? "Saving Claude quota for new assignments in all sessions."
-              : "Manual Claude saving is off for all sessions. Automatic saving still applies where enabled when quota runs low."
+              ? "Saving capacity on new assignments in all sessions."
+              : "Save capacity is off for all sessions. Sessions set to save when quota is low still do."
             : enabled
               ? "Automatic saving is on for this session."
               : "Automatic saving is off for this session until you turn it on or quota resets.")

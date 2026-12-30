@@ -328,3 +328,31 @@ def test_a_custom_profile_under_an_old_id_is_not_allowed_by_the_renamed_entry(tm
     assert acc.allows_profile("developer-codex", "codex", None)
     assert not acc.allows_profile("dev.gpt", "codex", None)
 
+
+
+@pytest.mark.parametrize("provider, parent, fallback", [
+    ("claude", None, "opus"),
+    ("claude", "boss", "sonnet"),
+    ("codex", None, "gpt-6.2-astra"),
+])
+def test_unset_supervisor_falls_back_to_the_heavy_model(tmp_path, monkeypatch, codex_default_model,
+                                                       provider, parent, fallback):
+    from brindle import agents, codex_hook, company_login, providers
+    from brindle.db import Agent, Workspace
+    from brindle.model_catalog import BUILTIN_ALIASES
+
+    for key in ("ANTHROPIC_MODEL", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(providers, "claude_config_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(company_login, "claude_model", lambda *a, **k: None)
+    monkeypatch.setattr(providers, "claude_launch_model", lambda alias, *a, **k: alias)
+    monkeypatch.setattr(providers, "_codex_config", lambda home: {})
+    monkeypatch.setattr(providers, "_codex_configured_model", lambda *a: None)
+    monkeypatch.setattr(providers, "codex_default_model", codex_default_model)
+    monkeypatch.setattr(codex_hook, "_AppServer", lambda *a, **k: (_ for _ in ()).throw(OSError("no codex")))
+    monkeypatch.setattr(agents, "_effective_window_env", lambda *a, **k: {})
+    monkeypatch.setattr(agents, "_version_upgrade", lambda *a, **k: str)
+    ws = Workspace("w", str(tmp_path), "w", "worktree", "b", None, str(tmp_path), None, "t", 0.0)
+    agent = Agent("a", ws.id, "supervisor", provider, parent, "interactive", "running", "", None, 0)
+    p = profiles.Profile(name="supervisor", description="", provider=provider, prompt="")
+    assert agents._with_default_model(p, ws, agent, None).model == BUILTIN_ALIASES.get(fallback, fallback)
