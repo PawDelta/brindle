@@ -216,7 +216,7 @@ export function AnalyticsView({ data, range, onRange, platform, onPlatform, netw
         <h1>Insights</h1>
         <div className="an-tools">
           {onWentOut && <button type="button" className="an-went-out" onClick={onWentOut}>Everything that went out <span aria-hidden="true">↗</span></button>}
-          <details className="an-export">
+          {!failed && <details className="an-export">
             <summary className="an-button">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M12 4.5v11m-4.5-4 4.5 4.5 4.5-4.5M5 19.5h14" />
@@ -225,17 +225,19 @@ export function AnalyticsView({ data, range, onRange, platform, onPlatform, netw
             </summary>
             <div className="an-export-pop">
               <h2>Export this view</h2>
-              <p>{current.length} posts · {dateSpan(data.start, data.end)} · {platform === "all" ? "all networks" : networkName(platform)}</p>
-              {([["posts", "Posts", "One row a post, every metric"], ["table", "Table", "The rows and totals shown below"]] as const).map(([kind, label, description]) => (
-                <div className="an-export-row" key={kind}>
-                  <span><strong>{label}</strong>{description}</span>
-                  <button className="an-button" type="button" disabled={pending || !!failed} aria-label={`Download ${label} CSV`} onClick={() => exportView(kind, "csv")}>CSV</button>
-                  <button className="an-button" type="button" disabled={pending || !!failed} aria-label={`Download ${label} Excel`} onClick={() => exportView(kind, "xlsx")}>Excel</button>
-                </div>
-              ))}
+              {pending ? <p>Nothing to export until this view has loaded.</p> : <>
+                <p>{current.length} posts · {dateSpan(data.start, data.end)} · {platform === "all" ? "all networks" : networkName(platform)}</p>
+                {([["posts", "Posts", "One row a post, every metric"], ["table", "Table", "The rows and totals shown below"]] as const).map(([kind, label, description]) => (
+                  <div className="an-export-row" key={kind}>
+                    <span><strong>{label}</strong>{description}</span>
+                    <button className="an-button" type="button" aria-label={`Download ${label} CSV`} onClick={() => exportView(kind, "csv")}>CSV</button>
+                    <button className="an-button" type="button" aria-label={`Download ${label} Excel`} onClick={() => exportView(kind, "xlsx")}>Excel</button>
+                  </div>
+                ))}
+              </>}
               {exportFailed && <p role="alert">Couldn’t download the file. Try again.</p>}
             </div>
-          </details>
+          </details>}
         </div>
       </header>
       <div className="an-filters">

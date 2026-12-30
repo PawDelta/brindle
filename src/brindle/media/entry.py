@@ -190,7 +190,10 @@ def unposted_items(store: MediaStore, clock: Clock) -> dict:
     ready, blocked = [], []
     for position, row in enumerate(rows):
         evidence = drafts._evidence(row, events, clock.now())
-        (ready if evidence.can_quote() else blocked).append((position, row, evidence))
+        if evidence.can_quote():
+            ready.append((position, row, evidence))
+        elif len(blocked) < 5:
+            blocked.append((position, row, evidence))
         if len(ready) == 5:
             break
     items = []
