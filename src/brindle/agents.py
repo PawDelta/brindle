@@ -1515,6 +1515,15 @@ def decorate_worker_prompt(task: str, agent_id: str, ws: Workspace, done_when: s
 
 
 @dataclass(frozen=True)
+class ReviewIdentity:
+    """What holds a review slot, as recorded when it launched. ``provider``
+    and ``model`` are None for a reviewer only queued, or an unrecorded model."""
+    profile: str
+    provider: str | None = None
+    model: str | None = None
+
+
+@dataclass(frozen=True)
 class ReviewLaunch:
     model: str
     config_home: str | None
@@ -7911,7 +7920,7 @@ def _reviewer_pool(db: DB, ws: Workspace, cfg: RepoConfig, worker: Agent | None,
 def _review_choice(db: DB, ws: Workspace, profile: str | None,
                    cfg: RepoConfig, *, parent_id: str | None = None,
                    launches: dict[str, ReviewLaunch] | None = None,
-                   different_from: str | None = None,
+                   different_from: ReviewIdentity | None = None,
                    preferred_profile: str | None = None, provider: str | None = None) -> tuple[str, str | None]:
     """The reviewer profile to use, checked to be one that can run, rather than
     spawning a reviewer doomed to fail in a dead pane, and why any earlier
@@ -7931,10 +7940,11 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
     from brindle import cascade, review_scope, routing_rules
     from brindle.profiles import existing_profiles
 
+    other = different_from.profile if different_from else None
     worker = workspace_worker(db, ws) if profile is None or not parent_id else None
     pin = provider or session_switch.routing_pin(db, parent_id or (worker.id if worker else None))
     candidates = _reviewer_pool(db, ws, cfg, worker, profile=profile, preferred_profile=preferred_profile,
-                                extra=different_from, parent_id=parent_id, provider=pin)
+                                extra=other, parent_id=parent_id, provider=pin)
     pool = candidates.names
     if not pool:
         if pin:
@@ -7944,19 +7954,23 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
     same_model = set()
     launches = launches if launches is not None else {}
     reference = worker
-    if different_from and existing_profiles([different_from], ws.repo_root):
-        primary = load_profile(different_from, ws.repo_root)
-        reference = Agent("", ws.id, different_from, primary.provider, None, "review", "done", "", None, 0,
-                          agent="reviewer")
+    if different_from:
+        provider_ran = different_from.provider
+        if provider_ran is None and existing_profiles([other], ws.repo_root):
+            provider_ran = load_profile(other, ws.repo_root).provider
+        if provider_ran is not None:
+            reference = Agent("", ws.id, other, provider_ran, None, "review", "done", "", None, 0,
+                              agent="reviewer")
     if candidates.compare_writer or different_from:
         pool, same_model = review_scope.writer_model_last(pool, reference, ws.repo_root, db=db, workspace=ws,
-                                                          parent_id=parent_id, launches=launches)
+                                                          parent_id=parent_id, launches=launches,
+                                                          model=different_from.model if different_from else None)
         if different_from:
             # A provider can resolve its model only at launch. The same profile is still a match.
-            same_model.add(different_from)
+            same_model.add(other)
     writer_model = set()
-    if different_from and preferred_profile is None and candidates.compare_writer:
-        # A primary falling back still prefers a model other than the writer's.
+    if different_from and candidates.compare_writer:
+        # A replacement for the preferred profile still avoids the writer's model.
         writer_model = review_scope.writer_model_last(pool, worker, ws.repo_root, db=db, workspace=ws,
                                                       parent_id=parent_id)[1]
     pins = sorted(candidates.pins, key=same_model.__contains__)
@@ -7964,7 +7978,7 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
     rank = {name: i for i, name in enumerate(priority)}
 
     def preference(name: str) -> tuple:
-        diversity = (name in same_model, name in writer_model, name != preferred_profile)
+        diversity = (name in same_model, name != preferred_profile, name in writer_model)
         position = rank.get(name, len(rank))
         return (*diversity, position) if different_from else (position, *diversity)
 
@@ -8138,11 +8152,9 @@ def _review_request_key(profile: str | None, slot: str, automatic: bool, second:
 
 
 def _review_slot_profile(db: DB, ws: Workspace, cfg: RepoConfig, preferred: str | None, *,
-                         parent_id: str | None, different_from: str | None = None,
-                         fallback_from: str | None = None) -> str:
+                         parent_id: str | None, different_from: ReviewIdentity | None = None) -> str:
     """Resolve a pipeline slot's preferred profile, falling back within policy.
-    ``different_from`` can demote the preferred profile too; ``fallback_from``
-    only matters once the preferred one can't run."""
+    ``different_from`` can demote the preferred profile too."""
     if different_from:
         return _review_choice(db, ws, None, cfg, parent_id=parent_id, different_from=different_from,
                               preferred_profile=preferred)[0]
@@ -8151,7 +8163,7 @@ def _review_slot_profile(db: DB, ws: Workspace, cfg: RepoConfig, preferred: str 
             return _review_choice(db, ws, preferred, cfg, parent_id=parent_id)[0]
         except AgentError:
             pass
-    return _review_choice(db, ws, None, cfg, parent_id=parent_id, different_from=fallback_from)[0]
+    return _review_choice(db, ws, None, cfg, parent_id=parent_id)[0]
 
 
 def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | None = None,
@@ -8182,7 +8194,7 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
     if not cfg.checks:
         if not _report_current(db, ws, report):
             return None
-        return request_review(db, caller, ws, profile, focus, cfg, second=second, slot=slot)
+        return request_review(db, caller, ws, profile, focus, cfg, second=second, slot=slot, report=report)
     _review_kill_switch(ws)
     slot = pipeline._slot(_review_claim_slot(profile, slot), ws.repo_root)
     automatic = _automatic_review_pool(cfg, profile)
@@ -8324,25 +8336,54 @@ def _pending_review(workspace_id: str, request_key: str, sha: str | None,
     return None
 
 
-def _paired_reviewer(db: DB, ws: Workspace, sha: str, slot: str, report: float) -> str | None:
-    """The reviewer in the other slot (``slot``) of a report's pair of reviews.
+def _slot_reviewer(db: DB, ws: Workspace, sha: str, slot: str) -> ReviewIdentity | None:
+    """What holds the review slot ``slot`` of ``sha``: the standing approval's
+    reviewer, which stays with the verdict after it is deleted, else one still
+    at work. A queued or dead reviewer holds nothing."""
+    from brindle import gates, pipeline
 
-    One launched for the current request counts over the profile that request
-    queued, which can fall back at launch while its claim is still there. One
-    that started before the request was queued is left from an earlier dispatch.
-    A second review that is only queued doesn't count: it gives way to the primary."""
-    pending = _pending_review(ws.id, _review_request_key(None, slot, False, bool(slot)), None, report)
-    held = db.review_claim(ws.id, sha, slot)
-    launched = db.get_agent(held[0]) if held and held[0] else None
-    if launched and pending and launched.created_at < pending[1]:
-        launched = None
-    if slot or (pending and launched):
-        return launched.profile if launched else None
-    if pending and pending[0]:
-        return pending[0]
-    first = max((a for a in db.list_agents(ws.id) if a.mode == "review"
-                 and a.review_sha == sha and a.review_slot == ""), key=lambda a: a.created_at, default=None)
-    return first.profile if first else None
+    for r in reversed(gates.standing_reviews(db, ws.id, sha)):
+        if (r.approved and r.reviewer_profile and r.review_slot is not None
+                and pipeline._slot(r.review_slot, ws.repo_root) == slot):
+            return ReviewIdentity(r.reviewer_profile, r.reviewer_provider, r.reviewer_model)
+    for a in sorted(db.list_agents(ws.id), key=lambda a: a.created_at, reverse=True):
+        if (a.mode == "review" and a.result is None and a.review_sha == sha and a.review_slot is not None
+                and pipeline._slot(a.review_slot, ws.repo_root) == slot
+                and not a.unreported_noted and alive_or_starting(a)):
+            return ReviewIdentity(a.profile, a.provider, db.agent_launch_model(a.id))
+    return None
+
+
+def _other_slot_reviewer(db: DB, ws: Workspace, cfg: RepoConfig, sha: str, *,
+                         second: bool) -> ReviewIdentity | None:
+    """What holds the other review of the pipeline's pair."""
+    from brindle import pipeline
+
+    if second:
+        return _slot_reviewer(db, ws, sha, "")
+    worker = pipeline.piped_worker(db, ws)
+    paired = pipeline.second_profile(db, cfg, worker, ws) if worker else None
+    return _slot_reviewer(db, ws, sha, pipeline._slot(paired, ws.repo_root)) if paired else None
+
+
+def _pipeline_reviewer(db: DB, ws: Workspace, cfg: RepoConfig, sha: str, choice: str | None, *,
+                       second: bool, report: float, parent_id: str | None) -> str | None:
+    """The reviewer to launch for a report's review, given the one chosen when
+    it was queued; decided only here, as it launches. It differs where it can
+    from whatever holds the other slot. While nothing does, a second review
+    also prefers to differ from the primary queued or last tried."""
+    held = _other_slot_reviewer(db, ws, cfg, sha, second=second)
+    if held is None and second:
+        pending = _pending_review(ws.id, "", None, report)
+        first = max((a for a in db.list_agents(ws.id) if a.mode == "review"
+                     and a.review_sha == sha and a.review_slot == ""), key=lambda a: a.created_at, default=None)
+        queued = (pending[0] if pending else None) or (first.profile if first else None)
+        held = ReviewIdentity(queued) if queued else None
+    if held:
+        return _review_slot_profile(db, ws, cfg, choice, parent_id=parent_id, different_from=held)
+    if choice is None:
+        return None
+    return _review_slot_profile(db, ws, cfg, choice, parent_id=parent_id)
 
 
 def _report_current(db: DB, ws: Workspace, report: float | None) -> bool:
@@ -8466,21 +8507,9 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                 if since is not None and piped is not None and session_paused(db, piped):
                     return None   # its result is cached by commit: the sweep starts this review again after the resume
                 selected = None if auto_profile else profile
-                if report is not None and selected is not None and (second or slot == ""):
-                    # Checks can finish in either order. The second review avoids the primary's
-                    # reviewer; a primary that has to fall back avoids a second already launched.
-                    if second:
-                        selected = _review_slot_profile(db, ws, cfg, selected, parent_id=caller_id,
-                                                        different_from=_paired_reviewer(db, ws, sha, "", report))
-                    else:
-                        worker = pipeline.piped_worker(db, ws)
-                        paired = pipeline._slot(pipeline.second_profile(db, cfg, worker, ws), ws.repo_root) if worker else None
-                        selected = _review_slot_profile(
-                            db, ws, cfg, selected, parent_id=caller_id,
-                            fallback_from=_paired_reviewer(db, ws, sha, paired, report) if paired else None)
                 try:
                     return request_review(db, caller, ws, selected, focus, cfg, check_summary=text,
-                                          second=second, slot=slot, expected_sha=sha)
+                                          second=second, slot=slot, expected_sha=sha, report=report)
                 except ReviewHeadMoved:
                     continue
                 except ReviewAlreadyComplete:
@@ -8524,16 +8553,19 @@ def _milestone_context(db: DB, worker: Agent | None) -> str:
 def request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | None = None,
                    focus: str | None = None, cfg: RepoConfig | None = None,
                    check_summary: str | None = None, second: bool = False,
-                   *, slot: str | None = None, expected_sha: str | None = None) -> Agent | None:
+                   *, slot: str | None = None, expected_sha: str | None = None,
+                   report: float | None = None) -> Agent | None:
     """Start or reuse a review, replacing an MCP-broken reviewer once. None
     while another dispatcher is still starting this commit's reviewer.
     ``expected_sha``: the commit ``check_summary`` is for; ``ReviewHeadMoved``
-    when the branch has left it."""
+    when the branch has left it. ``report``: the pipeline report this is one
+    of the pair of reviews for, so ``profile`` may give way to another
+    (``_pipeline_reviewer``)."""
     # Serialize hook recovery with explicit requests, including the interval
     # between stopping the broken reviewer and publishing its replacement.
     with review_dispatch_lock(ws.id):
         return _request_review(db, caller, ws, profile, focus, cfg, check_summary, second, slot,
-                               expected_sha)
+                               expected_sha, report)
 
 
 class ReviewHeadMoved(AgentError):
@@ -8614,7 +8646,8 @@ def _review_context(db: DB, ws: Workspace, worker: Agent | None, files: list[str
 def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | None,
                     focus: str | None, cfg: RepoConfig | None,
                     check_summary: str | None, second: bool = False,
-                    slot: str | None = None, expected_sha: str | None = None) -> Agent | None:
+                    slot: str | None = None, expected_sha: str | None = None,
+                    report: float | None = None) -> Agent | None:
     """Start a reviewer in a worker's workspace right away. Its verdict is
     recorded for the merge gate and forwarded to ``caller`` as a message.
     ``profile`` picks the reviewer profile; None uses
@@ -8643,6 +8676,10 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
             profile = None
     automatic = _automatic_review_pool(cfg, profile)
     launches: dict[str, ReviewLaunch] = {}
+    # After the sizing recheck above, so nothing re-picks past this decision.
+    if report is not None and (second or slot == ""):
+        profile = _pipeline_reviewer(db, ws, cfg, gates.head(ws), profile, second=second, report=report,
+                                     parent_id=caller.id if caller else None)
     profile = _review_profile(db, ws, profile, cfg, parent_id=caller.id if caller else None, launches=launches)
     if second and not slot:
         slot = profile

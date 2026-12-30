@@ -60,6 +60,7 @@ import re
 import threading
 import time
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from pathlib import PurePosixPath
 
 from brindle import (
@@ -764,7 +765,7 @@ def review_state(db: DB, ws: Workspace, *, head_reader=None, for_person: bool = 
 
 
 def _first_review_profile(db: DB, cfg: RepoConfig, worker: Agent, ws: Workspace, parent_id: str | None) -> str:
-    """The primary slot's reviewer at dispatch, which the second review must differ from."""
+    """The primary slot's reviewer at dispatch."""
     preferred = None
     if not db.manual_token_saving() or cfg.reviewer_is_explicit():
         preferred = agents.default_review_profile(cfg, worker, db, ws.repo_root, worker.task, parent_id=parent_id)
@@ -799,9 +800,13 @@ def _start_report_review(db: DB, cfg: RepoConfig, parent: Agent, worker: Agent, 
         approved_slots = set()
         if second:
             approved_slots = _approved_review_slots(db, ws, gates.head(ws))
-            first = _first_review_profile(db, cfg, worker, ws, parent_id)
+            # A primary that approved or is at work counts; else the one about to start.
+            held = agents._slot_reviewer(db, ws, gates.head(ws), "") or agents.ReviewIdentity(
+                _first_review_profile(db, cfg, worker, ws, parent_id))
+            first = held.profile
+            # The queued choice; whichever launches second decides again (agents._pipeline_reviewer).
             second_reviewer = agents._review_slot_profile(db, ws, cfg, second, parent_id=parent_id,
-                                                         different_from=first)
+                                                         different_from=held)
         focus = FAST_PATH_REVIEW if fast_path(db, cfg, worker) else None
         started = None
         if "" not in approved_slots:
@@ -1229,6 +1234,9 @@ def on_reviewer_dead(db: DB, reviewer: Agent, ws: Workspace) -> bool:
                         check_summary=_cached_check_summary(db, ws, cfg, reviewer),
                         second=bool(slot), slot=slot,
                         expected_sha=sha,
+                        # A restart on the same profile gives way like a first launch. After a
+                        # provider failure the list above already ordered the choices.
+                        report=report if cause is None else None,
                     )
                     if replacement is not None:
                         db.set_result(reviewer.id, f"Replaced by reviewer {replacement.id} after process exit.")
@@ -1287,6 +1295,16 @@ def _other_provider_reviewers(db: DB, cfg: RepoConfig, reviewer: Agent, ws: Work
 
     pool, dead_model = review_scope.writer_model_last(pool, reviewer, ws.repo_root, db=db, workspace=ws,
                                                       parent_id=worker.parent_id if worker else None)
+    slot = _review_slot(db, reviewer)
+    held = (agents._other_slot_reviewer(db, ws, cfg, sha, second=bool(slot))
+            if slot is not None and review_claim(db, ws) is not None else None)
+    other_model: set[str] = set()
+    if held:
+        holder = replace(reviewer, id="", agent="reviewer", profile=held.profile,
+                         provider=held.provider or reviewer.provider)
+        other_model = review_scope.writer_model_last(pool, holder, ws.repo_root, db=db, workspace=ws,
+                                                     parent_id=reviewer.parent_id, model=held.model)[1]
+        other_model.add(held.profile)
 
     def why_not(name: str) -> str | None:
         try:
@@ -1297,10 +1315,10 @@ def _other_provider_reviewers(db: DB, cfg: RepoConfig, reviewer: Agent, ws: Work
 
     found = cascade.run("reviewer", pool, why_not, repo_root=ws.repo_root, pinned=candidates.locked)
     rule = cfg.routing_rules.get("reviewer", {}) if cfg.routing_rules else {}
-    order = sorted(found.order, key=lambda n: (n in same_model, n in taken, n in candidates.deferred))
+    order = sorted(found.order, key=lambda n: (n in other_model, n in same_model, n in taken, n in candidates.deferred))
     if cfg.routing_rules is not False:
         order = routing_rules.apply_rule("reviewer", rule, order, pins=candidates.pins)
-    order.sort(key=dead_model.__contains__)
+    order.sort(key=lambda n: (n in dead_model, n in other_model))
     reasons = [why for _, why in found.skipped]
     if order and all(n in same_model for n in order):
         reasons.append("using the writer's model because no different reviewer model can run")

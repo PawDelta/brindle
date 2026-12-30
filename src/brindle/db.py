@@ -498,6 +498,9 @@ CREATE TABLE IF NOT EXISTS reviews (
     reviewer_id TEXT,
     review_slot TEXT,
     reviewer_created_at REAL,
+    reviewer_profile TEXT,
+    reviewer_model TEXT,
+    reviewer_provider TEXT,
     approved INTEGER NOT NULL,
     summary TEXT,
     created_at REAL NOT NULL
@@ -2766,6 +2769,9 @@ class Review:
     created_at: float
     review_slot: str | None = None
     reviewer_created_at: float | None = None
+    reviewer_profile: str | None = None
+    reviewer_model: str | None = None
+    reviewer_provider: str | None = None
 
 
 @dataclass
@@ -3797,6 +3803,17 @@ class DB:
                 "UPDATE reviews SET review_slot=(SELECT review_slot FROM agents WHERE id=reviewer_id), "
                 "reviewer_created_at=(SELECT created_at FROM agents WHERE id=reviewer_id)"
             )
+        if "reviewer_profile" not in review_cols:
+            self.conn.execute("ALTER TABLE reviews ADD COLUMN reviewer_profile TEXT")
+            self.conn.execute("UPDATE reviews SET reviewer_profile=(SELECT profile FROM agents WHERE id=reviewer_id)")
+        if "reviewer_provider" not in review_cols:
+            self.conn.execute("ALTER TABLE reviews ADD COLUMN reviewer_provider TEXT")
+            self.conn.execute("UPDATE reviews SET reviewer_provider="
+                              "(SELECT provider FROM agents WHERE id=reviewer_id)")
+        if "reviewer_model" not in review_cols:
+            self.conn.execute("ALTER TABLE reviews ADD COLUMN reviewer_model TEXT")
+            self.conn.execute("UPDATE reviews SET reviewer_model="
+                              "(SELECT model FROM agent_launch_models WHERE agent_id=reviewer_id)")
         task_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(tasks)")}
         if "plan_first" not in task_cols:
             self.conn.execute("ALTER TABLE tasks ADD COLUMN plan_first INTEGER")
@@ -7606,17 +7623,22 @@ class DB:
     def add_review(self, workspace_id: str, sha: str, reviewer_id: str | None,
                    approved: bool, summary: str) -> None:
         """Save the verdict and its review slot/start time together, so agent
-        cleanup cannot change which earlier verdicts it supersedes.
+        cleanup cannot change which earlier verdicts it supersedes, nor hide
+        which reviewer the other slot must differ from.
         Missing reviewers leave the supersession metadata unknown."""
         with self.tx() as c:
-            reviewer = c.execute("SELECT review_slot, created_at FROM agents WHERE id=?",
+            reviewer = c.execute("SELECT review_slot, created_at, profile, provider FROM agents WHERE id=?",
                                  (reviewer_id,)).fetchone()
             c.execute(
                 "INSERT INTO reviews (workspace_id, sha, reviewer_id, approved, summary, created_at, "
-                "review_slot, reviewer_created_at) VALUES (?,?,?,?,?,?,?,?)",
+                "review_slot, reviewer_created_at, reviewer_profile, reviewer_model, "
+                "reviewer_provider) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (workspace_id, sha, reviewer_id, int(approved), mask(summary), time.time(),
                  reviewer["review_slot"] if reviewer else None,
-                 reviewer["created_at"] if reviewer else None),
+                 reviewer["created_at"] if reviewer else None,
+                 reviewer["profile"] if reviewer else None,
+                 self.agent_launch_model(reviewer_id) if reviewer else None,
+                 reviewer["provider"] if reviewer else None),
             )
 
     def latest_review(self, workspace_id: str, sha: str) -> Review | None:
