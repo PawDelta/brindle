@@ -15,6 +15,7 @@ from brindle.service.errors import ServiceError
 from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401 - fixtures
 from test_plans import git_session, session  # noqa: F401 - fixtures
 from test_shared_plan_docs import BASE, DESIGN, TEAM, parts, sent  # noqa: F401 - parts is a fixture
+from plan_drafts import waiting_draft
 
 
 def state(pid: str) -> dict:
@@ -35,7 +36,7 @@ def test_plan_recovery_lifecycle(db, git_session, monkeypatch):
     pid = mcp_server.propose_plan(PLAN, split=[
         {"id": "api", "title": "API", "test": "pytest tests/test_api.py"},
         {"id": "docs", "title": "Docs", "test": "make docs"},
-    ]).split()[2]
+    ], plan_id=waiting_draft(db)).split()[2]
     asyncio.run(mcp_server.assign("developer", "Implement API", files=["api.py"], plan_worker=f"{pid}:api"))
     [task] = db.list_tasks()
     db.add_task(replace(task, id="old", caller_id="removed", caller_ws_id="gone", branch=None))
@@ -82,7 +83,7 @@ def test_direct_completion_recovers_a_cancelled_card(db, git_session):
 
     boss, _ = git_session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}])["id"]
+    pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}], plan_id=waiting_draft(db))["id"]
     asyncio.run(mcp_server.assign("developer", "Build docs", plan_worker=f"{pid}:docs"))
     [task] = db.list_tasks()
     db.update_task(task.id, state="cancelled")
@@ -101,7 +102,7 @@ def test_card_head_switch_during_completion(db, git_session, repo, monkeypatch):
 
     boss, _ = git_session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}])["id"]
+    pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}], plan_id=waiting_draft(db))["id"]
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
     dirty = git.dirty_files
 
@@ -124,7 +125,7 @@ def test_direct_completion_masks_secrets(db, git_session):
 
     boss, _ = git_session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}])["id"]
+    pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}], plan_id=waiting_draft(db))["id"]
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
 
     token = "ghp_" + "ab" * 18
@@ -148,7 +149,7 @@ def test_direct_completion_follows_unchanged_work(db, git_session, build_next):
 
     boss, started = git_session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}])["id"]
+    pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}], plan_id=waiting_draft(db))["id"]
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
     supervisor_recovery.complete_plan_card(pid, "docs", 1, "Built the docs locally.")
     plans.start_draft(db, pid, author="supervisor")

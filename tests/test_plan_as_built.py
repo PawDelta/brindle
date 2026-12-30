@@ -23,6 +23,7 @@ from test_plan_taken import built_here, library  # noqa: F401 - library is a fix
 from test_plan_version_routes import app, build_version_1, pid  # noqa: F401 - fixtures
 from test_plans import AUTH, TOKEN, session, work  # noqa: F401 - session is a fixture
 from test_shared_plan_docs import DESIGN, DOC, TEAM, Relay, parts, sent  # noqa: F401 - parts is a fixture
+from plan_drafts import waiting_draft
 
 
 def difference(id_, section="goals", **more):
@@ -165,7 +166,7 @@ def test_compare_goes_to_the_plans_session_while_it_has_another_open_plan(db, wo
     monkeypatch.setattr(sessions, "pull_main", lambda *args: [])
     build_version_1(db, plan_id)
     visual_offers.person_spoke(db, root, "Make a planning doc.")
-    other = plans.propose(db, root, "# Newer plan\n\n## Goal\n\nSomething else.")["id"]
+    other = plans.propose(db, root, "# Newer plan\n\n## Goal\n\nSomething else.", plan_id=waiting_draft(db))["id"]
     if stopped:
         assert view._stopped_root(db, db.get_agent(root.id), set(), time.time() + 3600)
     compared(db, plan_id, "comparing")          # the session's turn: the reader says whether it is running
@@ -450,7 +451,7 @@ def test_update_of_a_version_nobody_built_needs_no_build_after_it(db, pid, sessi
     plans.discard_draft(db, pid, approval=PERSON_IN_APP)
     assert plans.holding(db, boss.id) is None and plans.phase(db, pid) == "approved"
     visual_offers.person_spoke(db, boss, "Make another planning doc.")
-    assert plans.propose(db, boss, "# Next\n\n## Goal\n\nMore.")["id"] != pid
+    assert plans.propose(db, boss, "# Next\n\n## Goal\n\nMore.", plan_id=waiting_draft(db))["id"] != pid
 
 
 @pytest.mark.parametrize("marked", [

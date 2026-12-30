@@ -8,12 +8,13 @@ from starlette.testclient import TestClient
 from brindle import plans, visual_offers
 from brindle.daemon.app import build_app
 from test_plans import AUTH, PLAN, TOKEN, messages, session  # noqa: F401 - fixture
+from plan_drafts import waiting_draft
 
 
 def test_repeated_comment_sent_once(db, session):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN)["id"]
+    pid = plans.propose(db, boss, PLAN, plan_id=waiting_draft(db))["id"]
     path = f"/v1/plans/{pid}"
     body = {"rev": 1, "anchor": {"kind": "section", "section": "s1"},
             "text": "Explain how to migrate existing presets.", "submission_id": str(uuid4())}
@@ -37,7 +38,7 @@ def test_repeated_comment_sent_once(db, session):
 def test_plan_reply_replay_saves_once(db, session):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN)["id"]
+    pid = plans.propose(db, boss, PLAN, plan_id=waiting_draft(db))["id"]
     path = f"/v1/plans/{pid}"
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         posted = client.post(path + "/comments", json={

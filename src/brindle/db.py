@@ -1537,6 +1537,16 @@ CREATE TABLE IF NOT EXISTS agent_milestone_profiles (
     profile TEXT NOT NULL,
     PRIMARY KEY (root_id, title, profile)
 );
+-- Each ask of the person's for a plan (a message, or Yes to the offer), by when they made it.
+-- One proposal or draft uses it (used); a cancel in chat does too. Kept, so a repeated report
+-- of the same message asks nothing again.
+CREATE TABLE IF NOT EXISTS visual_plan_asks (
+    root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    asked_at REAL NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0,
+    offer INTEGER NOT NULL DEFAULT 0,   -- 1: a Yes to the offer to plan the goal
+    PRIMARY KEY (root_id, asked_at)
+);
 -- What the person typed lately, for publish_visual's `asked` to be checked
 -- against. A row is spent by the one publication it allows; the rest go after
 -- visual_offers.FOLD. source: 'grant' when this same message raised the
@@ -1809,6 +1819,14 @@ CREATE TABLE IF NOT EXISTS supervisor_accounts (
     agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
     owner TEXT NOT NULL
 );
+-- The account a removed session was recorded under, so links to what it published still open.
+CREATE TABLE IF NOT EXISTS removed_session_accounts (
+    agent_id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS keep_removed_session_account AFTER DELETE ON supervisor_accounts BEGIN
+    INSERT OR REPLACE INTO removed_session_accounts (agent_id, owner) VALUES (OLD.agent_id, OLD.owner);
+END;
 CREATE TABLE IF NOT EXISTS doc_questions (
     doc_id TEXT NOT NULL,
     thread_id INTEGER NOT NULL,
@@ -3722,7 +3740,10 @@ class DB:
             self.conn.execute("UPDATE visual_input_state SET observer=generation")
         if "invalidated_at" not in input_cols:
             self.conn.execute("ALTER TABLE visual_input_state ADD COLUMN invalidated_at REAL NOT NULL DEFAULT 0")
+        if "offer" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(visual_plan_asks)")}:
+            self.conn.execute("ALTER TABLE visual_plan_asks ADD COLUMN offer INTEGER NOT NULL DEFAULT 0")
         self._migrate_visual_grants()
+        self._migrate_plan_grants()
         visual_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(visuals)")}
         if "choices" not in visual_cols:
             self.conn.execute("ALTER TABLE visuals ADD COLUMN choices TEXT")
@@ -4068,6 +4089,20 @@ class DB:
                 c.execute("ALTER TABLE visual_grants ADD COLUMN scope TEXT NOT NULL DEFAULT 'visual'")
                 c.execute("DELETE FROM visual_grants")
             adopt_visual_grants(c)
+
+    def _migrate_plan_grants(self) -> None:
+        """A stored plan grant is from an older brindle: this one makes and spends them in one
+        transaction. One beside an unapproved plan was that plan's (its draft, or a Redirect) and
+        would now allow an unrelated plan; one with no such plan is an ask nobody has written yet."""
+        stored = "SELECT root_id FROM visual_scoped_grants WHERE scope='plan'"
+        if self.conn.execute(stored + " LIMIT 1").fetchone() is None:
+            return
+        with self.tx() as c:
+            c.execute("INSERT OR IGNORE INTO visual_plan_asks (root_id, asked_at, offer) SELECT root_id, ?, "
+                      "root_id IN (SELECT root_id FROM goal_doc_requests WHERE offer='plan:accepted') "
+                      "FROM visual_scoped_grants WHERE scope='plan' AND remaining>0 AND root_id NOT IN "
+                      "(SELECT root_id FROM plans WHERE state IN ('writing','open','redirected'))", (time.time(),))
+            c.execute("DELETE FROM visual_scoped_grants WHERE scope='plan'")
 
     def _migrate_plan_owners(self) -> None:
         def has_owner(c: sqlite3.Connection) -> bool:
@@ -6021,6 +6056,19 @@ class DB:
                 (agent_id, sender_id),
             )
             return cur.rowcount
+
+    def person_delivery(self, agent_id: str, prompt: str, within: float = 120.0) -> bool:
+        """A person message already handled at send time, including a paste whose
+        prompt hook beat the final delivery write."""
+        text = prompt.strip()
+        if not text.startswith(PERSON_LEAD):
+            return False
+        body = text[len(PERSON_LEAD):].strip()
+        pane = _pane_delivery_message(self.conn, agent_id)
+        rows = self.conn.execute(
+            "SELECT body FROM inbox WHERE agent_id=? AND sender_id=? AND (delivered_at>? OR id=?)",
+            (agent_id, PERSON_SENDER, time.time() - within, pane))
+        return any(row["body"].strip() == body for row in rows)
 
     def recently_delivered(self, agent_id: str, body: str, within: float = 120.0) -> bool:
         """Whether ``body`` is a message brindle delivered to the agent just now,
@@ -8501,6 +8549,18 @@ class DB:
             if source_id is not None:
                 c.execute("INSERT INTO task_requeues (original_id, replacement_id) VALUES (?,?)",
                           (source_id, t.id))
+                # Transfer only a card still held by the cancelled attempt, before
+                # a dispatcher can see the replacement without its plan hold.
+                card = c.execute("SELECT p.root_id, p.state FROM plan_tasks l JOIN plans p ON p.id=l.plan_id "
+                                 "WHERE l.task_id=?", (source_id,)).fetchone()
+                if card:
+                    from brindle import autopilot, sessions
+
+                    # A handover leaves historical cards with the old session.
+                    if card["state"] in sessions.LIVE_PLAN_STATES:
+                        if not t.caller_id or autopilot.root_of(self, t.caller_id) != card["root_id"]:
+                            raise ValueError("The plan card belongs to another session.")
+                        c.execute("UPDATE plan_tasks SET task_id=? WHERE task_id=?", (t.id, source_id))
 
     def get_task(self, task_id: str) -> Task | None:
         row = self.conn.execute(f"{_TASK_ROWS} WHERE t.id=?", (task_id,)).fetchone()

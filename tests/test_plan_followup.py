@@ -8,6 +8,7 @@ from brindle.daemon.app import build_app
 from brindle.db import PERSON_SENDER
 from brindle.pro import shared_docs
 from test_plans import AUTH, DECISIONS, PLAN, TOKEN, session  # noqa: F401 - fixture
+from plan_drafts import waiting_draft
 
 
 @pytest.mark.variant("a signed-out plan must reject a later sign-in just as a named owner rejects another account")
@@ -16,7 +17,7 @@ def test_follow_up_delivers_only_new_feedback_without_replacing_the_verdict(db, 
     boss, _ = session
     monkeypatch.setattr(shared_docs, "account", lambda: account)
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN, DECISIONS)["id"]
+    pid = plans.propose(db, boss, PLAN, DECISIONS, plan_id=waiting_draft(db))["id"]
     path = f"/v1/plans/{pid}"
     comment = {"rev": 2, "anchor": {"kind": "section", "section": "s1"}}
     redirect = {"rev": 2, "approved": False, "picks": {}, "comments": [], "note": ""}
