@@ -386,13 +386,13 @@ def test_reshare_preserves_edits_when_library_refuses_a_live_draft(db, session, 
     with db.tx() as c:
         shared_docs.drop_share(c, c.execute("SELECT * FROM plan_shares WHERE plan_id=?", (pid,)).fetchone())
     revise(db, pid, 2, "Edited")
-    library.draft_refusal = refusal
     with pytest.raises(shared_docs.CreateInFlight):
         shared_docs.share(db, pid, scope, now=NOW + 1)
     assert library.text(saved) == "First"
     with db.tx() as c:
         c.execute("DELETE FROM plan_unshares")
     library.docs[saved]["scopes"].clear()
+    library.draft_refusal = refusal
     with pytest.raises(ServiceError) as conflict:
         shared_docs.share(db, pid, scope, now=NOW + 2)
     assert (conflict.value.code, conflict.value.http_status) == (refusal, 409)
