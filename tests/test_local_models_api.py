@@ -299,6 +299,88 @@ def test_undo_keeps_a_rule_saved_meanwhile(repo, monkeypatch):
     assert not edits and config.user_settings()["routing_rules"] == {"medium": {"always": "developer"}}
 
 
+def test_a_save_is_refused_once_another_window_saved_first(repo, machine, monkeypatch):
+    """The other window commits after this one's read and just before its locked write."""
+    from test_daemon_actions import _send
+
+    mine, other = (local_models.save_model(SERVER, model, sizes).profile for model, sizes in (("a", []), ("b", [])))
+    shown = _send("GET", "/v1/local-models/saved")[1]["models"]
+    theirs = {"light": {"always": other}}
+    update_user, together = config.update_user, config.update_user_together
+
+    def after_theirs(key, change):
+        update_user(key, lambda now: theirs)
+        return update_user(key, change)
+
+    save = {"url": SERVER, "model": "a", "sizes": ["light"], "expected": shown}
+    with monkeypatch.context() as raced:
+        raced.setattr(config, "update_user", after_theirs)
+        code, out = _send("POST", "/v1/local-models/saved", save)
+    assert (code, out.get("error", {}).get("code")) == (409, "changed"), out
+    assert config.user_settings()["routing_rules"] == theirs
+    shown = _send("GET", "/v1/local-models/saved")[1]["models"]     # looked at again, it can take the size over
+    assert _send("POST", "/v1/local-models/saved", {**save, "expected": shown})[1]["sizes"] == ["light"]
+    assert {m.profile: m.sizes for m in local_models.saved_models()} == {mine: ("light",), other: ()}
+    # The context size is in the model's file, not the settings, and is compared too.
+    local_models.save_model(SERVER, "a", ["light"], context_tokens=9000)
+    stale = [{**m, "context_tokens": None} for m in _send("GET", "/v1/local-models/saved")[1]["models"]]
+    assert _send("POST", "/v1/local-models/saved", {**save, "context_tokens": 5000, "expected": stale})[0] == 409
+    assert {m.context_tokens for m in local_models.saved_models()} == {9000, None}
+
+    def after_their_settings(change):
+        together(lambda user: user.update(local_runtime_parallel=3))
+        return together(change)
+
+    monkeypatch.setattr(config, "update_user_together", after_their_settings)
+    body = {"changes": {"parallel": 2}, "expected": {"parallel": None}}
+    code, out = _send("PUT", "/v1/local-models/runtime/settings", body)
+    assert (code, out.get("error", {}).get("code")) == (409, "changed"), out
+    assert config.user_settings()["local_runtime_parallel"] == 3
+
+
+def test_a_model_is_removed_with_no_project_open(repo, db, monkeypatch):
+    from test_daemon_actions import _send
+
+    from brindle import agents
+    from brindle.pro import audit_chain, audit_export
+
+    ent = SimpleNamespace(plan="enterprise", sub="person", org_id="org", features=set())
+    monkeypatch.setattr(agents, "_entitlement", lambda: ent)
+    db.add_workspace(Workspace("ws000001", str(repo), "proj", "root", "main", None, str(repo), None,
+                               "brindle-test-proj", time.time()))
+    name = local_models.save_model(SERVER, "a", ["light"]).profile
+    rules = config.user_settings()["routing_rules"]
+
+    def remove():
+        code, out = _send("DELETE", f"/v1/local-models/saved/{name}")
+        return code, out.get("error", {}).get("code")
+
+    child = repo / ".brindle" / "agents" / "mine.md"
+    child.parent.mkdir(parents=True)
+    child.write_text(f"---\nname: mine\nextends: {name}\n---\n", encoding="utf-8")
+    assert remove() == (409, "extended")        # by an agent of a project that isn't open
+    child.unlink()
+    settings = config.scope_paths(repo)["repo"]
+    for key, value in (("routing_rules", {"heavy": {"always": name}}), ("second_review", {"heavy": name})):
+        config.set_repo(repo, key, value)
+        assert remove() == (409, "still_routed")    # by that project's own choice, which no agent extends
+        settings.unlink()
+    settings.write_text("{", encoding="utf-8")
+    assert remove() == (409, "settings")        # unreadable: it may name the model
+    settings.unlink()
+    # No reference to it: another agent whose name begins with this one's, or the name where no profile is chosen.
+    config.set_repo(repo, "services", [{"name": "db", "image": "db", "env": {"LABEL": name}}])
+    config.set_repo(repo, "routing_rules", {"heavy": {"always": f"{name}-backup"}})
+    config.set_user("agent_models", {"qa": {"heavy": [f"{name}-backup"]}})
+    assert remove() == (409, "conflict")        # the plan's governance log can't be kept
+    assert config.user_settings()["routing_rules"] == rules and local_models.saved_models()
+    ent.features = {"audit"}
+    assert remove() == (200, None)
+    assert not local_models.saved_models() and "routing_rules" not in config.user_settings()
+    log, = audit_export.log_files(audit_chain.audit_dir())
+    assert [record["event"]["action"] for record in audit_chain.read_records(log)] == ["removed"]
+
+
 @pytest.mark.variant("a later change to the profile's template must not make saved ones count as edited")
 def test_a_model_saved_by_an_older_brindle_can_still_be_undone(repo, monkeypatch):
     with monkeypatch.context() as older:
@@ -463,7 +545,11 @@ def test_a_chosen_model_is_downloaded_set_up_and_routed(repo, machine, monkeypat
     monkeypatch.setattr(worker_models, "ready", lambda m, signed_in: True)
     config.set_user("routing_light", runtime.PICK_ID)
     assert refused(local_models.turn_on_routing, root, offer.id, model=small, size="medium") == "size_not_offered"
-    local_models.turn_on_routing(root, offer.id, model=small)
+    # Light went to the preferred model since the person looked: neither taken over nor turned off.
+    assert refused(local_models.turn_on_routing, root, offer.id, model=small, expected=None) == "changed"
+    local_models.turn_off_routing(model=small)
+    assert config.user_settings()["routing_light"] == runtime.PICK_ID
+    local_models.turn_on_routing(root, offer.id, model=small, expected=runtime.PREFERRED_MODEL)
     assert {m.name for m in local_models.runtime_models() if m.assigned} == {small}
     large = runtime.LARGE_MODEL
     large_offer = local_models.runtime_status(root, large).offer

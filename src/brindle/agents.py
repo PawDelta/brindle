@@ -372,7 +372,7 @@ def apply_suggestion(draft: Definition, suggestion: Suggestion, choice: str, *,
     return replace(draft, **{suggestion.field: value[:start] + replacement + value[start + len(suggestion.sentence):]})
 
 
-def protection(repo: str, name: str) -> str | None:
+def protection(repo: str | None, name: str) -> str | None:
     """Why ``name`` can't be changed here, or None for a personal agent or a free name."""
     if not profiles.PROFILE_NAME.fullmatch(name):
         raise ValueError("Use a valid agent name")
@@ -390,7 +390,7 @@ def protection(repo: str, name: str) -> str | None:
     return None
 
 
-def _personal_text(repo: str, name: str) -> str | None:
+def _personal_text(repo: str | None, name: str) -> str | None:
     if protection(repo, name):
         raise ValueError("Choose a personal agent; this name is protected")
     found = profiles._read(name, repo)
@@ -440,8 +440,8 @@ def view_definition(repo: str, name: str) -> tuple[Definition, str]:
                        _definition_model(profile.model)), revision(found[0]))
 
 
-def _extended_by(repo: str, name: str) -> str | None:
-    """A profile ``repo`` resolves that ``extends`` ``name``, or None."""
+def _extended_by(repo: str | None, name: str) -> str | None:
+    """A profile ``repo`` (None: the person's own library) resolves that ``extends`` ``name``, or None."""
     for other in profiles.profile_names(repo):
         if other != name and (found := profiles._read(other, repo)):
             with suppress(profiles.ProfileError):     # can't be used as written, so builds on nothing
@@ -450,9 +450,9 @@ def _extended_by(repo: str, name: str) -> str | None:
     return None
 
 
-def remove_definition(repo: str, name: str, *, expected_version: str) -> str:
+def remove_definition(repo: str | None, name: str, *, expected_version: str) -> str:
     """Remove a personal agent's file, if it is still the version shown. Returns
-    the revision Undo restores."""
+    the revision Undo restores. ``repo`` None: asked for with no project open."""
     path = config.user_profiles_dir() / f"{name}.md"
     protection(repo, name)     # checks the name before it becomes a path
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -471,15 +471,17 @@ def remove_definition(repo: str, name: str, *, expected_version: str) -> str:
     return revision(old)
 
 
-def _record_change(repo: str, name: str, action: str, text: str) -> None:
-    """Log a removal or restore, which no review verdict decides, for Enterprise."""
+def _record_change(repo: str | None, name: str, action: str, text: str) -> None:
+    """Log a removal or restore, which no review verdict decides, for Enterprise.
+    With no ``repo``, in the log of brindle's own folder, which is exported as each repo's is."""
     ent = _entitlement()
     if ent is None or ent.plan != "enterprise":
         return
     if audit_chain.FEATURE not in ent.features:
         raise audit_chain.AuditError("Governance logging is unavailable")
-    audit_chain.append(repo, dict(kind="agent_definition_review", actor=ent.sub, organization=ent.org_id,
-                                  agent=revision(name), revision=revision(text), action=action))
+    audit_chain.append(repo or str(config.brindle_home()),
+                       dict(kind="agent_definition_review", actor=ent.sub, organization=ent.org_id,
+                            agent=revision(name), revision=revision(text), action=action))
 
 
 def _publish(path: Path, data: bytes, replacing: bool, check: Callable[[], None] = lambda: None,

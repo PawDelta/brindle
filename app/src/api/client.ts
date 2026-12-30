@@ -4542,11 +4542,13 @@ export class DaemonClient {
     return this.get<LocalSavedModelsDTO>("/local-models/saved");
   }
 
-  saveLocalModel(body: { url: string; model: string; sizes: string[]; repo?: string; confirmed?: boolean; context_tokens?: number }) {
+  /* `expected`: the saved models the person was looking at. Refused as `changed` when this
+     model, or who has a task size it takes or lets go of, is no longer as there. */
+  saveLocalModel(body: { url: string; model: string; sizes: string[]; repo?: string; confirmed?: boolean; context_tokens?: number; expected?: LocalSavedModelDTO[] }) {
     return this.post<LocalSavedModelDTO>("/local-models/saved", body);
   }
 
-  forgetLocalModel(profile: string, repo: string) {
+  forgetLocalModel(profile: string, repo?: string) {
     return this.delete<{ removed: boolean }>(`/local-models/saved/${encodeURIComponent(profile)}`, {}, { repo });
   }
 
@@ -4566,9 +4568,10 @@ export class DaemonClient {
     return this.get<LocalRuntimeSettingsDTO>("/local-models/runtime/settings");
   }
 
-  /* null puts a setting back to brindle's default. */
-  saveLocalRuntimeSettings(changes: Partial<Omit<LocalRuntimeSettingsDTO, "problem">>) {
-    return this.put<LocalRuntimeSettingsDTO>("/local-models/runtime/settings", { changes });
+  /* null puts a setting back to brindle's default. `expected`: the values being changed, as the
+     person saw them; refused as `changed` when one is another by now. */
+  saveLocalRuntimeSettings(changes: Partial<Omit<LocalRuntimeSettingsDTO, "problem">>, expected?: Partial<Omit<LocalRuntimeSettingsDTO, "problem">>) {
+    return this.put<LocalRuntimeSettingsDTO>("/local-models/runtime/settings", { changes, expected });
   }
 
   localSetupJob() {
@@ -4587,12 +4590,14 @@ export class DaemonClient {
     return this.post<LocalSetupJobDTO>("/local-models/runtime/download", { model, repo });
   }
 
-  turnOnLocalRouting(body: { offer_id: string; model?: string; size?: string; repo?: string }) {
+  /* `expected`: the built-in model the person saw this size assigned to, null for none. */
+  turnOnLocalRouting(body: { offer_id: string; model?: string; size?: string; repo?: string; expected?: string | null }) {
     return this.put<{ saved: boolean }>("/local-models/runtime/routing", body);
   }
 
-  turnOffLocalRouting(size = "light") {
-    return this.delete<{ saved: boolean }>("/local-models/runtime/routing", { size });
+  /* `model`: only while the size is still that model's. */
+  turnOffLocalRouting(size = "light", model?: string) {
+    return this.delete<{ saved: boolean }>("/local-models/runtime/routing", { size, model });
   }
 
   /* A job; job.done's result is a LocalRemovalPlanDTO. No model: everything brindle downloaded. */
