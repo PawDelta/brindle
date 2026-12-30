@@ -161,7 +161,7 @@ function titleText(row: Row): string {
     case "waiting":
       return `Answer the ${who}'s prompt`;
     case "paused":
-      return detail && /budget/i.test(detail) ? "Raise this week's budget?" : detail || describeItem(item);
+      return detail || describeItem(item);
     case "permission": {
       // A held group arrives with the daemon's own question as its detail.
       if (item.item_key) return detail || "Allow this request?";
@@ -1077,7 +1077,7 @@ function LaterRows({ entries, onBack }: { entries: ReturnType<typeof laterRows>;
 }
 
 /* An offer is answered with Allow or Keep asking, either of which dismisses it: no Done of its own. */
-const canDone = (row: Row) => row.kind !== "paused" && row.kind !== "org_notice" && row.kind !== "media_batch" && row.kind !== "media_offer"
+const canDone = (row: Row) => row.kind !== "org_notice" && row.kind !== "media_batch" && row.kind !== "media_offer"
   && row.items.every(dismissible) && !row.items.some((item) => item.preflight?.kind === "consent");
 
 const quoted = (d: DoneEntry) => d.what === "Answered" || d.what === "Replied";
@@ -1231,7 +1231,6 @@ function LaterMenu({ row, onPick }: { row: Row; onPick(until: number, sig?: stri
 }
 
 function LaterControl({ row, menu, actions, onLater, onLaterAt }: Pick<RowProps, "row" | "menu" | "actions" | "onLater" | "onLaterAt">) {
-  if (!row.items.every((item) => item.kind === "paused" || dismissible(item))) return null;
   return <>
     <button type="button" className="btn btn-quiet text-xs" data-testid="row-later" aria-haspopup="menu"
       aria-expanded={menu} disabled={rowSending(row, actions)} onClick={onLater}>Later <Kbd k="H" /></button>

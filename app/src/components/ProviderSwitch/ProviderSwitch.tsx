@@ -106,8 +106,14 @@ export function switchLine(offer: ProviderSwitchOffer, variant: "offer" | "notic
 }
 
 export function resetLine(offer: ProviderSwitchOffer): string {
-  const at = offer.resetAt ?? (offer.limitedUntil === null ? "" : new Date(offer.limitedUntil * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(/\s/g, "").toLowerCase());
+  const at = offer.resetAt ?? (offer.limitedUntil === null ? "" : resetTime(new Date(offer.limitedUntil * 1000)));
   return `${providerLabel(offer.fromProvider)}’s limit ${at && at !== "reset unknown" ? `resets at ${at}` : "has no known reset"}`;
+}
+/* A weekly window resets days out, so a reset that isn't today names its day. */
+function resetTime(reset: Date): string {
+  const time = reset.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(/\s/g, "").toLowerCase();
+  if (reset.toDateString() === new Date().toDateString()) return time;
+  return `${time} on ${reset.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}`;
 }
 
 /* Where Switch goes, each with what it costs when that bills per token. */

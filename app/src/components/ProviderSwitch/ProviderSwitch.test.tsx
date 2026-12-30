@@ -7,7 +7,7 @@ import { BASE_URL, FakeDaemon } from "../../test/fakeDaemon";
 import { inTestContext } from "../../test/harness";
 import { createAppStore } from "../../store/store";
 import { SettingsScreen } from "../../screens/Settings";
-import { ProviderSwitchCard, answerProviderSwitch, offerOf } from "./ProviderSwitch";
+import { ProviderSwitchCard, answerProviderSwitch, offerOf, resetLine } from "./ProviderSwitch";
 
 const { tauri, shellFetch } = vi.hoisted(() => ({ tauri: vi.fn(() => false), shellFetch: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: tauri }));
@@ -66,7 +66,7 @@ describe("ProviderSwitchCard", () => {
       return <>
         <output aria-label="Current provider">{provider}</output>
         {visible && <ProviderSwitchCard variant="notice"
-          offer={{ ...offerOf(item("provider_switch", "claude → codex")), limitedUntil: new Date(2026, 10, 16, 9).getTime() / 1000 }}
+          offer={{ ...offerOf(item("provider_switch", "claude → codex")), limitedUntil: new Date().setHours(9, 0, 0, 0) / 1000 }}
           onAnswer={async (accept) => { if (accept) setProvider("claude"); else setVisible(false); }} />}
       </>;
     }
@@ -77,6 +77,13 @@ describe("ProviderSwitchCard", () => {
     expect(screen.getByLabelText("Current provider").textContent).toBe("claude");
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Dismiss" })));
     expect(screen.queryByTestId("provider-switch")).toBeNull();
+  });
+
+  it("names the day of a reset that isn't today", () => {
+    const nextWeek = new Date();
+    nextWeek.setDate(nextWeek.getDate() + 6);
+    const offer = { ...offerOf(item("provider_switch", "claude → codex")), limitedUntil: nextWeek.setHours(9, 0, 0, 0) / 1000 };
+    expect(resetLine(offer)).toContain(`resets at 9:00am on ${nextWeek.toLocaleDateString("en-US", { weekday: "short" })}`);
   });
 
   it("always switches automatically and reads the saved preference in Settings", async () => {

@@ -378,7 +378,8 @@ describe("the Inbox queue", () => {
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "sup1");
     const waiting = screen.getByTestId("inbox-waiting");
     expect(within(waiting).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["paused", "review_requested"]);
-    expect(waiting.textContent).toContain("Over budget: $5 of $5 spent");
+    // The headline is the note itself: brindle makes up no question about it.
+    expect(row("paused").querySelector("[data-field=title]")?.textContent).toBe("Over budget: $5 of $5 spent");
     expect(row("paused").dataset.open).toBeTruthy();
     expect(within(row("paused")).queryByTestId("row-done")).toBeNull();
     expect(within(row("paused")).getByTestId("row-later")).toBeTruthy();

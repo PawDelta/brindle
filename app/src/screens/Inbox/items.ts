@@ -305,7 +305,7 @@ export const permissionAnswer = (item: InboxItemDTO, choice: string): Record<str
    than in the review sheet. */
 export const completable = (item: InboxItemDTO): boolean => item.kind === "credentials" || item.kind === "login" || answerable(item) || fixable(item);
 
-/* A pause can't be dismissed (the engine refuses) or set aside: the session would stay stopped with nothing saying so. */
+/* A pause can't be dismissed (the engine refuses), only set aside with Later: the session stays stopped until answered. */
 export const dismissible = (item: InboxItemDTO): boolean => item.kind !== "paused";
 
 /* An item that needs a decision, not just a reply: the review sheet opens
