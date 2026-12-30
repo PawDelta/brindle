@@ -273,21 +273,25 @@ def reportable_models(signed_in: list[str]) -> dict[str, list[str]] | None:
     # Claude's model listing is used in the context of an individual launch.
     report = {}
     empty_snapshot = True
-    ollama = None
+    servers: list[Catalog | None] = []
     for name, request in requests.items():
         try:
             catalog = _isolated_discovery(request, PROVISIONING_TIMEOUT)
-        except Exception:  # A provider's catalog must never break entitlement refresh.
+        except Exception as exc:  # A provider's catalog must never break entitlement refresh.
+            # A conventional port with no answer and no CLI is optional. A saved
+            # address is still checked separately and can make the result inconclusive.
+            if (name == "ollama" and not legacy_ollama and isinstance(exc, _DiscoveryError)
+                    and exc.args == ("unreachable",)):
+                continue
             empty_snapshot = False
             continue
         if name == "ollama":
-            ollama = catalog
+            servers.append(catalog)
         ids = _report_ids(catalog.models)
         if ids and (name != "ollama" or legacy_ollama):
             report[name] = ids
         if not catalog.complete or catalog.models:
             empty_snapshot = False
-    servers = [ollama]
     try:
         servers.extend(Catalog(frozenset(server.models), "compatible", complete=server.complete)
                        if server.problem is None else None
