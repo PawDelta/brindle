@@ -556,8 +556,16 @@ def test_opencode_login_repairs_only_the_upstream_it_changed(db, repo, monkeypat
     turn("anthropic")
     assert state() == provider_health.OK
     turn(None, "APIError: 401 Unauthorized")
-    sign_in("google")
+    sign_in("google")       # it changed nothing
     assert state() == provider_health.REFUSED
+    turn("openai")          # which upstream refused isn't known, so any turn that works ends it
+    assert state() == provider_health.OK
+
+    logins["google"] = {"type": "api", "key": "old-google-key"}
+    auth_file.write_text(json.dumps(logins))
+    turn(None, "APIError: 401 Unauthorized")
+    sign_in("google")       # and so may any login that changes
+    assert state() == provider_health.OK
 
 
 def test_paused_session_continue_clears_credential_block_and_resumes_autopilot_drive(db, repo, monkeypatch, no_pane):

@@ -542,6 +542,12 @@ def test_credentials_cards_are_kept_apart_by_route(db, repo, tmp_path, monkeypat
     profile(repo, "codex-keyed", "env.OPENAI_API_KEY: key-four", provider="codex")
     db.add_agent(Agent("codex", "here", "codex-keyed", "codex", None, "assign", "failed", "@2", None, 1))
     db.update_agent("codex", failed_why="auth", status_since=1)
+    # Signed in with ChatGPT, an interactive pane runs on that, not on the key beside it: sign in again.
+    (tmp_path / "codex-own").mkdir()
+    (tmp_path / "codex-own" / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt"}))
+    with monkeypatch.context() as chatgpt:
+        chatgpt.setenv("CODEX_HOME", str(tmp_path / "codex-own"))
+        assert cards()["codex"].preflight.kind == "signin"
     with monkeypatch.context() as cloud:
         cloud.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
         shown = cards()

@@ -484,9 +484,14 @@ describe("the Inbox queue", () => {
     const { daemon } = mount([menu, next]);
     await opened("question");
     fireEvent.keyDown(window, { key: "1" });
-    await waitFor(() => expect(posts(daemon, "/inbox/sup1/choose")).toHaveLength(1));
-    fireEvent.keyDown(window, { key: "1", repeat: true });
+    // The next question has opened and can be answered: only then does a repeat have something to hit.
+    await waitFor(() => expect(document.querySelector("[data-testid=inbox-line]")).toBeTruthy());
+    await waitFor(() => expect(within(row("question")).getByTestId("question-other")).toHaveProperty("disabled", false));
+    await act(async () => { fireEvent.keyDown(window, { key: "1", repeat: true }); });
     expect(posts(daemon, "/inbox/next/choose")).toHaveLength(0);
+    // The same key pressed afresh does answer it.
+    fireEvent.keyDown(window, { key: "1" });
+    await waitFor(() => expect(posts(daemon, "/inbox/next/choose")).toHaveLength(1));
   });
 
   it("does not act on an open question while a document tile has focus", async () => {

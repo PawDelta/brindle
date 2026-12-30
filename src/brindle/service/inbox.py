@@ -549,6 +549,10 @@ def _explicit_key(agent: Agent, repo_root: str, profile) -> tuple[str, str] | No
         return None
     if cloud_login.provider_from_env({**os.environ, **env, **cloud_login.profile_env(profile, env)}):
         return None
+    # As a launch takes it: an interactive pane signed in with ChatGPT runs on that, whatever keys are set.
+    home = {"CODEX_HOME": agent.config_home} if agent.config_home else {}
+    if agent.provider == "codex" and not agent.headless and providers.codex_chatgpt_login({**os.environ, **env, **home}):
+        return None
     denied = pane_auth.deny_names(agent.provider, profile.auth, m)
     keys = pane_auth.API_KEYS.get(agent.provider, ())
     # Claude Code takes the token over the key, and its subscription token last.

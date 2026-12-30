@@ -243,6 +243,14 @@ def _upstream_logins(home: str) -> dict[str, str] | None:
     return {name: key_fingerprint(json.dumps(login, sort_keys=True)) for name, login in logins.items()}
 
 
+def _login_digest(logins: dict[str, str] | None, upstream: str) -> str | None:
+    """The digest a refusal of ``upstream`` keeps ("" for no login, None for
+    unknown). One whose upstream wasn't named keeps that of every login."""
+    if logins is None:
+        return None
+    return logins.get(upstream, "") if upstream else key_fingerprint(json.dumps(logins, sort_keys=True))
+
+
 def _upstreams(record) -> dict[str, list]:
     """The upstream logins an OpenCode refusal is for, each with when it was
     refused and its digest then ("" for no login, None for unknown). A failure
@@ -276,8 +284,8 @@ def record_credentials_refused(provider: str, *, env: dict[str, str] | None = No
     route = route or credential_route(provider, env, auth, config_home)
     record = {"at": now, "stored_keys": stored_keys, "login_home": login_home, "base": base}
     if provider == "opencode":
-        logins = _upstream_logins(login_home) if upstream and login_home else None
-        record["upstreams"] = {upstream or "": [now, None if logins is None else logins.get(upstream, "")]}
+        logins = _upstream_logins(login_home) if login_home else None
+        record["upstreams"] = {upstream or "": [now, _login_digest(logins, upstream or "")]}
     with _locked() as data:
         e = _entry(data, provider)
         live = {k: r for k, r in _refusals(e).items() if now - (_refused_at(r) or 0) < REFUSED_SECONDS}
@@ -295,14 +303,15 @@ def credentials_worked(provider: str, *, began_at: float, env: dict[str, str] | 
                        auth: str | None = None, config_home: str | None = None,
                        route: str | None = None, upstream: str | None = None) -> None:
     """A turn that began at ``began_at`` finished on this route: a refusal from
-    before it is over. For OpenCode, only that of the ``upstream`` it ran on."""
+    before it is over. For OpenCode, only that of the ``upstream`` it ran on,
+    and one whose upstream wasn't named."""
     route = route or credential_route(provider, env, auth, config_home)
     with _locked() as data:
         refusals = _refusals(data.get(provider))
         if route not in refusals:
             return
         if provider == "opencode":
-            _lift_upstreams(refusals, route, lambda name, at, _: bool(name) and name == upstream and at < began_at)
+            _lift_upstreams(refusals, route, lambda name, at, _: (not name or name == upstream) and at < began_at)
         elif (at := _refused_at(refusals[route])) is not None and at < began_at:
             del refusals[route]
 
@@ -339,7 +348,9 @@ def login_completed(provider: str, home: str, *, began_at: float) -> None:
         logins = (_upstream_logins(home) or {}) if provider == "opencode" else {}
 
         def replaced(name: str, at: float, digest: str | None) -> bool:
-            return at < began_at and digest is not None and name in logins and logins[name] != digest
+            # A login that's gone says nothing: only a changed one repairs.
+            known = name in logins if name else bool(logins)
+            return at < began_at and digest is not None and known and _login_digest(logins, name) != digest
 
         with _locked() as data:
             refusals = _refusals(data.get(provider))
