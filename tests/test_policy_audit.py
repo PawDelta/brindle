@@ -204,3 +204,27 @@ def test_resolved_codex_reviewer_can_run_under_the_worker_cap(db, repo, monkeypa
     db.set_status(writer.id, "processing")
     with pytest.raises(agents.AgentError):
         agents._review_profile(db, ws, None, cfg, parent_id=caller.id)
+
+
+def test_unset_codex_supervisor_preflight_checks_its_own_fallback(db, repo, monkeypatch, org_policy,
+                                                                  real_codex_default_model):
+    import json
+    from io import StringIO
+    from brindle import tmux
+
+    ws = workspaces.adopt_root(db, str(repo))
+    agent_dir = repo / ".brindle" / "agents"
+    agent_dir.mkdir(parents=True, exist_ok=True)
+    (agent_dir / "boss-codex.md").write_text("---\nname: boss-codex\nprovider: codex\n---\n")
+    profile = profiles.load_profile("boss-codex", str(repo))
+    monkeypatch.delenv("CODEX_MODEL", raising=False)
+    monkeypatch.setattr(agents, "unusable", lambda *a: None)
+    monkeypatch.setattr(tmux, "inherited_env", lambda *a: {})
+    monkeypatch.setattr(agents._model_checker, "check", lambda *a, **kw: SimpleNamespace(status="available"))
+    # Codex has no model of its own configured: the launch runs brindle's fallback.
+    messages = [{"id": 1, "result": {}}, {"id": 2, "result": {"config": {}}}]
+    monkeypatch.setattr(codex_hook.spawn, "start", lambda *a, **kw: SimpleNamespace(
+        stdin=StringIO(), stdout=StringIO("\n".join(map(json.dumps, messages))), kill=lambda: None, wait=lambda **kw: None))
+    org_policy[0] = replace(org_policy[0], allowed_models=("gpt-6.2-astra",))
+    boss = Agent("boss", ws.id, profile.name, "codex", None, "interactive", "starting", "", None, 1)
+    assert agents.model_problem(profile.name, ws, agent=boss, profile=profile, m=None) is None

@@ -2948,6 +2948,11 @@ def model_problem(profile_name: str, ws: Workspace, *, agent: Agent | None = Non
         from brindle import policy
         from brindle.config import load_repo_config
 
+        if not resolved and agent.parent_id is None and agent.mode == "interactive":
+            # A supervisor's fallback isn't a worker's: judge the model this launch would run.
+            if model := _with_default_model(profile, ws, agent, m).model:
+                resolved = ("codex", model)
+
         decision = policy.check_launch(load_repo_config(ws.repo_root), ws, agent, effective,
                                        **({"resolved": resolved} if resolved else {}))
         if not decision.allowed:

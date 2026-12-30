@@ -33,6 +33,14 @@ function mount(low: boolean) {
 }
 
 /* The switches live in the usage meter's menu: open it (if closed) and find the first. */
+/* Opens the menu so an absence check means no switch, not a closed menu; then lets pending reads land. */
+async function openMenu() {
+  const meter = await screen.findByTestId("session-usage");
+  if (meter.getAttribute("aria-expanded") !== "true") fireEvent.click(meter);
+  await act(async () => {});
+  expect(screen.getByRole("dialog", { name: "Usage and saving" })).toBeTruthy();
+}
+
 async function findSwitch() {
   const meter = await screen.findByTestId("session-usage");
   if (meter.getAttribute("aria-expanded") !== "true") fireEvent.click(meter);
@@ -51,6 +59,8 @@ describe("session token saving switch", () => {
     fireEvent.click(control);
     await waitFor(() => expect(control.getAttribute("aria-checked")).toBe("true"));
     // On, the closed meter carries the leaf.
+    fireEvent.click(screen.getByTestId("session-usage"));
+    expect(screen.queryByRole("dialog", { name: "Usage and saving" })).toBeNull();
     expect(screen.getByTestId("session-usage").contains(screen.getByTestId("usage-saving"))).toBe(true);
     expect(daemon.tokenSaving.get("sup1")?.enabled).toBe(false);
     leave();
@@ -62,6 +72,7 @@ describe("session token saving switch", () => {
     fireEvent.click(other);
     leaveOther();
     await act(async () => { open("sup1"); });
+    await openMenu();
     expect(screen.queryByRole("switch")).toBeNull();
     await act(async () => { finish(); });
     expect((await findSwitch()).getAttribute("aria-checked")).toBe("false");
@@ -75,6 +86,7 @@ describe("session token saving switch", () => {
     open("sup1");
     await waitFor(() => expect(reads(daemon).length).toBeGreaterThan(0));
     await screen.findByTestId("session-bar");
+    await openMenu();
     expect(screen.queryByRole("switch")).toBeNull();
     sync.stop();
   });

@@ -1,7 +1,7 @@
 /* The usage menu's switches (SessionUsage). Save capacity spans sessions. Automatic saving is a session
    choice shared with its workers and only relevant when the daemon reports low quota. */
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { SessionTokenSavingDTO } from "../../api/schema";
 import { useUsage } from "../../store/usage";
@@ -17,6 +17,7 @@ export function TokenSavingSwitch({ client, root, onChanged, onFailed, onSaving 
   const { usage } = useUsage();
   const [value, setValue] = useState<SessionTokenSavingDTO | null>(null);
   const [saving, setSaving] = useState(false);
+  const ids = useId();
   const revision = useRef(0);
   const writing = useRef(false);
 
@@ -66,7 +67,8 @@ export function TokenSavingSwitch({ client, root, onChanged, onFailed, onSaving 
       type="button"
       role="switch"
       aria-checked={on}
-      aria-description={detail}
+      aria-labelledby={`${ids}${scope}-label`}
+      aria-describedby={`${ids}${scope}-detail`}
       className="flex w-full items-center gap-3 rounded-[10px] px-2.5 py-2 text-left outline-none hover:bg-surface-2 focus-visible:bg-surface-2 disabled:opacity-60"
       data-testid={scope === "manual" ? "save-claude" : "token-saving"}
       data-state={on ? "on" : "off"}
@@ -74,8 +76,8 @@ export function TokenSavingSwitch({ client, root, onChanged, onFailed, onSaving 
       onClick={() => void toggle(scope)}
     >
       <span className="min-w-0 flex-1">
-        <span className="block text-[13px] font-medium leading-5 text-ink">{label}</span>
-        <span className="block text-[12px] leading-[17px] text-ink-2">{detail}</span>
+        <span id={`${ids}${scope}-label`} className="block text-[13px] font-medium leading-5 text-ink">{label}</span>
+        <span id={`${ids}${scope}-detail`} className="block text-[12px] leading-[17px] text-ink-2">{detail}</span>
       </span>
       <span aria-hidden className={`h-[15px] w-[26px] flex-none rounded-full p-0.5 ${on ? "bg-pass" : "bg-line-strong"}`}>
         <span className={`block size-[11px] rounded-full bg-canvas transition-transform ${on ? "translate-x-[11px]" : ""}`} />
