@@ -514,8 +514,13 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             if names_plan or (not spare and _plan_wanted(c, root.id)):
                 called_off = plans.draft_to_cancel(db, root.id, until)      # picked under the same write lock
             c.execute("DELETE FROM visual_scoped_grants WHERE root_id=? AND scope!=?", (root.id, spare))
-            if spare != "plan":     # plans.begin opens nothing for an ask called off here
-                c.execute("UPDATE visual_plan_asks SET used=1 WHERE root_id=? AND asked_at<=?", (root.id, until))
+            # plans.begin opens nothing for an ask called off here.
+            if spare != "plan" and c.execute("UPDATE visual_plan_asks SET used=1 WHERE root_id=? AND used=0 "
+                                             "AND asked_at<=?", (root.id, until)).rowcount:
+                # A Yes to the offer whose draft never opened holds nothing any more.
+                c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND offer=? AND NOT EXISTS "
+                          "(SELECT 1 FROM plans WHERE root_id=? AND state IN ('writing','open','redirected'))",
+                          (plans.OFFER_DISMISSED, root.id, plans.OFFER_ACCEPTED, root.id))
             c.execute("DELETE FROM visual_person_words WHERE root_id=? AND created_at<=? "
                       "AND (source IS NULL OR source!=?)", (root.id, cutoff, f"grant:{spare}"))
         # Tie the words to what this message raises, so one spends the other.
@@ -530,7 +535,8 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             if scope == "plan" and not repeated:    # recorded with the message: a restart keeps the ask
                 repeated = not _add_ask(c, root.id, message_at)
             if scope is None:       # about a plan the session has: the words stay for intent to read
-                pass
+                if carries_delivery:    # their reply alone, cut from a stopped delivery: not kept above
+                    _keep_words(c, root.id, text, created_at=message_at)
             elif repeated:
                 c.execute("DELETE FROM visual_person_words WHERE root_id=? AND words=? AND staged=0 AND source IS NULL",
                           (root.id, _words(text)))

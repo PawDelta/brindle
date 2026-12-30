@@ -1443,6 +1443,41 @@ def test_stopped_delivery_keeps_the_appended_plan_ask(db, session):
     assert len(plans.open_plans(db, boss.id)) == 2
 
 
+@pytest.mark.variant("a stopped delivery's appended ask that the classifier has to read")
+def test_stopped_delivery_keeps_words_for_the_classifier(db, session, monkeypatch):
+    from brindle import intent
+
+    monkeypatch.setattr(intent, "prefetch", lambda *args: [])
+    monkeypatch.setattr(intent, "prefetch_from_hook", lambda *args: None)
+    monkeypatch.setattr(intent, "_ask", lambda prompt, budget: "1")
+    boss, _ = session
+    agents.send_message(db, boss.id, "Make a planning doc for billing.", person=True)
+    mail, = db.conn.execute("SELECT id, body FROM inbox WHERE sender_id=?", (PERSON_SENDER,))
+    db.record_pane_delivery(mail["id"], boss.id, json.dumps({
+        "message_id": mail["id"], "stage": "body", "stopped": True, "body": mail["body"], "lead": agents.PERSON_LEAD}))
+    prompt = agents.text_delivery(mail["body"], PERSON_SENDER) + "\nMake the plan for search."
+    agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": prompt})
+    mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.", plan_id="new")
+    assert len(plans.open_plans(db, boss.id)) == 2
+
+
+@pytest.mark.variant("cancelled between the Yes and its draft: the accepted offer held work for good")
+def test_a_cancel_before_the_yes_draft_opens_releases_the_hold(db, session, monkeypatch):
+    boss, _ = session
+    db.add_autopilot(boss.id)
+    db.update_autopilot(boss.id, goal="Billing")
+    assert db.open_plan_offer(boss.id, "Billing", plans.OFFER_OPEN + "billing")
+    begin = plans.begin
+
+    def after_a_cancel(*args, **kwargs):
+        visual_offers.person_spoke(db, boss, "Never mind, cancel the plan.", typed=True)
+        return begin(*args, **kwargs)
+
+    monkeypatch.setattr(plans, "begin", after_a_cancel)
+    plans.answer_offer(db, boss.id, "billing", True)
+    assert plans.open_plans(db, boss.id) == [] and plans.holding(db, boss.id) is None
+
+
 @pytest.mark.variant("the prompt a session starts with is reported again by its CLI's hook: one ask made two plans")
 def test_the_launch_prompts_second_report_opens_no_second_plan(db, repo, monkeypatch):
     from brindle import workspaces
