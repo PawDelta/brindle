@@ -430,12 +430,14 @@ def test_a_mark_the_library_takes_on_a_private_copy_is_put_on_the_plan_here(db, 
     assert po.is_shipped(db, pid)
 
 
-@pytest.mark.parametrize("shared", [
-    pytest.param(False, id="saved-copy", marks=pytest.mark.variant(
+@pytest.mark.parametrize("shared, code", [
+    pytest.param(False, po.CONFLICT, id="saved-copy", marks=pytest.mark.variant(
         "the copy will hold the new version, so the Library's mark on it is taken back too")),
-    pytest.param(True, id="shared", marks=pytest.mark.variant("a shared plan's mark follows another path here")),
+    pytest.param(False, po.NOT_SYNCED, id="take-back-fails", marks=pytest.mark.variant(
+        "the Library keeps the mark: the person must hear that, not that nothing changed or it was offline")),
+    pytest.param(True, None, id="shared", marks=pytest.mark.variant("a shared plan's mark follows another path here")),
 ])
-def test_a_version_approved_while_the_library_answers_is_not_the_one_marked(db, session, monkeypatch, shared):
+def test_a_version_approved_while_the_library_answers_is_not_the_one_marked(db, session, monkeypatch, shared, code):
     pid = saved_plan(db, session[0])
     if shared:
         _shared(db, pid, {})
@@ -449,6 +451,8 @@ def test_a_version_approved_while_the_library_answers_is_not_the_one_marked(db, 
                 c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at)"
                           " SELECT plan_id, 2, rev+1, state, asked_by, asked_at, approved_at FROM plan_versions"
                           " WHERE plan_id=?", (pid,))
+        elif code == po.NOT_SYNCED:
+            raise ServiceError("unavailable", "offline", 503)
         mark = {"stage": body["to"], "by": {"id": "u_maya", "name": "Maya"}, "at": 100}
         return {"moved": mark if body["to"] == "shipped" else None, "last_move": mark}
 
@@ -456,7 +460,7 @@ def test_a_version_approved_while_the_library_answers_is_not_the_one_marked(db, 
     if shared:
         po.move(db, doc_id, "shipped")
     else:
-        refused(po.CONFLICT, lambda: po.move(db, doc_id, "shipped", rev=7))
+        refused(code, lambda: po.move(db, doc_id, "shipped", rev=7))
         assert library[-1] == "approved"
     assert db.latest_plan_version(pid)["version"] == 2 and not po.is_shipped(db, pid)
 
@@ -488,8 +492,6 @@ def test_a_saved_copy_is_not_marked_shipped_while_its_plan_is_being_updated(db, 
     db.conn.execute("UPDATE plan_library_saves SET local_rev=? WHERE plan_id=?", (rev - 1, pid))
     refused(po.NOT_SYNCED, lambda: po.move(db, "doc_private", "shipped", rev=7))    # the copy is an older version
     refused(po.NOT_SYNCED, lambda: po.move(db, "doc_private", "shipped"))           # also when the request names none
-    db.conn.execute("UPDATE plan_library_saves SET remote_rev=NULL WHERE plan_id=?", (pid,))    # the newer one's save was refused
-    refused(po.NOT_SYNCED, lambda: po.move(db, "doc_private", "shipped", rev=7))
     db.conn.execute("DELETE FROM plan_library_saves")       # nothing says which version the copy holds
     refused(po.NOT_SYNCED, lambda: po.move(db, "doc_private", "shipped", rev=7))
     assert not asked

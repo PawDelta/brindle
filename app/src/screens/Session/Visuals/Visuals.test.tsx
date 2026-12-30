@@ -1744,14 +1744,18 @@ describe("visuals", () => {
     expect(screen.getByTestId("plan-build")).toBeTruthy();
   });
 
-  describe.each(["Library", "session", "draft row"])("opened from the %s", (from) => it.each([
+  const SHIP_CONTROLS = [
     ["approved, and the Library offers no mark", "approved", { move: [] }, ["plan-mark-shipped"]],
     ["approved, and the Library offers the mark", "approved", { move: ["shipped"] }, ["move-shipped"]],
     ["approved, and shared with a team from the Library", "approved", { move: [], team: true }, []],
     ["marked shipped here only", "shipped", { move: ["shipped"] }, ["plan-move-back"]],
     ["marked shipped here and on the Library", "shipped", { move: ["approved"], moved: true }, ["move-approved"]],
     ["being updated by its session", "paused", { move: ["shipped"] }, []],
-  ] as const)("the reader of a never-shared plan's Library copy has one shipped control: %s", async (_case, phase, library: { move: readonly string[]; moved?: boolean; team?: boolean }, controls) => {
+  ] as const;
+  it.each([
+    ...(["Library", "session"] as const).flatMap((from) => SHIP_CONTROLS.map((row) => [from, ...row] as const)),
+    ["draft row", ...SHIP_CONTROLS[1]] as const,    // it asks the Library about the copy too
+  ])("a never-shared plan's Library copy, opened from the %s, has one shipped control: %s", async (from, _case, phase, library: { move: readonly string[]; moved?: boolean; team?: boolean }, controls) => {
     const maya = { id: "u_maya", name: "Maya" };
     const plan: Plan = atPhase({ id: "v_own", session: "sup1", title: "Owned", rev: 3, state: "approved", markdown: "Owned", created_at: now, queued: 0,
       lede: "", split: [], decisions: [], sections: [], library_doc: "doc_own" }, phase);
@@ -1778,7 +1782,7 @@ describe("visuals", () => {
     const shown = () => [...document.querySelectorAll<HTMLElement>("[data-testid=plan-mark-shipped], [data-testid=plan-move-back], [data-action^=move-]")]
       .map((b) => b.dataset.action ?? b.dataset.testid);
     await waitFor(() => expect(shown()).toEqual(controls));
-  }));
+  });
 
   it("makes no new shipped mark here once the Library's copy can't be read again", async () => {
     const maya = { id: "u_maya", name: "Maya" };

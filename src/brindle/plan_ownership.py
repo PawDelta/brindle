@@ -2705,6 +2705,10 @@ _NOT_SYNCED = ("The Library doesn't have this version of the plan yet, so it was
                " it has synced.")
 
 
+_STILL_MARKED = ("A newer version of this plan was approved meanwhile, so it isn't marked shipped here, but the Library"
+                 " still shows it as shipped. Use Undo shipped there.")
+
+
 def _copy_marked_shipped(db, plan_id: str, *, client=None, store=None) -> str | None:
     """The saved copy of never-shared plan ``plan_id``, when the Library has it marked shipped. A Library
     that can't answer just now is an error, as its mark would bring the plan back as shipped; one that
@@ -2753,8 +2757,11 @@ def move(db, doc_id: str, to: str, expected: str | None = None, *, rev: int | No
             _drop_own_mark(db, pid)
         elif asked and asked[0] == pid and not _mark_private_copy(db, pid, block, asked[1]):
             # The copy holds the newer version next, and would show it as shipped: its mark comes off.
-            _server(MOVE, doc_id, {"to": COLUMN_APPROVED, "expected": COLUMN_SHIPPED, "rev": None},
-                    client=client, store=store)
+            try:
+                _server(MOVE, doc_id, {"to": COLUMN_APPROVED, "expected": COLUMN_SHIPPED, "rev": None},
+                        client=client, store=store)
+            except ServiceError as e:
+                raise ServiceError(NOT_SYNCED, _STILL_MARKED, 409) from e
             _refuse_newer_version(db, pid, asked[1])
         p = plans._row(db, pid)
         bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=pid, rev=p["rev"])
