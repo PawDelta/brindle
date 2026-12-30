@@ -124,7 +124,8 @@ def test_a_live_approval_after_the_lead_takes_no_keys(db, pane):
 
 
 @pytest.mark.parametrize("cleanup", [
-    pytest.param(False, id="killed"),
+    pytest.param(False, id="killed", marks=pytest.mark.variant(
+        "no cleanup ran: the mark survives, and resuming must accept one with no stage")),
     pytest.param(True, id="interrupted", marks=pytest.mark.variant(
         "a process that unwinds must not drop the only record of the lead it typed")),
 ])
