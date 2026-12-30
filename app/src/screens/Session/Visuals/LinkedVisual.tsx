@@ -31,8 +31,10 @@ export function LinkedVisual({ client, root, id, repo, back, source, asking }: {
     return () => { live = false; };
   }, [request]);
   const current = result?.request === request ? result : undefined;
-  return <VisualReader client={client} repo={repo} asking={asking} onBack={back}
-    visual={local ?? current?.visual ?? null} loading={!local && !current}
+  const visual = local ?? current?.visual ?? null;
+  // A linked visual can be another repo's: Export follows that repo's policy.
+  return <VisualReader client={client} repo={visual?.repo ?? repo} asking={asking} onBack={back}
+    visual={visual} loading={!local && !current}
     missing={current?.failed ? <span role="alert">Couldn't load this visual.</span> : <span data-state="unavailable">This visual isn't available.</span>}
     onRead={local ? source?.read : undefined}
     onAnswered={local && source ? source.put : visual => setResult(old => old?.request === request ? { request, visual } : old)} />;

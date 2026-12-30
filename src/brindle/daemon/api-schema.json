@@ -36318,6 +36318,18 @@
           "default": null,
           "title": "Question"
         },
+        "repo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repo"
+        },
         "rev": {
           "title": "Rev",
           "type": "integer"

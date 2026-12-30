@@ -374,3 +374,56 @@ def test_supervisor_revises_its_open_plan_without_a_new_ask(db, session):
     # r1 spent the person's ask; filling the template's empty sections is a revision, not a new doc.
     assert mcp_server.propose_plan(PLAN + "\n\n## Risks\n\nNone.", plan_id=pid).split()[2] == pid
     assert plans.get(db, pid)["rev"] == 2
+
+
+def open_drafts(db) -> list[str]:
+    return [r["id"] for r in db.conn.execute("SELECT id FROM plans WHERE state='writing' ORDER BY created_at, rowid")]
+
+
+def test_a_proposal_that_names_no_draft_is_refused_while_two_wait(db, session):
+    say(db, session, "Make a planning doc for billing.", "Make a planning doc for search.")
+    billing, search = open_drafts(db)
+    with pytest.raises(ToolError) as refused:
+        mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.")
+    assert refused.value.__cause__.code == "ambiguous_draft"
+    assert billing in str(refused.value) and search in str(refused.value)
+    assert open_drafts(db) == [billing, search]     # nothing was written into either
+    assert mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.", plan_id=search).split()[2] == search
+    assert open_drafts(db) == [billing]
+
+
+@pytest.mark.parametrize("meanwhile", ["filled", "withdrawn"])
+def test_a_new_ask_gets_its_draft_when_another_closes_first(db, session, monkeypatch, meanwhile):
+    say(db, session, "Make a planning doc for billing.")
+    [billing] = open_drafts(db)
+    begin = plans.begin
+
+    def after_another(*args, **kwargs):     # between the ask's permission and its draft
+        if meanwhile == "filled":
+            mcp_server.propose_plan(PLAN, plan_id=billing)
+        else:
+            mcp_server.withdraw_plan(plan_id=billing)
+        return begin(*args, **kwargs)
+
+    monkeypatch.setattr(plans, "begin", after_another)
+    say(db, session, "Make a planning doc for search.")
+    [search] = open_drafts(db)
+    assert search != billing
+
+
+def test_a_failed_publication_leaves_no_permission_behind(db, session, monkeypatch):
+    from brindle import doc_templates
+    from brindle.service.errors import ServiceError
+
+    monkeypatch.setattr(intent, "_ask", model("1"))
+    say(db, session, "ok so lets test the plan, please make a test one")
+
+    def fail(*args):
+        raise ServiceError("unavailable", "the write failed", 503)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(doc_templates, "start", fail)
+        with pytest.raises(ToolError):
+            mcp_server.propose_plan(PLAN)
+    assert not db.conn.execute("SELECT 1 FROM visual_scoped_grants WHERE remaining>0").fetchone()
+    assert proposed()       # the person's message is still theirs to spend

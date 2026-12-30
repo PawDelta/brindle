@@ -376,6 +376,7 @@ def to_dto(db: DB, v: dict) -> dict:
         answer={k: answer[k] for k in ("option", "note", "at", "attachments", "picks") if k in answer} if answer else None,
         kept=v["kept_at"] is not None, unread=v["read_rev"] < v["rev"], created_at=v["created_at"],
         holding=plans.holding_count(db, v["root_id"], v["id"]) if v["kind"] == "plan" else 0,
+        repo=v["repo_root"],
     ).to_json()
 
 
@@ -393,7 +394,8 @@ def _session(db: DB, caller: Agent | None) -> tuple[Agent, Workspace]:
 def publish(db: DB, caller: Agent | None, title: str, html: str, question: str | None = None,
             options: list[dict] | None = None, visual_id: str | None = None, kind: str = "visual",
             extra: Callable[[Any, str, int], None] | None = None, asked: str | None = None,
-            choices: list[dict] | None = None, *, infer_intent: bool = True, question_ref: str | None = None) -> dict:
+            choices: list[dict] | None = None, *, infer_intent: bool = True, question_ref: str | None = None,
+            grant: Callable[[Any], None] | None = None) -> dict:
     """Publish a new visual into ``caller``'s session, or (``visual_id``) a
     new revision of one of that session's visuals. A new revision is a new
     question: an answer to an earlier one is cleared. ``extra(c, id, rev)``
@@ -407,7 +409,7 @@ def publish(db: DB, caller: Agent | None, title: str, html: str, question: str |
     Input handlers that open plan drafts use the grant they already recorded."""
     args = (db, caller, title, html, question, options, visual_id, kind, extra, asked, choices, question_ref)
     try:
-        return _publish(*args)
+        return _publish(*args, grant=grant)
     except ServiceError as e:
         if not infer_intent:
             raise
@@ -418,15 +420,17 @@ def publish(db: DB, caller: Agent | None, title: str, html: str, question: str |
         from brindle import intent
 
         root, _ = _session(db, caller)
-        if caller.id != root.id or not intent.grant_from_recent(db, root.id, kind, title=title):
+        grant = intent.grant_from_recent(db, root.id, kind, title=title) if caller.id == root.id else None
+        if grant is None:
             raise
-    return _publish(*args)
+    return _publish(*args, grant=grant)
 
 
 def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str | None,
              options: list[dict] | None, visual_id: str | None, kind: str,
              extra: Callable[[Any, str, int], None] | None, asked: str | None,
-             choices: list[dict] | None, question_ref: str | None) -> dict:
+             choices: list[dict] | None, question_ref: str | None,
+             grant: Callable[[Any], None] | None = None) -> dict:
     from brindle import autopilot
 
     require_enabled()
@@ -500,6 +504,8 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
                     continue
                 if previous_page == data:
                     return {**_decode(existing), "replayed": True}
+        if grant is not None:
+            grant(c)
         consented = visual_offers.authorize(
             c, root.id, kind, supervisor=supervisor, asked=asked,
             decision=bool(choices or (question and options)), visual_id=visual_id if same else None,

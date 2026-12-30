@@ -1410,8 +1410,8 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
     """The session's supervisor proposes a plan, or (``plan_id``) a new
     revision of one that is open or redirected. A new plan spends the person's
     request (their ask for a planning doc), whatever other plans are open: it
-    fills the draft that ask opened (``plan_id``, or else the oldest draft). A
-    revision needs none, and leaves one made for another plan alone.
+    fills the draft that ask opened (``plan_id``, needed when several drafts
+    wait). A revision needs none, and leaves one made for another plan alone.
     ``ask``: the person's request restated in the supervisor's words, shown
     on every step of the reader for them to correct. ``sections``: the doc
     as sections, markdown or diagrams (brindle.plan_docs.parse_sections);
@@ -1455,8 +1455,13 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         sent, sent_lede = parts, None
     # The empty draft opened when the person asked: the first proposal (with or without its id)
     # fills that plan instead of creating another.
-    draft_row = db.conn.execute("SELECT id FROM plans WHERE root_id=? AND state=? AND id=COALESCE(?,id)"
-                                " ORDER BY created_at, rowid LIMIT 1", (root.id, WRITING, plan_id)).fetchone()
+    drafts = db.conn.execute("SELECT id FROM plans WHERE root_id=? AND state=? AND id=COALESCE(?,id)"
+                             " ORDER BY created_at, rowid", (root.id, WRITING, plan_id)).fetchall()
+    if len(drafts) > 1:
+        raise ServiceError("ambiguous_draft", f"planning drafts {', '.join(d['id'] for d in drafts)} are open "
+                           "(oldest first), one per request: pass plan_id for the one this text is for, as the "
+                           "message that opened it names it", 409)
+    draft_row = drafts[0] if drafts else None
     fill = draft_row is not None
     if fill:
         plan_id = None
@@ -1702,6 +1707,11 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
 
     queued: list[int] = []
 
+    def regrant(c) -> None:
+        # Another draft filled or withdrawn since the ask zeroed its permission: this draft still
+        # takes it, in one transaction. A cancel in chat deletes the row, and stays cancelled.
+        c.execute("UPDATE visual_scoped_grants SET remaining=1 WHERE root_id=? AND scope='plan'", (root_id,))
+
     def write(c, vid: str, visual_rev: int) -> None:
         if (c.execute(unfilled, (root_id, WRITING)).fetchone() if asked_at is None
                 else already_asked(c, root_id, asked_at)):
@@ -1719,7 +1729,7 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
 
     try:
         v = visuals.publish(db, root, "Plan", _page("Plan", "The supervisor is writing this plan."),
-                            kind="plan", extra=write, infer_intent=False)
+                            kind="plan", extra=write, infer_intent=False, grant=regrant)
     except ServiceError as e:
         if e.code == "exists":
             return None
@@ -2574,7 +2584,8 @@ def cancel(db: DB, plan_id: str, rev: Any, *, person: bool, caller: Agent | None
                          (CANCELLED, at, p["id"], p["rev"])).rowcount:
             raise ServiceError("decided", "this plan is already decided", 409)
         if p["state"] == WRITING:
-            c.execute("DELETE FROM visual_scoped_grants WHERE root_id=? AND scope='plan'", (root,))
+            # Zeroed, not deleted: begin tells this from the person calling the ask off in chat.
+            c.execute("UPDATE visual_scoped_grants SET remaining=0 WHERE root_id=? AND scope='plan'", (root,))
             c.execute("DELETE FROM visual_person_words WHERE root_id=? AND source='grant:plan'", (root,))
             # An outstanding offer would otherwise hold work again once the draft closes.
             c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND (offer LIKE ? OR offer=?)",

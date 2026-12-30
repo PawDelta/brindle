@@ -602,6 +602,8 @@ export interface VisualAnswer {
 }
 
 export interface VisualDTO {
+  /* The repo it was published in. */
+  repo?: string | null;
   choices?: { id: string; question: string; options: { id: string; label: string; detail?: string | null }[] }[] | null;
   inline_html?: string | null;
   id: string;

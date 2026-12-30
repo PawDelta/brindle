@@ -32,7 +32,7 @@ from contextlib import contextmanager, suppress
 from contextvars import Context, copy_context
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterator, TextIO, TypeVar
+from typing import Any, Callable, Iterator, TextIO, TypeVar
 
 from brindle import filelock, pidctl
 from brindle.db import DB
@@ -380,17 +380,19 @@ def _current_turn(c, root: str) -> int | None:
     return row[0] if row else None
 
 
-def grant_from_recent(db: DB, root: str, kind: str, *, title: str = "", ask: Ask | None = None) -> bool:
+def grant_from_recent(db: DB, root: str, kind: str, *, title: str = "",
+                      ask: Ask | None = None) -> Callable[[Any], None] | None:
     """Look for an ask the regexes missed in the person's latest typed messages, since the session's
-    previous plan or visual; grant this one publication from the message the model finds.
-    Whether it did. The call runs outside any transaction.
+    previous plan or visual. The call runs outside any transaction. Returns None, or what grants this one
+    publication from the message the model found: the publisher runs it in the publishing transaction, so a
+    publication that fails leaves the message unspent and no permission behind.
 
     A message that also fits a change to a plan the session has (``visual_offers.UNDECIDED``) backs only
     a plan whose ``title`` names its subject: the model can misread it, and that must not let any plan in."""
     from brindle import visual_offers
 
     if kind not in WHAT:
-        return False
+        return None
     # The turn and the messages it counts are read together: a message that comes in after is
     # both missing from the call and a newer turn, so the answer is refused.
     with db.snapshot() as c:
@@ -401,23 +403,25 @@ def grant_from_recent(db: DB, root: str, kind: str, *, title: str = "", ask: Ask
     except Unavailable as exc:
         log.warning("intent check failed: %s", exc)
         if _current_turn(db.conn, root) != turn.number:
-            return False
+            return None
         raise ServiceError("intent_unavailable", "couldn't confirm the person's ask in time; publish again", 503) from exc
-    if index is None:
-        return False
+    if index is None or _current_turn(db.conn, root) != turn.number:
+        return None
     undecided = rows[index]["source"] == visual_offers.UNDECIDED
     if undecided and (kind != "plan" or not names_subject(rows[index]["words"], title)):
-        return False
+        return None
     row_id = rows[index]["id"]
-    with db.tx() as c:
+
+    def grant(c) -> None:
         if _current_turn(c, root) != turn.number:
-            return False    # the person wrote again while the model was out: their newer word counts
+            return    # the person wrote again while the model was out: their newer word counts
         if not any(row["id"] == row_id for row in recent_words(c, root)):
-            return False    # cancelled, spent or expired meanwhile
+            return    # cancelled, spent or expired meanwhile
         visual_offers._grant(c, root, kind)
         if undecided:       # spent now: untied from its grant later, it would pass for typed words that name no subject
             c.execute("DELETE FROM visual_person_words WHERE id=?", (row_id,))
         else:
             # Tied to the grant, the message is spent with it: it grants no second plan.
             c.execute("UPDATE visual_person_words SET source=? WHERE id=?", (f"grant:{kind}", row_id))
-    return True
+
+    return grant
