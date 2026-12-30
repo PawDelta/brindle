@@ -239,3 +239,20 @@ def test_profiles_still_list_when_the_config_is_broken(repo, monkeypatch):
     (repo / ".brindle" / "config.json").write_text("{", encoding="utf-8")
 
     assert "developer" in profiles.profile_names(str(repo))
+
+
+def test_routing_checks_only_the_picked_local_server(repo, monkeypatch):
+    from dataclasses import replace
+
+    from brindle import agents, autopilot, provider_health
+
+    picked = replace(profiles.load_profile("dev.qwen3-coder", str(repo)), base_url="http://127.0.0.1:1234/v1")
+    monkeypatch.setattr(agents, "model_problem", lambda *args, **kw: None)
+    monkeypatch.setattr(provider_health, "check",
+                        lambda *args, **kw: provider_health.Health(provider_health.OK))
+    cfg = load_repo_config(str(repo))
+    up = {"http://127.0.0.1:1234"}      # Ollama, which the built-in profiles name, is off
+    monkeypatch.setattr(serve, "reachable", lambda server, *args, **kw: server.host in up)
+    assert autopilot._unavailable(picked.name, cfg, str(repo), profile=picked) is None
+    up = {"http://127.0.0.1:11434"}
+    assert autopilot._unavailable(picked.name, cfg, str(repo), profile=picked)
