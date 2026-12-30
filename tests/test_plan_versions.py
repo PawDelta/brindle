@@ -152,7 +152,16 @@ def test_migration_gives_existing_plans_their_versions(tmp_path):
         c.execute("ALTER TABLE plan_shares DROP COLUMN reviewers_wanted")
         c.execute("ALTER TABLE plan_library_saves DROP COLUMN local_version")
         c.execute("ALTER TABLE plan_library_saves DROP COLUMN accepted_version")
-        add = ("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, decision, created_at,"
+        for name in ("insert", "update"):
+            c.execute(f"DROP TRIGGER plan_share_revs_{name}")
+        c.execute("ALTER TABLE plan_share_revs DROP COLUMN version")
+        c.execute("CREATE TRIGGER plan_share_revs_update AFTER UPDATE OF doc_id, remote_rev, local_rev ON plan_shares BEGIN"
+                  " INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)"
+                  " VALUES (NEW.plan_id, NEW.doc_id, NEW.local_rev, NEW.remote_rev)"
+                  " ON CONFLICT (plan_id, doc_id, local_rev) DO UPDATE SET remote_rev=excluded.remote_rev; END")
+        c.execute("CREATE TRIGGER plan_share_revs_delete AFTER DELETE ON plan_shares BEGIN"
+                  " DELETE FROM plan_share_revs WHERE plan_id=OLD.plan_id; END")
+        add =("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, decision, created_at,"
                " updated_at) VALUES (?, 'boss', ?, '', '[]', '[]', ?, ?, 1, 9)")
         c.execute(add, ("built", 3, "approved", json.dumps({"rev": 3, "at": 5})))
         c.execute(add, ("frozen", 4, "open", None))
@@ -182,6 +191,13 @@ def test_migration_gives_existing_plans_their_versions(tmp_path):
         "built": 1, "writing": None}
     assert versions("reviewed") == [(1, 2, "asking", 9, None, 1)]     # its pending sign-offs still count
     assert db.conn.execute("SELECT library_doc_id FROM plans WHERE id='frozen'").fetchone()[0] == "doc1"
+    # A version's numbered Library revision outlasts a later link of its text and the share itself.
+    with db.tx() as c:
+        c.execute("UPDATE plan_share_revs SET version=1 WHERE plan_id='frozen'")
+        c.execute("UPDATE plan_shares SET remote_rev=5 WHERE plan_id='frozen'")
+        c.execute("DELETE FROM plan_shares WHERE plan_id='frozen'")
+    assert [tuple(r) for r in db.conn.execute("SELECT doc_id, local_rev, remote_rev, version FROM plan_share_revs"
+                                              " WHERE plan_id='frozen'")] == [("doc1", 4, 2, 1)]
     db.conn.close()
 
 

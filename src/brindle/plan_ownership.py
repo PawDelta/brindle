@@ -889,7 +889,8 @@ def library_version(db, p: dict, version: int, held: dict | None) -> dict | None
     """Version ``version`` of plan ``p`` as the Library has it, unless this copy's own row ``held`` is that
     version: ``{rev, state, title}`` and its text (``_content``). None when ``held`` answers for it. One
     this copy doesn't hold, or numbered above all the last sync knew of (all of them, if it kept no list),
-    is asked for: that number may have been approved on another computer since.
+    is asked for: that number may have been approved on another computer since. Not one a private save
+    from here gave the Library under that number.
 
     A number the Library lists is only ever that version's own text: anything else is refused, never
     replaced by a local version of the same number. One withdrawn there isn't opened. It is asked for
@@ -928,7 +929,10 @@ def library_version(db, p: dict, version: int, held: dict | None) -> dict | None
         passed = version <= max((v["version"] for v in numbers(kept)), default=0)
         if not known and withdrawn(kept):
             raise missing
-        if known == {held_rev} or not known and passed:
+        # Saved there from here, under this very number, which the Library never gives another text.
+        saved = db.conn.execute("SELECT 1 FROM plan_share_revs WHERE plan_id=? AND doc_id=? AND local_rev=?"
+                                " AND version=?", (p["id"], share["doc_id"], held["rev"], version)).fetchone()
+        if known == {held_rev} or not known and (passed or saved):
             return None
     unreadable = ServiceError("unreadable", f"the Library's version {version} can't be read here", 422)
     client, store, ent = _sharer(p["visual"]["repo_root"])
