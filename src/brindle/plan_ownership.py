@@ -2708,14 +2708,12 @@ def _mark_lock(db, key: str) -> Iterator[None]:
     from brindle import filelock
 
     path = Path(db.path).resolve()
-    locks = path.with_name(f".{path.name}.plan-marks")
-    locks.mkdir(mode=0o700, exist_ok=True)
-    with (locks / hashlib.sha256(key.encode()).hexdigest()[:32]).open("a+b") as lock:
-        try:
-            filelock.acquire(lock, blocking=False)
-        except BlockingIOError as e:
-            raise ServiceError("plan_busy", "This plan is already being marked. Try again in a moment.", 409) from e
-        yield
+    lock = path.with_name(f".{path.name}.plan-marks") / hashlib.sha256(key.encode()).hexdigest()[:32]
+    try:
+        with filelock.locked(lock, blocking=False):
+            yield
+    except BlockingIOError as e:
+        raise ServiceError("plan_busy", "This plan is already being marked. Try again in a moment.", 409) from e
 
 
 def saved_rev(db, plan_id: str) -> int | None:
