@@ -256,7 +256,7 @@ def test_paused_session_continue_clears_credential_block_and_resumes_autopilot_d
     monkeypatch.setattr(cli, "_attach", lambda ws, win: None)
     monkeypatch.setattr(cli, "_run", lambda fn, *args, **kwargs: fn(*args, **kwargs))
     monkeypatch.setattr(workspaces, "adopt_root", lambda db, cwd: ws)
-    monkeypatch.setattr(sessions, "paused", lambda db, root: [sessions.Session(db.get_agent(sup.id), ws, [db.get_agent(sup.id)], [ws.branch])])
+    monkeypatch.setattr(sessions, "paused", lambda db, root, **kw: [sessions.Session(db.get_agent(sup.id), ws, [db.get_agent(sup.id)], [ws.branch])])
     monkeypatch.setattr(agents, "is_alive", lambda a: False)
     monkeypatch.chdir(repo)
 
