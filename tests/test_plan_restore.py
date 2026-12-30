@@ -18,13 +18,14 @@ from brindle.service.errors import ServiceError
 from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401 - fixtures
 from test_plans import AUTH, DECISIONS, TOKEN, asked, session  # noqa: F401 - fixture
 from test_shared_plan_docs import DESIGN, DOC, TEAM, parts, sent  # noqa: F401 - fixture
+from plan_drafts import waiting_draft
 
 
 def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, "# First title\n\nFirst overview\n\n## Plan\n\nOriginal.",
-                        decisions=DECISIONS, ask="Review the first plan", title="First title")["id"]
+                        decisions=DECISIONS, ask="Review the first plan", title="First title", plan_id=waiting_draft(db))["id"]
     plans.propose(db, boss, "# Second title\n\n## Plan\n\nSecond.", plan_id=pid, title="Second title")
     visuals.keep(db, pid)
     assert [row["rev"] for row in visuals.kept_versions(db, pid)] == [2, 1]
@@ -66,7 +67,7 @@ def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
 def test_kept_plan_only_archives_as_built_text_after_approval(db, session):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, "## Plan\n\nOriginal.")["id"]
+    pid = plans.propose(db, boss, "## Plan\n\nOriginal.", plan_id=waiting_draft(db))["id"]
     visuals.keep(db, pid)
     path = visuals.kept_page(db, pid)
     with db.tx() as c:
@@ -102,7 +103,7 @@ def test_kept_plan_deletion_waits_for_failed_refresh_compensation(db, session, m
     linked = visuals.publish(db, boss, "Linked", "<p>linked one</p>")
     visuals.keep(db, linked["id"])
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, f"## Plan\n\nOriginal. brindle://visual/{linked['id']}")["id"]
+    pid = plans.propose(db, boss, f"## Plan\n\nOriginal. brindle://visual/{linked['id']}", plan_id=waiting_draft(db))["id"]
     assert linked["id"] in visuals.plan_visual_links(db.conn, pid)
     visuals.keep(db, pid)
     kept_plan = visuals.kept_page(db, pid)
@@ -192,7 +193,7 @@ def test_plan_deletion_locks_shared_links_before_library_delete(db, session, mon
     linked = visuals.publish(db, boss, "Linked", "<p>linked</p>")
     visuals.keep(db, linked["id"])
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    first = plans.propose(db, boss, f"## Plan\n\nFirst. brindle://visual/{linked['id']}")["id"]
+    first = plans.propose(db, boss, f"## Plan\n\nFirst. brindle://visual/{linked['id']}", plan_id=waiting_draft(db))["id"]
     second = "v_aaaaaaaaaaaa"
     with db.tx() as c:
         c.execute("INSERT INTO visuals (id, root_id, repo_root, by_agent, kind, title, rev, question, options, answer,"
@@ -257,7 +258,7 @@ def test_plan_deletion_locks_shared_links_before_library_delete(db, session, mon
 def test_a_kept_plan_stays_where_it_was_kept_and_never_remakes_a_deleted_project(db, session, tmp_path):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, "## Plan\n\nOriginal.")["id"]
+    pid = plans.propose(db, boss, "## Plan\n\nOriginal.", plan_id=waiting_draft(db))["id"]
     here = visuals.get(db, pid)["repo_root"]
     old = tmp_path / "old-project"
     old.mkdir()
@@ -285,7 +286,7 @@ def test_restore_refuses_a_plan_with_a_cached_review_lock(db, session, monkeypat
     monkeypatch.setattr(shared_docs, "account", lambda store=None: "owner")
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, "## Plan\n\nOriginal.")["id"]
+    pid = plans.propose(db, boss, "## Plan\n\nOriginal.", plan_id=waiting_draft(db))["id"]
     plan_docs.edit(db, pid, 1, "s1", 0, "Original", "Edited")
     db.conn.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, local_rev, remote_rev) VALUES (?,?,?,?,?)",
                     (pid, DOC, "owner", 2, 2))

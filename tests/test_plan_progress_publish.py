@@ -14,13 +14,14 @@ from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, license, shared_docs, shared_reader
 from test_plan_taken import FIXTURES, ownership
 from test_plans import PLAN, _shared, session  # noqa: F401 - session is a fixture
+from plan_drafts import waiting_draft
 
 
 def _building(db, boss, by: str = "u_priya") -> tuple[str, dict, str]:
     """An approved shared plan whose stored ownership block says ``by`` owns and builds it,
     and its one split worker's task, started: ``(plan id, the block, task id)``."""
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN, split=[{"id": "schema", "title": "Schema"}])["id"]
+    pid = plans.propose(db, boss, PLAN, split=[{"id": "schema", "title": "Schema"}], plan_id=waiting_draft(db))["id"]
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
     _shared(db, pid, {"rev": 1, "reviewers": [], "sign_offs": []})
     block = ownership("build")                  # a sync stored this build claim

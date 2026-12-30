@@ -18,6 +18,7 @@ from brindle.pro import doc_questions
 from brindle.service import inbox
 from brindle.service.errors import ServiceError
 from test_plans import AUTH, DECISIONS, PLAN, TOKEN, messages, session, work  # noqa: F401 - fixture
+from plan_drafts import waiting_draft
 
 SUMMARY = "Workers run on a machine the customer controls. Code never passes through PawDelta."
 QUOTE = "a machine the customer controls"
@@ -71,7 +72,7 @@ def test_a_question_on_a_live_supervisors_plan_is_delivered_to_it(db, session, t
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, "# Cloud workers\n\nOne page.", sections=[
-        {"id": "arch", "title": "Architecture", "kind": "mermaid", "markdown": "graph LR; app-->daemon"}])["id"]
+        {"id": "arch", "title": "Architecture", "kind": "mermaid", "markdown": "graph LR; app-->daemon"}], plan_id=waiting_draft(db))["id"]
     # The real liveness check, a tmux read through brindle.spawn, answered by a stand-in tmux: pane alive.
     fake_tmux = tmp_path / "tmux"
     if conftest._WINDOWS:     # a program: there is no sh to run a script. As psmux, it says which pane answers.
@@ -107,7 +108,7 @@ def test_a_question_on_a_live_supervisors_plan_is_delivered_to_it(db, session, t
 def test_question_can_be_replayed_if_daemon_exits_before_queueing(db, session, monkeypatch):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN)["id"]
+    pid = plans.propose(db, boss, PLAN, plan_id=waiting_draft(db))["id"]
     question = "What runs on my machine?"
     tid = plan_docs.comment(db, pid, 1, {"kind": "section", "section": "lede"}, question, question=True)
     before = messages(db)
@@ -134,7 +135,7 @@ def test_question_can_be_replayed_if_daemon_exits_before_queueing(db, session, m
 def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, parent_kind, monkeypatch):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN)["id"]
+    pid = plans.propose(db, boss, PLAN, plan_id=waiting_draft(db))["id"]
     path = f"/v1/plans/{pid}/comments"
     anchor = {"kind": "section", "section": "lede"}
     people_thread = plan_docs.comment(db, pid, 1, anchor, "A note between people.",
@@ -222,7 +223,7 @@ def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, parent
 def test_send_back_replies_after_resolve_and_reopen(db, session):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN)["id"]
+    pid = plans.propose(db, boss, PLAN, plan_id=waiting_draft(db))["id"]
     thread = plan_docs.comment(db, pid, 1, {"kind": "section", "section": "s1"}, "Check scope.")
     reply = plan_docs.comment(db, pid, 1, None, "Include new orgs.", parent=thread)
     plan_docs.comment(db, pid, 1, None, "Delivery failed.", parent=thread, author="system")
@@ -241,7 +242,7 @@ def test_send_back_replies_after_resolve_and_reopen(db, session):
 def test_send_back_comments_saved_before_the_verdict(db, session, monkeypatch):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN)["id"]
+    pid = plans.propose(db, boss, PLAN, plan_id=waiting_draft(db))["id"]
     path = f"/v1/plans/{pid}"
     db.conn.execute("UPDATE agents SET headless=0 WHERE id=?", (boss.id,))
     monkeypatch.setattr(wake, "silent", REAL_SILENT)
@@ -277,7 +278,7 @@ def test_send_back_comments_saved_before_the_verdict(db, session, monkeypatch):
 def test_supervisor_revision_notifies_the_open_plan_reader(db, session):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
     cursor = db.conn.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
 
     plans.decide(db, pid, 1, False, note="Please revise.", approval=PERSON_IN_APP)
@@ -303,7 +304,7 @@ def test_the_person_reviews_a_design_doc_through_the_routes(db, session, tmp_pat
         {"id": "arch", "title": "Architecture", "kind": "mermaid", "markdown": "graph LR; app-->daemon",
          "caption": "Figure 1"},
         {"id": "flow", "title": "Flow", "kind": "svg", "markdown": drawing},
-    ])["id"]
+    ], plan_id=waiting_draft(db))["id"]
     asyncio.run(mcp_server.assign("developer", "build it", **work(db)))
     folder =tmp_path / ".brindle" / "attachments"
     folder.mkdir(parents=True)
@@ -405,7 +406,7 @@ def test_a_plan_from_before_revisions_stays_readable_and_keeps_its_history(db, s
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     title = "Per-team presets"
-    pid = mcp_server.propose_plan(PLAN, title=title).split()[2]
+    pid = mcp_server.propose_plan(PLAN, title=title, plan_id=waiting_draft(db)).split()[2]
     db.conn.execute("DELETE FROM plan_revisions")          # as an older brindle left it
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         def section(rev, n):

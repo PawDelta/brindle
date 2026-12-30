@@ -22,6 +22,7 @@ from brindle.db import DB
 from brindle.plan_drafts import DraftReplica, retype
 from brindle.pro import live_docs
 from test_plans import session  # noqa: F401 - fixture
+from plan_drafts import waiting_draft
 
 SEED_PEER = 1               # the relay's own replica: the revision's text
 LOCK_HOLDS = 24 * 3600      # analysis_drafts.AUTHOR_OFFLINE_TTL
@@ -718,7 +719,7 @@ def shared_plan(db, session, monkeypatch):
     monkeypatch.setattr(shared_docs, "account", lambda store=None: "alice")   # signed in as who shared it
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, REVISION["lede"], sections=[{"id": "body", "title": "Body", "markdown": "World"}])["id"]
+    pid = plans.propose(db, boss, REVISION["lede"], sections=[{"id": "body", "title": "Body", "markdown": "World"}], plan_id=waiting_draft(db))["id"]
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?, ?, ?)", (pid, "doc1", "alice"))
     return pid
@@ -861,7 +862,7 @@ def test_an_offline_edit_cut_off_after_its_head_is_filed_whole_on_the_live_reimp
                   time.time(), headless=1)
     db.add_agent(again)
     visual_offers.person_spoke(db, again, "Make a planning doc.")
-    live = plans.propose(db, again, REVISION["lede"], sections=[{"id": "body", "title": "Body", "markdown": "World"}])["id"]
+    live = plans.propose(db, again, REVISION["lede"], sections=[{"id": "body", "title": "Body", "markdown": "World"}], plan_id=waiting_draft(db))["id"]
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?, ?, ?)", (live, "doc1", "alice"))
 

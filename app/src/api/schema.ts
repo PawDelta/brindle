@@ -4097,6 +4097,7 @@ export interface VisualDTO {
   kind: "visual" | "plan";
   options?: VisualOptionDTO[] | null;
   question?: string | null;
+  repo?: string | null;
   rev: number;
   session: string;
   title: string;

@@ -6,7 +6,7 @@
    window instead of the choices. The body says who asks for what, in a
    `group › item` chip (the capability group and subcategory the daemon's
    baseline named), why it reached the person, and the answers as numbered
-   lines: Allow once, Deny and Allow ▾ (this session, a duration, or always for
+   lines: Allow, Deny and Allow ▾ (this session, a duration, or always for
    the chip's group item, which sets that subcategory's override:
    PUT /permissions/groups; an exact request can still be saved as an action).
    The requests, the scope and the rule sit under Details, collapsed. */
@@ -28,7 +28,7 @@ import type { useInboxActions } from "./useInboxActions";
 const message = (e: unknown) => {
   const text = e instanceof Error ? e.message : String(e);
   if (/nothing in this scope can be approved|this can't be saved/i.test(text)) {
-    return "This approval no longer applies. Choose Allow once for this request, or refresh the Inbox to see the available choices.";
+    return "This approval no longer applies. Choose Allow for this request, or refresh the Inbox to see the available choices.";
   }
   return plain(text);
 };
@@ -47,7 +47,7 @@ const skippedText = (skipped: AskResultDTO[] | undefined) =>
 const BTN = "min-h-8 gap-2 px-4";
 const PLAIN = button;
 const ANSWER = "iq-answer";
-const key = (n: number, label: string) => <><kbd aria-hidden="true">{n}</kbd><span>{label}</span></>;
+const key = (n: number, label: string) => <><span>{label}</span><kbd aria-hidden="true">{n}</kbd></>;
 const LINK = "text-xs text-ink underline underline-offset-2 disabled:opacity-50";
 
 const GROUP_NAMES: Record<string, string> = { files: "Files", shell: "Shell", git: "Git", network: "Network", mcp: "MCP" };
@@ -190,48 +190,52 @@ function decided(g: AskGroupDTO, got: AskDecisionDTO, duration: string): string 
 
 /* Who asks for what, its chip, why it reached the person, the answers it is given, and the details
    collapsed. The row above (InboxQueue.tsx) has the headline and age. */
-function PermissionCard({ label, source, who, what, chip, why, note, details, sessions, children }: {
+function PermissionCard({ label, source, who, what, bare, chip, why, note, details, sessions, footer, children }: {
   label: string;
   source: "hook" | "window";
   who: ReactNode;
   what: ReactNode;
+  bare?: boolean;   // the row's headline already says who asks and what
   chip: string | null;
   why: ReactNode;
   note?: ReactNode;
   details: ReactNode;
   sessions?: ReactNode;
+  footer?: ReactNode;   // beside Details, under the answers
   children?: ReactNode;
 }) {
   return (
     <article tabIndex={-1} aria-label={label} data-testid="permission-card" data-source={source} className="flex scroll-mt-s3 flex-col gap-s1 outline-none">
-      <p>
-        {who} <span>{what}</span>
-      </p>
+      {!bare && (
+        <p>
+          {who} <span>{what}</span>
+        </p>
+      )}
       {chip && <span className="text-xs text-ink-2" data-testid="permission-chip">{chip}</span>}
       {why && <p data-testid="permission-why">{why}</p>}
       {sessions && <div className="flex flex-wrap gap-2 text-xs text-ink-2">{sessions}</div>}
       {note}
       {children}
-      <details className="text-xs text-ink-3">
-        <summary className="cursor-pointer text-ink-3 hover:text-ink">Details</summary>
-        <div className="mt-2 flex flex-col gap-2">{details}</div>
-      </details>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        {footer}
+        <details className="text-xs text-ink-3 open:basis-full">
+          <summary className="cursor-pointer text-ink-3 hover:text-ink">Details</summary>
+          <div className="mt-2 flex flex-col gap-2">{details}</div>
+        </details>
+      </div>
     </article>
   );
 }
 
-/* Allow ▾: the Allow line, and the other ways to allow in a menu. */
-function AllowSplit({ label, disabled, busy, onPrimary, children }: { label: string; disabled: boolean; busy?: boolean; /* none: Allow only opens the menu */ onPrimary?(): unknown; children(): ReactNode }) {
+/* ▾ beside Allow: the longer-lasting ways to allow, in a menu. */
+function AllowSplit({ disabled, busy, children }: { disabled: boolean; busy?: boolean; children(): ReactNode }) {
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
   return (
-    <div className="relative flex items-center gap-1" onKeyDown={(e) => e.key === "Escape" && close()}>
-      <LoadingButton className={ANSWER} data-answer-key="3" busy={busy} disabled={disabled} onClick={onPrimary ?? (() => setOpen((o) => !o))}>
-        {key(3, label)}
-      </LoadingButton>
-      <button type="button" className="btn btn-quiet min-w-8 px-2" disabled={disabled} aria-haspopup="menu" aria-expanded={open} aria-label="More ways to allow" onClick={() => setOpen((o) => !o)}>
+    <div className="iq-split relative flex items-center gap-1" onKeyDown={(e) => e.key === "Escape" && close()}>
+      <LoadingButton className={`${ANSWER} iq-more`} data-answer-key="3" busy={busy} disabled={disabled} aria-haspopup="menu" aria-expanded={open} aria-label="More ways to allow" onClick={() => setOpen((o) => !o)}>
         ▾
-      </button>
+      </LoadingButton>
       {open && (
         // An item closes the menu once it has run, unless it only opens more of it (`keep`).
         <div role="menu" aria-label="Allow" className="absolute left-0 top-[calc(100%+6px)] z-20 flex min-w-72 flex-col rounded-lg border border-line-strong bg-surface p-1 shadow-lg" onClick={(e) => (e.target as HTMLElement).closest("[role=menuitem]:not([data-keep]), [data-close]") && close()}>
@@ -261,6 +265,15 @@ function OrgWhy({ org, blocked }: { org: OrgControlViewDTO; blocked?: boolean })
     </span>
   );
 }
+
+// A push exact key has "?" for a name the command leaves unsaid ("? → main @ origin").
+const unnamed = (exact: string) => /(^| )\?( |,|$)/.test(exact);
+
+// The destination or remote is unsaid: there the reason a push saves less is only that.
+const noTarget = (exact: string) => /(→|@) \?( |,|$)/.test(exact);
+
+/* What a push request says it pushes: its names, or the command itself where one is unsaid. */
+export const pushCommand = (a: { exact: string; summary: string }) => (unnamed(a.exact) ? a.summary.replace(/^Bash: /, "") : a.exact);
 
 /* The way to a request's session: the row's second line names a single one, so only several (`named`) say
    which each is, and what it was doing. */
@@ -323,20 +336,31 @@ function AskCard({ client, g, groups, busy, run, onOpenRule, sessions }: { clien
   };
   // An unchecked command is allowed once or denied, never remembered; the way out of asking is the Settings opt-in.
   const allowable = !g.blocked && !unchecked && (session || timed);
+  // Allow is the narrowest approval on offer; the others sit in its menu.
+  const allow: AskDecide["mode"] | null = modes.includes("once") ? "once" : !allowable ? null : session ? "session" : "timed";
+  const push = g.kind === "push";
+  // Nothing to explain on the card itself: the rule's link and why it saves less go under Details.
+  const compact = push && !g.blocked && !g.org && !rep.escalation;
+  // One session's push keeps the card to who, what and the answer: its link goes under them.
+  const linkBelow = push && new Set(g.items.map((a) => a.root_id)).size === 1;
 
   return (
     <PermissionCard
       label={g.title}
       source="hook"
-      sessions={<>{sessions}
+      footer={linkBelow ? sessions : null}
+      sessions={<>{!linkBelow && sessions}
         <ul className="flex w-full flex-col gap-1 break-words" aria-label="Requests">
           {g.items.map((a) => (
             <li key={askKey(a)} className="iq-cmd">
               <span>
-                <code className="font-mono">{a.exact}</code>{" "}
-                <small className="text-ink-3">
-                  · {a.agent_id === a.root_id ? "brindle" : a.worker || a.agent_id} · {ago(a.waiting_since)}
-                </small>
+                <code className="font-mono">{push ? pushCommand(a) : a.exact}</code>{" "}
+                {/* Alone on a push card, the row already says who and how long. */}
+                {!(push && g.items.length === 1) && (
+                  <small className="text-ink-3">
+                    · {a.agent_id === a.root_id ? "brindle" : a.worker || a.agent_id} · {ago(a.waiting_since)}
+                  </small>
+                )}
               </span>
             </li>
           ))}
@@ -344,14 +368,15 @@ function AskCard({ client, g, groups, busy, run, onOpenRule, sessions }: { clien
       </>}
       who={<>{hasRoot && <span className="inline-flex items-center gap-1 align-middle"><BrindleAvatar small />brindle</span>}{hasRoot && names.length > 0 && ", "}{names.join(", ")}</>}
       what={`asks to allow ${subject}`}
+      bare={push}
       chip={slot?.label ?? null}
-      note={g.save_reason}
+      note={push ? null : g.save_reason}
       why={
-        g.org ? (
+        compact ? null : g.org ? (
           <OrgWhy org={g.org} blocked={g.blocked} />
         ) : (
         <>
-          {rep.escalation && !g.blocked ? rep.escalation : g.blocked ? "A deny rule blocks this." : g.rule ?`Your rule asks: ${limitsText(g.limits).toLowerCase()}.` : slot ? `${slot.label} is set to ask.` : (rep.reason ? plain(rep.reason) : "No rule covers this, and unmatched actions ask you.")}
+          {rep.escalation && !g.blocked ? rep.escalation : g.blocked ? "A deny rule blocks this." : g.rule ? (allowable ? `Your rule asks: ${limitsText(g.limits).toLowerCase()}.` : "Your rule asks before this.") : slot ? `${slot.label} is set to ask.` : (rep.reason ? plain(rep.reason) : "No rule covers this, and unmatched actions ask you.")}
           {onOpenRule && !unchecked && (g.rule || !g.blocked) && (
             <button type="button" className={`${LINK} ml-2`} onClick={() => onOpenRule(g.rule ?? undefined)}>
               {g.blocked ? "Change the rule that blocks this" : g.rule ? "Change the rule" : "Add a rule"}
@@ -362,6 +387,10 @@ function AskCard({ client, g, groups, busy, run, onOpenRule, sessions }: { clien
       }
       details={
         <>
+          {push && g.save_reason && !g.items.some((a) => noTarget(a.exact)) && <p>{g.save_reason}</p>}
+          {compact && onOpenRule && !unchecked && (
+            <button type="button" className={`${LINK} self-start`} onClick={() => onOpenRule(g.rule ?? undefined)}>{g.rule ? "Change the rule" : "Add a rule"}</button>
+          )}
           <pre className="whitespace-pre-wrap rounded-md border border-line bg-canvas-2 p-s1 font-mono text-xs text-ink-2">{g.items.map((a) => a.summary).join("\n")}</pre>
           {!g.blocked && (
             <>
@@ -392,19 +421,14 @@ function AskCard({ client, g, groups, busy, run, onOpenRule, sessions }: { clien
       }
     >
       {modes.length > 0 && (
-        <div className="iq-answers" role="group" aria-label="Decision">
-          {modes.includes("once") && (
-            <LoadingButton className={ANSWER} data-answer-key="1" disabled={busy} onClick={() => decide("once")}>
-              {key(1, "Allow once")}
-            </LoadingButton>
-          )}
-          {modes.includes("deny") && (
-            <LoadingButton className={ANSWER} data-answer-key="2" disabled={busy} onClick={() => decide("deny")}>
-              {key(2, "Deny")}
+        <div className="iq-answers iq-decide" role="group" aria-label="Decision">
+          {allow && (
+            <LoadingButton className={`${ANSWER} iq-go`} data-answer-key="1" disabled={busy} onClick={() => decide(allow)}>
+              {key(1, "Allow")}
             </LoadingButton>
           )}
           {allowable && (
-            <AllowSplit label="Allow" disabled={busy} onPrimary={() => decide(session ? "session" : "timed")}>
+            <AllowSplit disabled={busy}>
               {() => (
                 <>
                   {session && <MenuItem disabled={busy} title="For this session" hint="Until the session ends" onClick={() => decide("session")} />}
@@ -430,6 +454,11 @@ function AskCard({ client, g, groups, busy, run, onOpenRule, sessions }: { clien
                 </>
               )}
             </AllowSplit>
+          )}
+          {modes.includes("deny") && (
+            <LoadingButton className={`${ANSWER} iq-no`} data-answer-key="2" disabled={busy} onClick={() => decide("deny")}>
+              {key(2, "Deny")}
+            </LoadingButton>
           )}
         </div>
       )}
@@ -512,21 +541,21 @@ export function PermissionItemCard({ item, actions, who, isRoot, onGo, onOpenSes
       }
     >
       {!window && (
-        <div className="iq-answers" role="group" aria-label="Decision">
+        <div className="iq-answers iq-decide" role="group" aria-label="Decision">
           {once && (
-            <LoadingButton className={ANSWER} data-answer-key="1" busy={busy && answering === once.choice} disabled={busy} title={once.rule ?? undefined} onClick={() => answer(once.choice)}>
-              {key(1, "Allow once")}
-            </LoadingButton>
-          )}
-          {deny && (
-            <LoadingButton className={ANSWER} data-answer-key="2" busy={busy && answering === deny.choice} disabled={busy} title={deny.rule ?? undefined} onClick={() => answer(deny.choice)}>
-              {key(2, "Deny")}
+            <LoadingButton className={`${ANSWER} iq-go`} data-answer-key="1" busy={busy && answering === once.choice} disabled={busy} title={once.rule ?? undefined} onClick={() => answer(once.choice)}>
+              {key(1, "Allow")}
             </LoadingButton>
           )}
           {more.length > 0 && (
-            <AllowSplit label="Allow" disabled={busy} busy={!!session && busy && answering === session.choice} onPrimary={session ? () => answer(session.choice) : undefined}>
+            <AllowSplit disabled={busy} busy={!!session && busy && answering === session.choice}>
               {() => more.map((c) => <MenuItem key={c.choice} title={c.label} hint={c.rule ?? "Answered at once"} onClick={() => answer(c.choice)} disabled={busy} />)}
             </AllowSplit>
+          )}
+          {deny && (
+            <LoadingButton className={`${ANSWER} iq-no`} data-answer-key="2" busy={busy && answering === deny.choice} disabled={busy} title={deny.rule ?? undefined} onClick={() => answer(deny.choice)}>
+              {key(2, "Deny")}
+            </LoadingButton>
           )}
         </div>
       )}

@@ -28,6 +28,7 @@ from pro_fixtures import BASE, signing_key, token  # noqa: F401 - fixtures
 from test_identity_isolation import ACME, OTHER, who  # noqa: F401 - who is a fixture
 from test_plans import AUTH, DECISIONS, PLAN, TOKEN, _shared, session  # noqa: F401 - session is a fixture
 from test_services import fake_docker  # noqa: F401 - a fixture
+from plan_drafts import waiting_draft
 
 FIXTURES = Path(__file__).parent / "fixtures" / "plan_ownership"
 SCHEMA = [{"id": "schema", "title": "Schema"}]
@@ -41,7 +42,7 @@ def ownership(name: str) -> dict:
 def approved_shared_plan(db, boss, split=SCHEMA) -> str:
     """A plan written on this machine, approved here and linked to its Library document."""
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN, split=split)["id"]
+    pid = plans.propose(db, boss, PLAN, split=split, plan_id=waiting_draft(db))["id"]
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
     _shared(db, pid, {"rev": 1, "reviewers": [], "sign_offs": []})
     return pid
@@ -59,7 +60,7 @@ def test_kept_plan_keeps_linked_visuals(db, session):
     notes = visuals.publish(db, boss, "Notes", "<p>Notes</p>", asked="Show me the notes")["id"]
 
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, f"{PLAN}\n\n[Sketch](brindle://visual/{sketch})")["id"]
+    pid = plans.propose(db, boss, f"{PLAN}\n\n[Sketch](brindle://visual/{sketch})", plan_id=waiting_draft(db))["id"]
     plans.propose(db, boss, f"# Plan\n\nNotes ID: {notes}", plan_id=pid, sections=[
         {"title": "Draft", "kind": "mermaid", "markdown": "graph TD; A --> B",
          "caption": f"See brindle://visual/{draft}."},
@@ -104,7 +105,7 @@ def test_kept_plan_other_account_refused(db, session, monkeypatch):
     visual_offers.person_spoke(db, boss, "Show me the sketch.", typed=True)
     linked = visuals.publish(db, boss, "Sketch", "<p>Design sketch</p>", asked="Show me the sketch")["id"]
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, f"{PLAN}\n\n[Sketch](brindle://visual/{linked})")["id"]
+    pid = plans.propose(db, boss, f"{PLAN}\n\n[Sketch](brindle://visual/{linked})", plan_id=waiting_draft(db))["id"]
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
 
     plan_path = f"/v1/plans/{pid}"
@@ -170,7 +171,7 @@ def test_kept_plan_written_signed_out_is_readable(db, session, who, monkeypatch,
         monkeypatch.setattr(signin_pause, "_brindle_signed_in", lambda: False)
         signin_pause.record_launch(boss)
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN)["id"]
+    pid = plans.propose(db, boss, PLAN, plan_id=waiting_draft(db))["id"]
     db.delete_agent(boss.id)
 
     with TestClient(build_app(TOKEN), headers=AUTH) as app:
@@ -227,7 +228,7 @@ def test_kept_plan_owner_migration_after_agent_removal(db, session, monkeypatch,
     account = SimpleNamespace(sub="author", features=())
     monkeypatch.setattr(license, "current", lambda **kwargs: account)
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN)["id"]
+    pid = plans.propose(db, boss, PLAN, plan_id=waiting_draft(db))["id"]
     if private_save:
         db.conn.execute("INSERT INTO plan_library_saves (plan_id, owner) VALUES (?,?)", (pid, account.sub))
     _shared(db, pid, {"rev": 1, "reviewers": []})
@@ -268,11 +269,11 @@ def test_authors_copy_cannot_be_built_once_someone_else_owns_the_plan(db, sessio
 def test_library_hides_closed_drafts(db, session, monkeypatch):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    written = plans.propose(db, boss, PLAN)["id"]
+    written = plans.propose(db, boss, PLAN, plan_id=waiting_draft(db))["id"]
     with db.tx() as c:
         c.execute("UPDATE plans SET state='closed' WHERE id=?", (written,))
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    empty = plans.begin(db, boss.id)
+    empty = waiting_draft(db)
     with db.tx() as c:
         c.execute("UPDATE plans SET state='closed' WHERE id=?", (empty,))
     opened = plans.begin(db, boss.id)
@@ -333,7 +334,7 @@ def test_approving_a_shared_plan_casts_its_picks_as_the_authors_votes(db, sessio
     monkeypatch.setattr(shared_docs, "sync", lambda db_, plan_id, **kw: None)
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     two = [*DECISIONS, {**DECISIONS[0], "id": "d2", "title": "Who edits them", "mine": "repo"}]
-    pid = plans.propose(db, boss, PLAN, two)["id"]
+    pid = plans.propose(db, boss, PLAN, two, plan_id=waiting_draft(db))["id"]
     _shared(db, pid, {"rev": 1, "reviewers": [], "sign_offs": []})
     if route == "decide":
         plans.decide(db, pid, 1, True, picks={"d1": "repo"}, approval=PERSON_IN_APP)
@@ -671,12 +672,12 @@ def test_author_deletes_kept_plan(db, session, monkeypatch, token):
     diagram_page = visuals.page(db, diagram, "1")
 
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    first = plans.propose(db, boss, f"{PLAN}\n\n[Diagram](brindle://visual/{diagram})")["id"]
+    first = plans.propose(db, boss, f"{PLAN}\n\n[Diagram](brindle://visual/{diagram})", plan_id=waiting_draft(db))["id"]
     plans.close_with_session(db, boss.id)
     account[0] = "author"
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, f"{PLAN}\n\n[Sketch](brindle://visual/{sketch})"
-                        f"\n\n[Diagram](brindle://visual/{diagram})")["id"]
+                        f"\n\n[Diagram](brindle://visual/{diagram})", plan_id=waiting_draft(db))["id"]
     section = plan_docs.revision(db, pid, 1)["sections"][0]["id"]
     note = plan_docs.comment(db, pid, 1, {"kind": "section", "section": section}, "Keep this in the discussion.")
     plans.propose(db, boss, PLAN.replace("Presets per org.", "Presets per team."), plan_id=pid)
@@ -778,7 +779,7 @@ def test_author_deletes_kept_plan_with_an_unlinked_or_missing_copy(db, session, 
                               features=[] if copy in ("mac", "none") else [ad.FEATURE])
     monkeypatch.setattr(license, "current", lambda **kwargs: account)
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN)["id"]
+    pid = plans.propose(db, boss, PLAN, plan_id=waiting_draft(db))["id"]
     local = None
     source = {"kind": "goal", "ref": pid, "session": boss.id}
     if copy in ("mac", "missing_server"):
@@ -1505,7 +1506,7 @@ def test_building_a_shared_plan_written_here_claims_it_on_the_library(db, sessio
     boss, started = session
     monkeypatch.setattr(shared_docs, "sync", lambda db_, plan_id, **kw: None)
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN, DECISIONS, split=SCHEMA)["id"]
+    pid = plans.propose(db, boss, PLAN, DECISIONS, split=SCHEMA, plan_id=waiting_draft(db))["id"]
     # No review gate; or "gated": its required reviewer signed, and the Library still counts the plan
     # approved only once its owner signs too (server spec 3.3), so the owner's sign-off goes before the claim.
     reviewers = [{"sub": "a", "required": True}] if answer == "gated" else []

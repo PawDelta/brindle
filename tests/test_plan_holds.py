@@ -9,6 +9,7 @@ from brindle import agents, mcp_server, plans, tasks, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import holds
 from test_plans import APP_CONNECTED, PLAN, session, work  # noqa: F401 - session is a fixture
+from plan_drafts import waiting_draft
 
 
 @pytest.mark.variant("regression (review F3): plan work started unapproved whenever the app was closed")
@@ -17,7 +18,7 @@ def test_plan_work_stays_queued_while_the_app_is_absent(db, session, monkeypatch
     monkeypatch.setattr(holds, "app_connected", APP_CONNECTED)   # the real check: no daemon runs here
     assert holds.app_connected() is False
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
 
     reply = asyncio.run(mcp_server.assign("developer", "build the preset schema", **work(db)))
     assert "behind plan" in reply and started == []

@@ -7,7 +7,7 @@
    one line on the row.
 
    Permission requests are rows of the same sorted queue (PermissionAsks.tsx
-   fills the opened row): Allow once, Deny, Allow ▾ for a request brindle's
+   fills the opened row): Allow, Deny, Allow ▾ for a request brindle's
    hook holds, a note and a way to the agent's window for a prompt only that
    window can take. Requests brindle's hook holds come grouped: one row per
    kind and general form, decided at once for every request in it.
@@ -41,7 +41,7 @@ import { InboxShelf } from "./InboxShelf";
 import { inboxPlace } from "./inboxDrafts";
 import { useRemind } from "./Remind";
 import { ShelfDetail, type ShelfItem } from "./ShelfDetail";
-import { AskBody, PermissionItemCard, useAskDecisions, usePermissionAsks } from "./PermissionAsks";
+import { AskBody, PermissionItemCard, useAskDecisions, usePermissionAsks, pushCommand } from "./PermissionAsks";
 import { QuotaWaits } from "./QuotaWaits";
 import { StorageNudge } from "./StorageNudge";
 import { askKey, forgetGone, inboxLine, isSentWork, isShelfOnly, isWaitingApproval, itemKey, markShown, opensVisual, pruneShown, seenKey, shownKeys, unseenKeys, type SentWorkItem } from "./items";
@@ -169,6 +169,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
       kind: "permission", reason: g.title, detail: g.title, item_key: `ask-group:${g.key}\n${askKey(a)}`,
       agent_id: a.agent_id, root_id: a.root_id, created_at: a.waiting_since, held_tasks: waiting, inbox_group: "needs_you",
       permission: { via: "hook", request_id: a.request_id },
+      // A title marks a push row, headed by its session; the list shows this under it.
+      ...(g.kind === "push" ? { title: pushCommand(a) } : {}),
     }));
   });
   const queued = [...here.filter((i) => !isShelfOnly(i) && (i.kind !== "permission" || !!i.chat)), ...permissions, ...askItems];

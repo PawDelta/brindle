@@ -12,6 +12,7 @@ from brindle import mcp_server, plan_docs, plans, visual_offers
 from brindle.daemon.app import build_app
 from brindle.service.errors import ServiceError
 from test_plans import AUTH, PLAN, TOKEN, session  # noqa: F401 - fixture
+from plan_drafts import waiting_draft
 
 EDIT = "Two workers, one per repo."
 CODE = "    brindle plan --dry-run\n    brindle plan"
@@ -25,7 +26,7 @@ def _edit(client, pid: str, rev: int, sid: str, before: str, after: str) -> None
 def test_a_person_edit_survives_the_supervisors_next_revision(db, session):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         split = next(s for s in client.get(f"/v1/plans/{pid}").json()["sections"] if s["markdown"] == "Two workers.")
         _edit(client, pid, 1, split["id"], "Two workers.", EDIT)
@@ -61,7 +62,7 @@ def test_a_revision_published_meanwhile_never_becomes_the_base(db, session, monk
     proposal (one that did read r2) lands r3 before it works out its base."""
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         _edit(client, pid, 1, "s2", "Two workers.", EDIT)
     real, landed = plan_docs.draft, []
