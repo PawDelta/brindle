@@ -189,6 +189,13 @@ def _allow_plan(c, root: str) -> None:
               "ON CONFLICT(root_id, scope) DO UPDATE SET remaining=1", (root,))
 
 
+def _keep_failed_ask(c, root: str, asked_at: float) -> None:
+    """The person did ask: one proposal may still write it, whatever becomes of other drafts.
+    A cancel in chat deletes it, and it lasts as long as their typed words do."""
+    c.execute("INSERT INTO visual_person_words (root_id, words, staged, created_at, source) VALUES (?,'',0,?,?)",
+              (root, asked_at, FAILED_PLAN))
+
+
 def move_consent(c, old_root: str, new_root: str) -> None:
     """In the transaction that moves the session's unread mail in a provider
     switch: what the person agreed to be shown, and the words that can still
@@ -262,6 +269,8 @@ _DEFINITE_PLAN = re.compile(
 UNDECIDED = "undecided"
 # The agent_marks kind holding when the person last called a plan off in chat.
 PLAN_CANCEL_MARK = "plan_cancelled_at"
+# The ``source`` of a wordless row standing for one ask whose draft failed to open: it allows one plan.
+FAILED_PLAN = "failed_plan"
 
 
 def _plan_scope(ask: re.Match[str]) -> str | None:
@@ -454,6 +463,7 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
         message_at = time.time()
     scope = request_intent(text) if visual_input_enabled else None
     closed_prompts = []
+    called_off = None
     prefetch = None
     own_words = repeated = False
     with db.tx() as c:
@@ -522,7 +532,8 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             names_plan = bool(re.search(r"\bplan|think\b", text, re.I))
             names_visual = bool(_NOT_THE_PLAN.search(text))
             spare = "visual" if names_plan and not names_visual else "plan" if names_visual and not names_plan else ""
-            cancels_plan = names_plan or (not spare and _plan_wanted(c, root.id))
+            if names_plan or (not spare and _plan_wanted(c, root.id)):
+                called_off = plans.draft_to_cancel(db, root.id)     # picked under the same write lock
             c.execute("DELETE FROM visual_scoped_grants WHERE root_id=? AND scope!=?", (root.id, spare))
             if spare != "plan":     # plans.begin opens nothing for an ask sent before this
                 db.set_mark_tx(c, root.id, PLAN_CANCEL_MARK, repr(message_at))
@@ -575,8 +586,8 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
     bus.publish(db, "visual.offer_resolved", repo_root=ws.repo_root, root_id=root.id)
     if not fold_only and (scope == "plan" or cancelled):
         if cancelled:
-            if cancels_plan:
-                plans.cancel_draft(db, root.id)
+            if called_off:
+                plans.cancel_draft(db, root.id, called_off)
         elif not repeated:
             # The ask opens its plan at once, an empty draft the supervisor fills.
             plans.begin(db, root.id, asked_at=message_at)
@@ -820,10 +831,7 @@ def authorize(c, root: str, kind: str, *, supervisor: bool, asked: str | None = 
                 c.execute("UPDATE visual_scoped_grants SET remaining=0 WHERE root_id=? AND scope='plan'", (root,))
             else:
                 # An undecided message about this plan meant the change: it can't back a new plan later.
-                for row in c.execute("SELECT id, words FROM visual_person_words WHERE root_id=? AND source=?",
-                                     (root, UNDECIDED)).fetchall():
-                    if intent.names_subject(row["words"], own["title"]):
-                        c.execute("DELETE FROM visual_person_words WHERE id=?", (row["id"],))
+                intent.settle_undecided(c, root, own["title"])
             return True
     consume(c, root, kind)
     return True
@@ -840,6 +848,10 @@ def consume(c, root: str, kind: str = "visual") -> None:
     changed = c.execute("UPDATE visual_scoped_grants SET remaining=remaining-1 WHERE root_id=? AND remaining>0 "
                         "AND scope=?", (root, kind)).rowcount
     if not changed:
+        if kind == "plan" and c.execute(
+                "DELETE FROM visual_person_words WHERE id=(SELECT MIN(id) FROM visual_person_words "
+                "WHERE root_id=? AND source=? AND created_at>?)", (root, FAILED_PLAN, time.time() - FOLD)).rowcount:
+            return
         if kind == "visual" and c.execute("SELECT 1 FROM visual_scoped_grants WHERE root_id=? AND remaining>0 AND scope='plan'",
                                           (root,)).fetchone():
             raise ServiceError("plan_requested", "the person asked for a plan, not a visual: call propose_plan "

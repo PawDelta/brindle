@@ -1727,10 +1727,13 @@ def begin(db: DB, root_id: str, asked_at: float | None = None, answered_at: floa
 
     since = next((at for at in (asked_at, answered_at) if at is not None), None) or time.time()
 
-    def allow(c) -> None:
+    def called_off(c) -> bool:
         row = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
                         (root_id, visual_offers.PLAN_CANCEL_MARK)).fetchone()
-        if row is not None and float(row["value"]) >= since:
+        return row is not None and float(row["value"]) >= since
+
+    def allow(c) -> None:
+        if called_off(c):
             raise ServiceError("cancelled", "the person called this ask off", 409)
         visual_offers._allow_plan(c, root_id)
 
@@ -1755,8 +1758,9 @@ def begin(db: DB, root_id: str, asked_at: float | None = None, answered_at: floa
     except Exception as e:
         if isinstance(e, ServiceError) and e.code in ("exists", "cancelled"):
             return None
-        with db.tx() as c:      # the person did ask: the supervisor's proposal can still write it
-            allow(c)
+        with db.tx() as c:
+            if not called_off(c):
+                visual_offers._keep_failed_ask(c, root_id, since)
         log.warning("brindle: couldn't open a planning draft for %s: %s", root_id, e)
         raise
     bus.publish_agent(db, "message.queued", root_id, message_id=queued[0], sender_id=None)
@@ -1765,12 +1769,19 @@ def begin(db: DB, root_id: str, asked_at: float | None = None, answered_at: floa
     return v["id"]
 
 
-def cancel_draft(db: DB, root_id: str) -> None:
-    """Chat supplies no plan id. Another unapproved plan can be the intended target."""
+def draft_to_cancel(db: DB, root_id: str) -> dict | None:
+    """The draft a cancel in chat calls off. Chat supplies no plan id, so only the session's one
+    unapproved plan, still being written: another could be the intended target."""
     from brindle import sessions
 
     live = sessions.live_plans(db, root_id, sessions.UNAPPROVED_PLAN_STATES)
-    if len(live) == 1 and (draft := _row(db, live[0]))["state"] == WRITING:
+    draft = _row(db, live[0]) if len(live) == 1 else None
+    return draft if draft and draft["state"] == WRITING else None
+
+
+def cancel_draft(db: DB, root_id: str, draft: dict | None = None) -> None:
+    """Cancel ``draft`` (:func:`draft_to_cancel`), as picked when the person's message was taken."""
+    if draft := draft or draft_to_cancel(db, root_id):
         try:
             cancel(db, draft["id"], draft["rev"], person=True)
         except ServiceError as e:

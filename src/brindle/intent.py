@@ -338,6 +338,16 @@ def names_subject(words: str, title: str) -> bool:
     return False
 
 
+def settle_undecided(c, root: str, title: str) -> None:
+    """A plan titled ``title`` was written: every undecided message naming its subject is answered."""
+    from brindle import visual_offers
+
+    for row in c.execute("SELECT id, words FROM visual_person_words WHERE root_id=? AND source=?",
+                         (root, visual_offers.UNDECIDED)).fetchall():
+        if names_subject(row["words"], title):
+            c.execute("DELETE FROM visual_person_words WHERE id=?", (row["id"],))
+
+
 def prefetch(turn: Turn, messages: list[str], kinds: list[str]) -> list[Future[int | None]]:
     if turn.path == ":memory:" or not any(_ARTIFACT.search(message) for message in messages):
         return []
@@ -400,7 +410,8 @@ def grant_from_recent(db: DB, root: str, kind: str, *, title: str = "",
     # both missing from the call and a newer turn, so the answer is refused.
     with db.snapshot() as c:
         turn = read_turn(c, db.path, root)
-        rows = recent_words(c, root)
+        rows = [r for r in recent_words(c, root) if r["source"] != visual_offers.UNDECIDED
+                or (kind == "plan" and names_subject(r["words"], title))]
     try:
         index = pick([r["words"] for r in rows], kind, turn=turn, ask=ask)
     except Unavailable as exc:
@@ -414,18 +425,17 @@ def grant_from_recent(db: DB, root: str, kind: str, *, title: str = "",
     if index is None or _current_turn(db.conn, root) != turn.number:
         return None
     undecided = rows[index]["source"] == visual_offers.UNDECIDED
-    if undecided and (kind != "plan" or not names_subject(rows[index]["words"], title)):
-        return None
     row_id = rows[index]["id"]
 
     def grant(c) -> None:
-        if _current_turn(c, root) != turn.number:
-            return    # the person wrote again while the model was out: their newer word counts
-        if not any(row["id"] == row_id for row in recent_words(c, root)):
-            return    # cancelled, spent or expired meanwhile
+        # Stale if the person wrote again (their newer word counts), or the message was cancelled, spent or
+        # expired. Refusing here rolls the publication back before it can spend another permission.
+        if _current_turn(c, root) != turn.number or not any(r["id"] == row_id for r in recent_words(c, root)):
+            raise ServiceError("visual_request_required", "the person's messages changed while they were "
+                               "checked: publish again", 403)
         visual_offers._grant(c, root, kind)
         if undecided:       # spent now: untied from its grant later, it would pass for typed words that name no subject
-            c.execute("DELETE FROM visual_person_words WHERE id=?", (row_id,))
+            settle_undecided(c, root, title)
         else:
             # Tied to the grant, the message is spent with it: it grants no second plan.
             c.execute("UPDATE visual_person_words SET source=? WHERE id=?", (f"grant:{kind}", row_id))

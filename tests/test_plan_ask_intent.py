@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, cli, intent, mcp_server, pidctl, plans, visual_offers
+from brindle import agents, bus, cli, intent, mcp_server, pidctl, plans, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import holds
 from brindle.db import DB, Agent, Workspace
@@ -429,26 +429,21 @@ def test_a_failed_publication_leaves_no_permission_behind(db, session, monkeypat
     assert proposed()       # the person's message is still theirs to spend
 
 
-@pytest.mark.parametrize("separate", [
-    "Make the plan for search.",                            # fits a new plan and a change: no draft of its own
-    "ok so lets test the search plan, please make another one",   # the regexes miss it
+@pytest.mark.parametrize("separate,answer", [
+    ("Make the plan for search.", "1"),                     # fits a new plan and a change: no draft of its own
+    pytest.param("ok so lets test the search plan, please make another one", "1",
+                 marks=pytest.mark.variant("the regexes miss it")),
+    pytest.param("Make the plan for search.", "0",
+                 marks=pytest.mark.variant("judged no new ask: the text is the waiting draft's")),
 ])
-def test_a_separate_confirmed_ask_does_not_fill_the_waiting_draft(db, session, monkeypatch, separate):
-    monkeypatch.setattr(intent, "_ask", model("1"))
+def test_a_later_ask_fills_the_waiting_draft_only_if_it_is_no_new_one(db, session, monkeypatch, separate, answer):
+    monkeypatch.setattr(intent, "_ask", model(answer))
     say(db, session, "Make a planning doc for billing.")
     [billing] = open_drafts(db)
     say(db, session, separate)
     assert open_drafts(db) == [billing]
-    other = mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.").split()[2]
-    assert other != billing and open_drafts(db) == [billing]
-
-
-def test_a_later_remark_that_asks_for_nothing_still_fills_the_draft(db, session, monkeypatch):
-    monkeypatch.setattr(intent, "_ask", model("0"))
-    say(db, session, "Make a planning doc for billing.")
-    [billing] = open_drafts(db)
-    say(db, session, "the plan should cover refunds")
-    assert mcp_server.propose_plan(PLAN).split()[2] == billing
+    written = mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.").split()[2]
+    assert (written == billing) is (answer == "0") and open_drafts(db) == ([] if answer == "0" else [billing])
 
 
 def test_a_proposal_cannot_take_an_ask_before_its_draft_opens(db, session, monkeypatch):
@@ -552,6 +547,59 @@ def test_two_named_asks_can_each_be_written(db, session, monkeypatch):
     say(db, session, "Make a planning doc for billing.")
     mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices.")
     say(db, session, "Write the search plan.", "Write the exports plan.")
-    for title in ("Search", "Exports"):
+    for title in ("Exports", "Search"):
         mcp_server.propose_plan(f"# {title}\n\n## Goal\n\nDo it.")
     assert len(plans.open_plans(db, "boss")) == 3
+
+
+def test_a_verdict_gone_stale_spends_no_other_drafts_permission(db, session, monkeypatch):
+    monkeypatch.setattr(intent, "_ask", model("1"))
+    say(db, session, "Make a planning doc for billing.", "Make the plan for search.")
+    [billing] = open_drafts(db)
+    check = intent.grant_from_recent
+
+    def then_another_message(*args, **kwargs):
+        grant = check(*args, **kwargs)
+        say(db, session, "wait, hold on")
+        return grant
+
+    monkeypatch.setattr(intent, "grant_from_recent", then_another_message)
+    with pytest.raises(ToolError):
+        mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.")
+    assert open_drafts(db) == [billing] and [p["id"] for p in plans.open_plans(db, "boss")] == [billing]
+
+
+@pytest.mark.parametrize("closed", ["filled", "withdrawn"])
+def test_a_failed_asks_permission_outlives_another_draft(db, session, monkeypatch, closed):
+    from brindle import visuals
+
+    say(db, session, "Make a planning doc for billing.")
+    [billing] = open_drafts(db)
+
+    def full(*args):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(visuals, "_write_atomic", full)
+        with pytest.raises(OSError):
+            say(db, session, "Make a planning doc for search.")
+    if closed == "filled":
+        mcp_server.propose_plan(PLAN, plan_id=billing)
+    else:
+        mcp_server.withdraw_plan(plan_id=billing)
+    assert proposed("# Search\n\n## Goal\n\nFind things.")
+    with pytest.raises(ToolError):      # once only
+        mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.")
+
+
+def test_a_cancel_spares_a_draft_opened_after_it(db, session, monkeypatch):
+    publish, newer = bus.publish, ["Make a planning doc for search."]
+
+    def then_a_newer_ask(*args, **kwargs):     # between the cancel's commit and what it calls off
+        publish(*args, **kwargs)
+        if args[1] == "visual.offer_resolved" and newer:
+            say(db, session, newer.pop())
+
+    monkeypatch.setattr(bus, "publish", then_a_newer_ask)
+    say(db, session, "Never mind, cancel the plan.")
+    assert not newer and len(open_drafts(db)) == 1
