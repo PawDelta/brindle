@@ -274,8 +274,7 @@ your current routing.
 
 To opt into local reviews after setup, set `review_profile` to the profile
 matching your installed model, `review.qwen3.8-27b`, `review.qwen3.5-4b`, or
-`review.custom-gguf`. If your existing `review.qwen3.8-27b` setting was for
-your own GGUF, change it to `review.custom-gguf` when upgrading.
+`review.custom-gguf`.
 The developer and reviewer profiles have hosted fallbacks.
 
 Set `local_runtime_context_tokens` (tokens per agent) and
@@ -313,8 +312,7 @@ The permitted extra settings are `threads`, `threads-batch`, `batch-size`,
 controls the server's loopback address, port, and API key.
 
 In the picker, choose **Custom GGUF (unverified)** to set up your model
-alongside the built-in choices. Choose it again after upgrading from a
-version that used the Qwen3.8 27B pick for your GGUF. If you change a file or
+alongside the built-in choices. If you change a file or
 extra setting while the old server is running,
 Brindle refuses to use the old configuration. Close or pause the sessions
 using the server and let Brindle stop it before starting the new configuration.

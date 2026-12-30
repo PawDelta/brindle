@@ -762,7 +762,8 @@ def runtime_models(db=None) -> list[RuntimeModel]:
         _sizes_of(name), assigned(name), **facts(name)) for name, spec in runtime.MODELS.items()]
     name = runtime.CUSTOM_MODEL
     chosen = user is not None and user.get("local_runtime_model_path") is not None
-    if chosen or (servers and name in servers):     # a running one is listed to be stopped
+    # A running one is listed to be stopped; an assigned one, so its tasks can be taken back.
+    if chosen or (servers and name in servers) or assigned(name):
         custom_size = None
         if chosen:
             with suppress(ValueError):

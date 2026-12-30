@@ -529,6 +529,8 @@ def needed(repo_root: str | None, cfg: RepoConfig) -> list[Server]:
     pending = []
     for server in local_servers(repo_root):
         if is_llama(server.host):
+            if cfg.local_runtime is False:
+                continue
             answered, served = _selected_llama_status(server.endpoint, PROBE_SECONDS)
             if (not answered or served is False or len(server.models) != 1
                     or not llama_owned(server.host)):
@@ -549,6 +551,8 @@ def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None,
     ollama = ollama_available()
     for server in local_servers(repo_root):
         if is_llama(server.host):
+            if cfg.local_runtime is False:
+                continue
             from brindle.local_setup import DEFAULT_CONTEXT_TOKENS
 
             try:
@@ -820,7 +824,8 @@ def stop_llama(db, host: str, grace: float = 5.0) -> str:
     what :func:`stop_unused` does, for this one. Returns stopped, not_running,
     in_use (a running session uses it) or unknown (it can't be told to be ours, or
     wouldn't stop). BlockingIOError: a model is being loaded or removed."""
-    with filelock.locked(_server_lock()):
+    # Not waited for: a removal holds it while it hashes gigabytes.
+    with filelock.locked(_server_lock(), blocking=False):
         if host not in _records(strict=True):
             return "not_running"
         private_file.make_dir(llama_setup_lock().parent)

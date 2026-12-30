@@ -3765,6 +3765,9 @@ def local_setup_cmd() -> None:
     from brindle import local_setup
     from brindle.native import runtime
 
+    from brindle.native import local_models
+    from brindle.service.errors import ServiceError
+
     confirmed = {}
     if runtime.supported():
         try:
@@ -3774,12 +3777,26 @@ def local_setup_cmd() -> None:
             typer.echo(f"✗ Could not resolve the local runtime selection ({exc}).", err=True)
             raise typer.Exit(1) from exc
         if choice:
+            root = os.getcwd()
+
+            def allow():   # the org's policy and the person's settings, as the app applies them
+                return local_models._allowed(root, spec.name, lambda memory: runtime.setup_model(memory, spec.name))
+
+            try:
+                allow()
+            except ServiceError as exc:
+                typer.echo(f"✗ {exc.message}", err=True)
+                raise typer.Exit(1) from exc
             prompt = ("The local runtime will load your unverified GGUF model. Continue?" if choice.weights is not None
                       else f"{spec.name} needs a {spec.size / 1e9:.0f} GB download the first time. Continue?")
             if not typer.confirm(prompt):
                 raise typer.Exit(1)
-            confirmed = {"model": spec.name, "expected": choice}
-    result = local_setup.setup_runtime(os.getcwd(), say=typer.echo, **confirmed)
+            confirmed = {"model": spec.name, "expected": choice, "authorize": allow}
+    try:
+        result = local_setup.setup_runtime(os.getcwd(), say=typer.echo, **confirmed)
+    except ServiceError as exc:
+        typer.echo(f"✗ {exc.message}", err=True)
+        raise typer.Exit(1) from exc
     if not result:
         typer.echo(f"✗ {result.reason}", err=True)
         raise typer.Exit(1)

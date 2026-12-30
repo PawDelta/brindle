@@ -534,7 +534,8 @@ def _policy(monkeypatch):
 @pytest.mark.parametrize("change, code", [
     pytest.param(_small, "no_model", marks=pytest.mark.variant(
         "nothing fits, so there is no automatic choice either; cleanup must still work")),
-    (_policy, "policy"),
+    pytest.param(_policy, "policy", marks=pytest.mark.variant(
+        "an unreadable policy refuses setup, download and routing in the app, not only the CLI")),
     (lambda monkeypatch: config.set_user("local_runtime", False), "disabled"),
     pytest.param(lambda monkeypatch: config.set_user("local_runtime_extra", {"host": 1}), "settings",
                  marks=pytest.mark.variant("a flag edited in by hand must stop setup and routing, not only a save")),
@@ -1034,3 +1035,9 @@ def test_removal_deletes_only_the_confirmed_files(machine, monkeypatch):
     serve._save_started({})
     local_models.remove_downloads(local_models.plan_removal().id)
     assert not path.exists() and not local_models.runtime_status().removable
+
+
+def test_a_removed_custom_model_still_lists_its_tasks_to_take_back(repo, machine):
+    config.set_user("routing_light", f"local-brindle-{runtime.CUSTOM_MODEL.removesuffix('-gguf')}")
+    custom = next(m for m in local_models.runtime_models() if m.name == runtime.CUSTOM_MODEL)
+    assert custom.assigned == ("light",)

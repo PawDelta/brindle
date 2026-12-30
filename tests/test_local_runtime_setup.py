@@ -285,3 +285,17 @@ def test_cli_setup_loads_only_the_confirmed_selection(repo, monkeypatch):
 
     assert CliRunner().invoke(cli.app, ["local", "setup"]).exit_code == 1
     assert [result.code for result in results] == ["changed"] and touched == []
+
+
+def test_cli_setup_is_refused_by_the_orgs_policy(repo, monkeypatch):
+    from typer.testing import CliRunner
+
+    from brindle import cli
+
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(runtime, "supported", lambda: True)
+    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 64)
+    monkeypatch.setattr(team_policy, "access", lambda root: team_policy.Access(error="Policy unavailable"))
+    monkeypatch.setattr(local_setup, "setup_runtime", lambda *a, **kw: pytest.fail("set up despite the policy"))
+
+    assert CliRunner().invoke(cli.app, ["local", "setup"], input="y\n").exit_code == 1

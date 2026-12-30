@@ -79,9 +79,10 @@ def test_setup_loads_user_files_and_rejects_a_changed_selection(repo, monkeypatc
 
 def test_runtime_refuses_extra_security_flags(repo, monkeypatch):
     config.set_user("local_runtime_extra", {"api-key-file": "elsewhere"})
-    monkeypatch.setattr(runner, "llama_status", lambda *args: (True, True))
+    monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
+    monkeypatch.setattr(serve.spawn, "start", lambda *args, **kwargs: pytest.fail("launched with a refused flag"))
     server = serve.Server(serve.llama_base_url().removesuffix("/v1"), models=[runtime.PREFERRED_MODEL])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="unsupported"):
         serve.start_llama(server, context_tokens=4096, parallel=1)
 
 
