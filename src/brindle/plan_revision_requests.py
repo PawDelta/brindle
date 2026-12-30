@@ -332,8 +332,10 @@ def _send_feedback(db: DB, request_id: str, approval: Any) -> Row:
 
 def _sync(db: DB, plan_id: str) -> None:
     """Sync the plan if the Library has it. The Library refusing only the plan's text is no failure
-    here: the comments were pulled before the text was sent (as plans._check_with_library)."""
-    from brindle.pro import shared_docs
+    here: the comments were pulled before the text was sent (as plans._check_with_library). Nor is a
+    document deleted there: the plan becomes a personal doc (shared_docs.release_deleted), as when it
+    is deleted from here, and is revised with the note kept."""
+    from brindle.pro import analysis_docs, shared_docs
 
     share = shared_docs.link(db, plan_id)
     if share is None or share["doc_id"] is None:
@@ -341,7 +343,9 @@ def _sync(db: DB, plan_id: str) -> None:
     try:
         shared_docs.sync(db, plan_id)
     except Exception as e:  # noqa: BLE001 - only looked at: anything else is raised again
-        if not getattr(e, "refused_text", False):
+        if isinstance(e, analysis_docs.Refused) and (e.status, e.code) == (404, "not_found"):
+            shared_docs.release_deleted(db, [share["doc_id"]])
+        elif not getattr(e, "refused_text", False):
             raise
 
 

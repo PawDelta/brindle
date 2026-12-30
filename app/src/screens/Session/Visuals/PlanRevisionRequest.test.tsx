@@ -105,3 +105,17 @@ it("settles a pending answer after the person switched session and back", async 
   expect(screen.getByRole("alert")).toBeTruthy();
   expect(container.querySelector<HTMLButtonElement>("[data-answer=accept]")!.disabled).toBe(false);
 });
+
+it("reads the request again when a snapshot recovers events that were missed", async () => {
+  let shown: RevisionRequest | null = null;
+  const client = {
+    planRevisionRequest: async () => shown,
+    resolvePlanRevisionRequest: async () => { throw new Error("not answered here"); },
+  };
+  const store = createAppStore();
+  const { container } = render(inTestStore(<PlanRevisionRequest client={client} root="boss" />, store));
+  await act(async () => undefined);
+  shown = asked;       // its event fell in a replay gap: only the snapshot says something changed
+  await act(async () => { store.dispatch({ type: "snapshot", workspaces: [], inbox: [] }); });
+  expect(container.textContent).toContain(asked.reason);
+});

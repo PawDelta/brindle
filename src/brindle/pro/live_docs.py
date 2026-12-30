@@ -131,9 +131,11 @@ def _put_relay_version(c: sqlite3.Connection, doc_id: str, version: bytes) -> No
               " updated_at=excluded.updated_at", (doc_id, version, time.time()))
 
 
-def _set_relay_version(db: DB, doc_id: str, version: bytes) -> None:
-    with db.tx() as c:
-        _put_relay_version(c, doc_id, version)
+def _merge_relay_version(c: sqlite3.Connection, doc_id: str, version: bytes) -> None:
+    """Add ``version`` to what the relay is known to hold. ``c`` holds the write lock, so
+    what another holder recorded meanwhile is read here, not overwritten."""
+    row = _link(c, doc_id)
+    _put_relay_version(c, doc_id, merge_versions(row["relay_version"] if row else None, version))
 
 
 def _peers(db: DB, doc_id: str) -> dict[int, str]:
@@ -353,7 +355,7 @@ def _take_state(db: DB, doc_id: str, snapshot: bytes, issued: list[int], claimed
         _rebuild(db, doc_id, snapshot, mine, carry=mine is not None, supervisor=theirs)
         return True, None
     with db.tx() as c:
-        _put_relay_version(c, doc_id, merge_versions(row["relay_version"], update_version(snapshot)))
+        _merge_relay_version(c, doc_id, update_version(snapshot))
         if theirs is not None:
             # From now on the supervisor writes under the number the relay issued it. Whatever it
             # wrote before under one of its own goes as unsent edits, refused and re-typed once.
@@ -409,8 +411,8 @@ def _not_taken(db: DB, doc_id: str) -> None:
 
 
 def _acked(db: DB, doc_id: str, version: bytes) -> None:
-    row = _link(db, doc_id)
-    _set_relay_version(db, doc_id, merge_versions(row["relay_version"] if row else None, version))
+    with db.tx() as c:
+        _merge_relay_version(c, doc_id, version)
 
 
 def refresh_draft(db: DB, doc_id: str, snapshot: bytes) -> bool:
@@ -463,7 +465,8 @@ def _remote(db: DB, doc_id: str, batch: bytes) -> None:
     if replica is None or row is None:
         return
     replica.apply_remote(batch)
-    _set_relay_version(db, doc_id, merge_versions(row["relay_version"], update_version(batch)))
+    with db.tx() as c:
+        _merge_relay_version(c, doc_id, update_version(batch))
 
 
 def _hold_offline(db: DB, doc_id: str) -> int:

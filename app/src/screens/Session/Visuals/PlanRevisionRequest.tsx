@@ -11,7 +11,7 @@ const EXPLAINED = new Set(["library_refused", "draft_unsupported", "unsent", "no
 
 /* A builder's request to revise the plan it is building, answered in the session without opening the plan
    (brindle.plan_revision_requests). Mounted as its own row under the session header in SessionScreen:
-   - It reads again on each "visual." event of `root`. Reads are counted apart from answers, so an unrelated
+   - It reads again on each "visual." event of `root` and each snapshot applied. Reads are counted apart from answers, so an unrelated
      event never discards an answer in flight.
    - It shows the plan's title, the version and the reason, an optional note, and one button each for
      [data-answer=accept] and [data-answer=decline]. Both are disabled while an answer is on its way.
@@ -35,6 +35,9 @@ export function PlanRevisionRequest({ client, root }: { client: Client; root: st
   latest.current = root;
   const changed = useAppState(s => s.recent.filter(e => e.root_id === root && e.kind.startsWith("visual.")).at(-1)?.id ?? 0);
 
+  // A recovery after missed events brings no event of its own.
+  const recovered = useAppState(s => s.snapshotVersion);
+
   // A client that throws synchronously becomes a failed read, not a crash. Resolves with the request read
   // (null for none), or undefined when this read was superseded or the session is no longer shown.
   const read = (r: string): Promise<RevisionRequest | null | undefined> => {
@@ -53,7 +56,7 @@ export function PlanRevisionRequest({ client, root }: { client: Client; root: st
     void read(root);
     return () => { ++reads.current; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, root, changed]);
+  }, [client, root, changed, recovered]);
 
   const asked = state?.root === root ? state.asked : null;
   if (!asked) return null;

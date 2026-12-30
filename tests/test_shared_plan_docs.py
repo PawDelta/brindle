@@ -2348,17 +2348,16 @@ def test_an_edit_in_a_draft_only_the_library_answered_for_waits_to_be_sent_and_o
     sd.share(db, pid, TEAM, **net)
     lib.open_draft()
     sd.sync(db, pid, **net)
-    if opened == "reopened":
-        lib.freeze()
-        sd.sync(db, pid, **net)
-        plan_drafts.drop(db, DOC)
-        plans.start_draft(db, pid, author=plan_docs.PERSON)
-        sd.sync(db, pid, **net)
     # With no relay link and nothing unsent, a comment on the draft's text still reaches the Library.
     plan_docs.comment(db, pid, plans.get(db, pid)["rev"], {"kind": "text", "section": "summary",
                       "start": SUMMARY.index("customer"), "quote": "customer"}, "Which customer?")
     sd.sync(db, pid, **net)
     assert [(t["text"], "cursor" in t["anchor"]) for t in lib.threads] == [("Which customer?", True)]
+    if opened == "reopened":
+        lib.freeze()
+        sd.sync(db, pid, **net)
+        plan_drafts.drop(db, DOC)
+        plans.start_draft(db, pid, author=plan_docs.PERSON)
     plans.decide(db, pid, plans.get(db, pid)["rev"], False, note="Add the relay.", approval=PERSON_IN_APP)
     plans.edit(db, db.get_agent("boss"), pid,
                [{"op": "replace", "id": "summary", "markdown": f"{SUMMARY} A relay connects them."}])
@@ -2633,6 +2632,32 @@ def test_an_accept_the_library_can_no_longer_answer_never_leaves_the_build_held(
     assert plan_revision_requests.recover(db) == 1
     [message] = messages(db)[told:]
     assert "Use a relay." in message and plans.phase(db, pid) == plans.P_PAUSED
+
+@pytest.mark.variant("a document deleted after the draft opened left the version paused, with no finish or discard")
+def test_an_accept_whose_document_is_deleted_once_its_draft_is_open_still_finishes(db, parts, backend, monkeypatch):
+    from brindle import plan_revision_requests
+
+    pid, _, _, asked = _asked_to_revise(db, parts, backend, monkeypatch, newer=True)
+    told = len(messages(db))
+
+    def offline(form, headers):
+        raise auth.AuthError("offline", code="network")
+
+    with monkeypatch.context() as cut:
+        cut.setitem(backend.routes, f"GET {DESIGN}", offline)
+        with pytest.raises(ServiceError):
+            plan_revision_requests.resolve(db, "boss", asked["id"], 1, asked["rev"], True, "Use a relay.",
+                                           approval=PERSON_IN_APP)
+    assert plan_revision_requests.current(db, "boss")["state"] == "accepting" and messages(db)[told:] == []
+    for key in [k for k in backend.routes if DESIGN in k]:      # deleted elsewhere: nothing here was told
+        monkeypatch.setitem(backend.routes, key, lambda f, h: (404, {"error": "not_found"}))
+
+    assert plan_revision_requests.recover(db) == 1
+    [message] = messages(db)[told:]
+    assert "Use a relay." in message and sd.link(db, pid) is None
+    plans.discard_draft(db, pid, approval=PERSON_IN_APP)
+    assert plans.phase(db, pid) == plans.P_BUILDING
+
 
 @pytest.mark.variant("a pick changed after approving must reach the author, not strand the plan")
 def test_a_reviewers_changed_pick_after_approving_reaches_the_authors_history(db, parts):

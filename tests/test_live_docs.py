@@ -16,7 +16,7 @@ from wsproto import ConnectionType, WSConnection
 from wsproto.events import AcceptConnection, CloseConnection, Request, TextMessage
 
 from brindle import plans, visual_offers
-from brindle.crdt import SharedDoc
+from brindle.crdt import SharedDoc, covers, update_version
 from brindle.db import DB
 from brindle.plan_drafts import DraftReplica, retype
 from brindle.pro import live_docs
@@ -832,3 +832,56 @@ def test_the_relay_socket_signs_in_sends_text_frames_and_closes_cleanly(monkeypa
                         "said": '{"type":"ping"}', "code": 1000}
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("path", ["ack", "remote-batch", "join-state"])
+def test_a_relay_version_recorded_meanwhile_is_never_overwritten(tmp_path, monkeypatch, path):
+    """Another holder records what the relay took while this one is between reading the
+    stored version and writing it: both stay recorded."""
+    relay = FakeRelay(Clock())
+    file = str(tmp_path / "a.db")
+    db = DB(file)
+    live_docs.refresh_draft(db, "doc1", relay.snapshot())
+
+    def typed(text):
+        other = SharedDoc.load(relay.snapshot())
+        before = other.version()
+        other.insert("body", 0, text)
+        return other.export_updates(before)
+
+    batch, meanwhile = typed("one "), update_version(typed("two "))
+
+    def record():
+        live_docs._acked(DB(file), "doc1", meanwhile)
+
+    others: list[threading.Thread] = []
+    if path == "ack":
+        merge = live_docs.merge_versions
+
+        def merging(a, b):
+            if not others:
+                others.append(threading.Thread(target=record))
+                others[0].start()
+                others[0].join(0.5)         # it waits here when this side holds the write lock
+            return merge(a, b)
+
+        monkeypatch.setattr(live_docs, "merge_versions", merging)
+        live_docs._acked(db, "doc1", update_version(batch))
+        others[0].join()
+    else:
+        apply = DraftReplica.apply_remote
+
+        def applying(self, data):
+            got = apply(self, data)
+            record()
+            return got
+
+        monkeypatch.setattr(DraftReplica, "apply_remote", applying)
+        if path == "remote-batch":
+            live_docs._remote(db, "doc1", batch)
+        else:
+            relay.doc.import_(batch)
+            live_docs._take_state(db, "doc1", relay.snapshot(), [], [], False, [])
+
+    held = live_docs._link(db, "doc1")["relay_version"]
+    assert covers(held, update_version(batch)) and covers(held, meanwhile)
