@@ -32,13 +32,20 @@ def main(agent_id: str, command: list[str]) -> int:
 
     for name in (inbox.SOCKET_VAR, inbox.TOKEN_VAR):
         os.environ.pop(name, None)
+    empty = {}
     if command[:1] == ["env"]:
         command = command[1:]
         while command and "=" in command[0]:
             name, _, value = command[0].partition("=")
-            os.environ[name] = value
+            if value:
+                empty.pop(name, None)
+                os.environ[name] = value
+            else:
+                empty[name] = ""
             command = command[1:]
-    code = spawn.in_console(command)
+    # Windows' CRT can erase a variable when setting it to an empty string.
+    # An explicit child environment preserves the empty values.
+    code = spawn.in_console(command, env={**os.environ, **empty}) if empty else spawn.in_console(command)
     if agent_id != NO_PAUSE:
         from brindle.config import brindle_home
         from brindle.providers import brindle_invocation
