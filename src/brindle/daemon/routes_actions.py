@@ -3171,6 +3171,43 @@ def account_org_link(db: DB, params: dict, body: Body) -> Any:
                       switched=seat.switched is not None, offer=list(seat.offer)).to_json()
 
 
+def account_org_invite(db: DB, params: dict, body: Body) -> Any:
+    """Invite a member to the organization shown in Settings."""
+    from brindle import airgap, redact
+    from brindle.daemon.org_settings import _require_identity
+    from brindle.pro import auth, credentials, license
+
+    org = _get(body, "org_id", required=True)
+    actor = _get(body, "actor_sub", required=True)
+    email = _get(body, "email", required=True).strip()
+    if not email or not auth.ORG_ID_RE.fullmatch(org):
+        raise ServiceError("invalid", "Choose an organization and enter an email address.")
+    if airgap.enabled():
+        raise ServiceError("airgap", "Invitations are unavailable in air-gap mode.", 403)
+    try:
+        store = credentials.request_store(pin=True) or credentials.default_store()
+        ent = license.current(refresh=False, store=store)
+        _require_identity(ent, org, actor)
+        if ent.role not in ("owner", "admin"):
+            raise ServiceError("forbidden", "Only an organization owner or admin can invite people.", 403)
+        client = auth.Client((credentials.request_load(store) or {}).get("base_url"))
+        invite = auth.create_invite(client, store, org, email)
+    except license.LicenseError as e:
+        raise ServiceError("signed_out", "Sign in to brindle to invite a teammate.", 401) from e
+    except auth.AuthError as e:
+        if e.code == "record_changed":
+            raise ServiceError("identity_changed", "Your active account changed; reload these settings.", 409) from e
+        if isinstance(e, auth.TransportError) or e.revoked or e.code == "not_logged_in":
+            raise
+        detail = str(e).removeprefix(f"{e.code}: ")
+        raise ServiceError(e.code, redact.mask(detail)) from e
+    if not invite["invite_code"]:
+        raise ServiceError("bad_response", "The account server did not confirm the invitation.", 502)
+    if invite.get("email_sent") is True:
+        return {"email_sent": True}
+    return {"email_sent": False, "join_url": invite.get("join_url") or None}
+
+
 # -- library: brindle Pro, proxied (the reads are in routes_read) ----
 # Answers pass through as the server gave them, held in memory only; a file
 # reaches disk only on an export to a folder the person picked.
@@ -4838,6 +4875,7 @@ ROUTES = [
     _post("/account/changed", account_changed),
     _post("/account/login", account_login),
     _post("/account/logout", account_logout),
+    _post("/account/org-invite", account_org_invite),
     _post("/account/switch-org", account_switch_org),
     _post("/account/org-link", account_org_link),
     # GET on these paths reads (routes_read).

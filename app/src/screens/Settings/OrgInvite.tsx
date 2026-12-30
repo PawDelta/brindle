@@ -1,0 +1,50 @@
+import { useRef, useState, type FormEvent } from "react";
+import type { DaemonClient, OrgSettings } from "../../api/client";
+import { plainError } from "../../api/wording";
+import { field, h2, main, notice } from "../../components/ui";
+
+type Invite = DaemonClient["inviteOrgMember"];
+
+export function OrgInvite({ client, org }: { client: { inviteOrgMember?: Invite }; org: OrgSettings }) {
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<Awaited<ReturnType<Invite>> | null>(null);
+  const sending = useRef(false);
+
+  async function invite(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (sending.current || !email.trim() || !client.inviteOrgMember) return;
+    sending.current = true;
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      setResult(await client.inviteOrgMember(org, email.trim()));
+      setEmail("");
+    } catch (e) {
+      setError(plainError(e));
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  }
+
+  return <form aria-label="Invite a teammate" className="flex flex-col gap-s1" onSubmit={invite}>
+    <h2 className={h2}>Invite a teammate</h2>
+    <div className="flex flex-wrap items-end gap-s1">
+      <label className="flex flex-col gap-1 text-sm">Email address
+        <input className={field} type="email" autoComplete="off" required disabled={busy}
+          value={email} onChange={e => setEmail(e.target.value)} />
+      </label>
+      <button type="submit" className={main} disabled={busy || !email.trim()}>{busy ? "Sending…" : "Send invite"}</button>
+    </div>
+    {error && <p role="alert" className={notice}>{error}</p>}
+    {result && <p role="status" className="text-sm">{result.email_sent ? "Invitation emailed."
+      : result.join_url ? "Invitation created. Share the link below with your teammate."
+      : "Invitation created. Email delivery could not be confirmed."}</p>}
+    {result && !result.email_sent && result.join_url && <label className="flex flex-col gap-1 text-sm">Invitation link
+      <input className={field} readOnly value={result.join_url} onFocus={e => e.currentTarget.select()} />
+    </label>}
+  </form>;
+}

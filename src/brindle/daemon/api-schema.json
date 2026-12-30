@@ -37218,6 +37218,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/account/org-invite"
+    },
+    {
+      "method": "POST",
       "path": "/v1/account/org-link"
     },
     {
