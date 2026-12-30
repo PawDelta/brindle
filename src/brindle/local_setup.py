@@ -21,18 +21,20 @@ the picker calls :func:`setup_model` to make that model ready on this machine:
 
 from __future__ import annotations
 
+import errno
+import http.client
 import json
 import os
 import subprocess
 import sys
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
-from brindle import config
-from brindle.native import serve
+from brindle import config, filelock, spawn
+from brindle.native import runtime, serve
 
 DEFAULT_MODEL = "qwen3-coder:30b"
 DEFAULT_HOST = "http://localhost:11434"
@@ -51,24 +53,57 @@ MODEL_MEMORY_GB: dict[str, float] = {
 
 @dataclass(frozen=True)
 class SetupResult:
-    """Outcome of preparing a local Ollama model for worker routing."""
+    """Outcome of preparing a local model for worker routing."""
 
     ready: bool
     model: str = DEFAULT_MODEL
     reason: str = ""
     fallback: bool = False
     status: str = "ready"
+    code: str = ""          # setup_runtime's failures: stable, where ``reason`` is for people
+    cause: str = ""         # why a download stopped: interrupted | checksum | disk_full
+    free: int | None = None     # bytes of memory, or of disk for disk_full, when too few
+    needed: int | None = None
 
     def __bool__(self) -> bool:
         return self.ready
+
+
+class MemoryShortage(str):
+    """Why a model doesn't fit in memory, with the bytes it was judged on."""
+
+    free: int | None
+    needed: int | None
+
+    def __new__(cls, text: str, free: int | None = None, needed: int | None = None):
+        self = super().__new__(cls, text)
+        self.free, self.needed = free, needed
+        return self
+
+
+def _shortage(text: str, free_gb: float, needed_gb: float) -> MemoryShortage:
+    return MemoryShortage(text, max(0, int(free_gb * 2**30)), int(needed_gb * 2**30))
+
+
+def _cause(error: BaseException | None) -> str:
+    if isinstance(error, runtime.DownloadError):
+        return error.cause
+    if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):
+        return "disk_full"
+    if isinstance(error, (ConnectionError, TimeoutError, http.client.HTTPException)):
+        return "interrupted"
+    return ""
 
 
 def _ready(model: str) -> SetupResult:
     return SetupResult(ready=True, model=model, reason="", fallback=False, status="ready")
 
 
-def _fallback(model: str, reason: str) -> SetupResult:
-    return SetupResult(ready=False, model=model, reason=reason, fallback=True, status="fallback")
+def _fallback(model: str, reason: str, code: str = "", error: BaseException | None = None) -> SetupResult:
+    numbers = reason if isinstance(reason, MemoryShortage) else error
+    return SetupResult(ready=False, model=model, reason=str(reason), fallback=True, status="fallback", code=code,
+                       cause=_cause(error), free=getattr(numbers, "free", None),
+                       needed=getattr(numbers, "needed", None))
 
 
 def required_memory_gb(model: str = DEFAULT_MODEL) -> float:
@@ -84,22 +119,37 @@ def machine_memory_gb() -> float:
 def free_memory_gb() -> float:
     """Currently available RAM, without counting swap, in GiB."""
     if sys.platform == "darwin":
-        import ctypes
-
-        libc = ctypes.CDLL(None)
-        stats = (ctypes.c_uint32 * 38)()
-        count = ctypes.c_uint32(len(stats))
-        libc.mach_host_self.restype = ctypes.c_uint32
-        if libc.host_statistics64(libc.mach_host_self(), 4, ctypes.byref(stats),
-                                  ctypes.byref(count)) != 0:
-            raise OSError("cannot read free RAM")
         # free_count already includes speculative pages (mach/vm_statistics.h);
         # compressed or inactive application pages are not room for a new model.
-        return stats[0] * os.sysconf("SC_PAGE_SIZE") / 2**30
+        return _mac_vm_stats()[0] * os.sysconf("SC_PAGE_SIZE") / 2**30
     for line in Path("/proc/meminfo").read_text().splitlines():
         if line.startswith("MemAvailable:"):
             return int(line.split()[1]) * 1024 / 2**30
     raise OSError("cannot read free RAM")
+
+
+def _mac_vm_stats():
+    """macOS ``vm_statistics64`` as 32-bit words. Raises OSError."""
+    import ctypes
+
+    libc = ctypes.CDLL(None)
+    stats = (ctypes.c_uint32 * 38)()
+    count = ctypes.c_uint32(len(stats))
+    libc.mach_host_self.restype = ctypes.c_uint32
+    if libc.host_statistics64(libc.mach_host_self(), 4, ctypes.byref(stats), ctypes.byref(count)) != 0:
+        raise OSError("cannot read free RAM")
+    return stats
+
+
+def file_cache_gb() -> float:
+    """Inactive file cache macOS can drop for a new model, in GiB; 0 elsewhere
+    (Linux and Windows already count it as available)."""
+    if sys.platform != "darwin":
+        return 0.0
+    stats = _mac_vm_stats()
+    # inactive_count and external_page_count (file-backed): only pages that can
+    # be both, so application memory is never counted.
+    return min(stats[2], stats[34]) * os.sysconf("SC_PAGE_SIZE") / 2**30
 
 
 def memory_problem(profile) -> str | None:
@@ -109,29 +159,68 @@ def memory_problem(profile) -> str | None:
     return endpoint_memory_problem(profile.base_url or "", profile.model or "")
 
 
-def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = None) -> str | None:
-    """Why a local Ollama server can't load ``model`` now: free RAM below the
-    model's size plus the margin. None for remote endpoints and for local
-    servers confirmed not to be Ollama (llama.cpp, LM Studio), whose model
-    size brindle can't discover. ``ollama``: what the caller already knows
-    about the server (True: Ollama); otherwise it is discovered here, and a
-    discovery that fails is a problem, not a pass."""
+def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = None,
+                            choice: runtime.Selection | None = None, *, context: int = 0) -> str | None:
+    """Check free RAM against the Ollama or managed llama model plus margin.
+
+    Remote and unmanaged non-Ollama servers skip this check. ``ollama`` is
+    the caller's prior discovery, when available. Failed discovery and
+    unknown memory or size for a managed runtime prevent loading."""
     if not serve.is_local(base_url):
         return None
-    if ollama is None:
+    llama = serve.is_llama(base_url)
+    if not llama and ollama is None:
         from brindle.native import client, runner
 
         ollama = runner.ollama_kind(client.Endpoint(base_url, model), TAGS_TIMEOUT)
-    if ollama is False:
+    if not llama and ollama is False:
         return None
-    if ollama is None:
+    if not llama and ollama is None:
         return f"cannot tell whether {base_url} is Ollama, so cannot verify free memory for {model}"
     host = base_url.rstrip("/").removesuffix("/v1")
     try:
-        free = free_memory_gb()
+        total, loading = serve.llama_memory_reservations() if llama and context else (0, 0)
+        free = config.windows_memory()[1] / 2**30 if llama and sys.platform == "win32" else free_memory_gb()
         margin = float(os.environ.get("BRINDLE_LOCAL_MEMORY_MARGIN_GB", "4"))
         if margin < 0 or not margin < float("inf"):
             raise ValueError("invalid margin")
+        if llama:
+            choice = choice or runtime.selection(model)
+            size = choice.size / 2**30 if choice.size is not None else 0
+            if not 0 < size < float("inf") or not 0 < free < float("inf"):
+                raise ValueError("unknown model size or free memory")
+            if context:
+                size += context * serve.CONTEXT_BYTES_PER_TOKEN / 2**30
+                physical = machine_memory_gb()
+                if not 0 < physical < float("inf"):
+                    raise ValueError("unknown physical memory")
+                if total:
+                    # File cache can contain the weights of a managed server.
+                    free = min(free - loading / 2**30, physical - total / 2**30)
+                else:
+                    cache = file_cache_gb() if free < size + margin else 0.0
+                    if not 0 <= cache < float("inf"):
+                        raise ValueError("unknown file cache size")
+                    free = min(free + cache, physical)
+                if free < size + margin:
+                    return _shortage(f"insufficient free memory for {model}: {free:.1f} GiB available, "
+                                     f"{size:.1f} GiB for weights and context + {margin:g} GiB margin",
+                                     free, size + margin)
+                return None
+            if free >= size + margin:
+                return None
+            # A just-downloaded model fills the file cache, which would
+            # otherwise refuse the first start.
+            cache = file_cache_gb()
+            if not 0 <= cache < float("inf"):
+                raise ValueError("unknown file cache size")
+            free += cache
+            resident = size if serve.llama_model_resident(choice.alias, base_url) else 0.0
+            if free + resident < size + margin:
+                return _shortage(f"insufficient free memory for {model}: {free:.1f} GiB free, "
+                                 f"{size:.1f} GiB model ({resident:.1f} GiB resident) + {margin:g} GiB margin",
+                                 free + resident, size + margin)
+            return None
         sizes = []
         resident = 0.0
         for path in ("/api/ps", "/api/tags"):
@@ -151,9 +240,10 @@ def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = Non
             return f"cannot determine local model size for {model}"
         size = max(sizes)
         if free + resident < size + margin:
-            return (f"insufficient free memory for {model}: {free:.1f} GiB free, "
-                    f"{size:.1f} GiB model ({resident:.1f} GiB resident) + {margin:g} GiB margin")
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return _shortage(f"insufficient free memory for {model}: {free:.1f} GiB free, "
+                             f"{size:.1f} GiB model ({resident:.1f} GiB resident) + {margin:g} GiB margin",
+                             free + resident, size + margin)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError, spawn.Busy):
         return f"cannot verify free memory and local model size for {model}"
     return None
 
@@ -319,6 +409,169 @@ def setup_model(
     return _ready(model)
 
 
+class _Withdrawn(ValueError):
+    """What was confirmed no longer holds."""
+
+    def __init__(self, message: str, code: str = "changed"):
+        super().__init__(message)
+        self.code = code
+
+
+def download_model(
+    model: str,
+    *,
+    say: Callable[[str], None] = print,
+    progress: runtime.OnProgress | None = None,
+    check: Callable[[], object] | None = None,
+) -> SetupResult:
+    """Download and verify one of the managed runtime's models, without starting it.
+    ``check``: raises when it may no longer be fetched."""
+    report = {} if progress is None else {"progress": progress}
+    if check is not None:
+        report["check"] = check
+    try:
+        runtime.ensure_model(model, say, **report)
+    except _Withdrawn as e:
+        return _fallback(model, str(e), e.code)
+    except RuntimeError as e:
+        return _fallback(model, str(e), "model", e)
+    except OSError as e:
+        return _fallback(model, f"Could not install {model} ({e.strerror or type(e).__name__})", "model", e)
+    except (ValueError, http.client.HTTPException) as e:
+        return _fallback(model, f"Could not download or verify {model}", "model", e)
+    return _ready(model)
+
+
+def setup_runtime(
+    repo_root: str | Path | None = None,
+    *,
+    model: str | None = None,
+    say: Callable[[str], None] = print,
+    progress: runtime.OnProgress | None = None,
+    expected: runtime.Selection | None = None,
+    user_only: bool = False,
+    authorize: Callable[[], object] | None = None,
+) -> SetupResult:
+    """Install and start brindle's managed runtime, without saving a routing pick.
+    ``model``: the built-in model the person chose, else the one for this machine.
+    ``progress`` gets each phase and the bytes of each file. ``expected``: what the
+    person confirmed; anything else selected by now is refused before a download.
+    The selected model, custom files and flags are checked again by the server
+    immediately before process admission."""
+    import tarfile
+
+    from brindle.native import runner
+
+    report = {} if progress is None else {"progress": progress}
+    if progress is not None:
+        progress(runtime.Progress("prepare"))
+    preferred = runtime.PREFERRED_MODEL
+    changed = "The local runtime selection changed during setup"
+    if not runtime.supported():
+        return _fallback(preferred, "The local runtime requires macOS on Apple Silicon", "unsupported")
+
+    def settings() -> tuple[int, int]:
+        cfg = config.load_repo_config(repo_root or ".", user_only=user_only or repo_root is None)
+        if not cfg.local_models or cfg.local_runtime is False:
+            raise ValueError("The local runtime is disabled in settings")
+        return serve.llama_settings(cfg, DEFAULT_CONTEXT_TOKENS)
+
+    memory = machine_memory_gb()
+    try:
+        spec = runtime.setup_model(memory, model)
+    except (OSError, ValueError):
+        return _fallback(preferred, "Could not read the user runtime settings", "settings")
+    if spec is None:
+        return _fallback(preferred, f"No local runtime model fits this machine's {memory:.0f} GiB of memory", "no_model")
+
+    model = spec.name
+    server = serve.Server(serve.llama_base_url(model).removesuffix("/v1"), models=[model])
+    try:
+        context, parallel = settings()
+        choice = runtime.selection(model)
+    except ValueError as e:
+        return _fallback(model, str(e), "settings")
+    except OSError:
+        return _fallback(model, "Could not read the user runtime settings", "settings")
+    if expected is not None and choice != expected:
+        return _fallback(model, changed, "changed")
+    if authorize is not None:
+        authorize()  # preserve early caller refusal before any downloads
+    if choice.unverified:
+        say("User-supplied GGUF model and adapter files are unverified.")
+    answered, served = runner.llama_status(replace(server.endpoint, model=choice.alias), serve.PROBE_SECONDS)
+    if answered and not serve.llama_owned(server.host):
+        return _fallback(model, "unowned llama-server on the reserved port; refusing to use it", "other_server")
+    if served is True:
+        try:
+            if runtime.selection(model) != choice:
+                return _fallback(model, changed, "changed")
+        except (OSError, ValueError):
+            return _fallback(model, changed, "changed")
+        if progress is not None:
+            progress(runtime.Progress("launch"))    # the last chance to stop, though nothing is left to do
+        return _ready(model)
+    if served is False:
+        return _fallback(model, f"The running llama-server does not serve the selected configuration for {model}",
+                         "other_server")
+    try:
+        with filelock.locked(serve._server_lock()):
+            if not serve.llama_server_present(server.host, answered):
+                if problem := endpoint_memory_problem(
+                    server.host, model, None, choice, context=serve.llama_context_size(context, parallel)
+                ):
+                    return _fallback(model, problem, "memory")
+    except (OSError, ValueError, subprocess.SubprocessError, spawn.Busy):
+        return _fallback(model, "Could not verify local runtime memory", "memory")
+
+    try:
+        runtime.ensure_engine(say, **report)
+    except RuntimeError as e:
+        return _fallback(model, str(e), "engine", e)
+    except OSError as e:
+        return _fallback(model, f"Could not install the llama.cpp engine ({e.strerror or type(e).__name__})",
+                         "engine", e)
+    except (ValueError, http.client.HTTPException, tarfile.TarError) as e:
+        return _fallback(model, "Could not download or verify the pinned llama.cpp engine", "engine", e)
+    def recheck() -> None:      # the engine install and the lock take time
+        try:
+            serve._launch_policy(None if repo_root is None else str(repo_root), model, server.profiles)
+            settings()
+            current = runtime.selection(model)
+        except (OSError, ValueError) as e:
+            raise _Withdrawn(str(e), getattr(e, "code", "changed")) from None
+        if current != choice:
+            raise _Withdrawn(changed)
+        if authorize is not None:
+            authorize()
+
+    if choice.weights is None and not (
+            downloaded := download_model(model, say=say, progress=progress, check=recheck)):
+        return downloaded
+
+    if progress is not None:
+        progress(runtime.Progress("launch"))
+    try:
+        with filelock.locked(serve.llama_setup_lock(), shared=True):
+            context, parallel = settings()
+            proc = serve.start_llama(server, context_tokens=context, parallel=parallel,
+                                     repo_root=None if repo_root is None else str(repo_root), expected=choice)
+            if serve.wait_reachable(server, serve.WARM_TIMEOUT, proc=proc, expected=choice):
+                if runtime.selection(model) != choice:
+                    return _fallback(model, changed, "changed")
+                return _ready(model)
+    except ValueError as e:
+        # start_llama checks memory again under its lock, and raises what it found.
+        if e.args and isinstance(e.args[0], MemoryShortage):
+            return _fallback(model, e.args[0], "memory")
+        return _fallback(model, str(e), getattr(e, "code", "launch"))
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return _fallback(model, "Could not start llama-server", "launch")
+    if proc is not None and (status := proc.poll()) is not None:
+        return _fallback(model, f"llama-server exited with status {status} before {model} was ready", "launch")
+    return _fallback(model, f"llama-server did not become ready with {model}", "launch")
+
+
 __all__ = [
     "DEFAULT_CONTEXT_TOKENS",
     "DEFAULT_HOST",
@@ -327,11 +580,13 @@ __all__ = [
     "MIN_MEMORY_GB",
     "MODEL_MEMORY_GB",
     "SetupResult",
+    "download_model",
     "install_ollama",
     "is_tty",
     "machine_memory_gb",
     "pull_model",
     "required_memory_gb",
     "setup_model",
+    "setup_runtime",
     "verify_tags",
 ]

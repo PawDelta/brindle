@@ -31,6 +31,7 @@ from brindle.daemon.routes_chat import CHAT_ROUTES
 from brindle.daemon.routes_coding_tools import ROUTES as CODING_TOOL_ROUTES
 from brindle.daemon.routes_goal import ROUTES as GOAL_ROUTES
 from brindle.daemon.routes_jobs import ROUTES as JOB_ROUTES
+from brindle.daemon.routes_local_models import ROUTES as LOCAL_MODEL_ROUTES
 from brindle.daemon.routes_org_permissions import ROUTES as ORG_PERMISSION_ROUTES
 from brindle.daemon.routes_visuals import ROUTES as VISUAL_ROUTES
 from brindle.daemon.routes_visuals import OrgMembersCache
@@ -160,7 +161,7 @@ ROUTES = [Route("/v1/meta", meta), Route("/v1/engine/restart", restart_engine, m
           Route("/v1/recovery/prioritize", prioritize_recovery, methods=["POST"]),
           Route("/v1/recovery/viewed", viewed_session, methods=["POST"]),
           Route("/v1/sessions/attached", session_attached, methods=["POST"]),
-          *routes_read.ROUTES, *ACTIVE_PING_ROUTES, *JOB_ROUTES,
+          *routes_read.ROUTES, *ACTIVE_PING_ROUTES, *JOB_ROUTES, *LOCAL_MODEL_ROUTES,
           WebSocketRoute("/v1/events", events), WebSocketRoute("/v1/pty_view", pty_view),
           *__import__("brindle.daemon.routes_theme", fromlist=["ROUTES"]).ROUTES, *__import__("brindle.daemon.routes_profile", fromlist=["ROUTES"]).ROUTES,*__import__("brindle.daemon.routes_media", fromlist=["ROUTES"]).ROUTES, *GOAL_ROUTES, *ACTIONS, *HOLD_ROUTES, *LAUNCH_ENV_ROUTES, *ORG_PERMISSION_ROUTES, *VISUAL_ROUTES,
           *CHAT_ROUTES, *CODING_TOOL_ROUTES]

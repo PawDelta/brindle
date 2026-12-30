@@ -750,7 +750,7 @@ describe("settings screen", () => {
     expect(signIn()).toBeNull();
     await act(async () => fail(new Error("engine busy")));
     expect(signIn()).toBeNull();
-    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Try again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     fireEvent.click(await within(row).findByRole("button", { name: "Set up Gemini CLI" }));
     read.mockRestore();
     const trust = within(row).getByRole("switch", { name: /trust its own worker folders/ });

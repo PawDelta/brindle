@@ -160,6 +160,10 @@ def endpoint_for(profile: Profile) -> Endpoint:
         raise ValueError(problem)
     if api not in APIS:
         raise ValueError(f"profile {profile.name!r}: api must be one of {', '.join(APIS)}, not {api!r}")
+    from brindle.native import serve
+
+    if serve.is_llama(profile.base_url):
+        return Endpoint(serve.llama_base_url(profile.model), profile.model, api=api)
     key = os.environ.get(profile.api_key_env) if profile.api_key_env else None
     if profile.api_key_env and not key:
         raise ValueError(f"profile {profile.name!r} needs the {profile.api_key_env} environment variable")
@@ -194,13 +198,42 @@ def probe(endpoint: Endpoint, timeout: float = 3.0) -> tuple[bool, str]:
     Ollama, LM Studio, llama.cpp, vLLM and OpenRouter all answer
     ``GET <base>/models`` (or ``/v1/models``); an endpoint that answers with
     any HTTP status is at least reachable."""
-    import json
-    import urllib.error
-    import urllib.request
+    from brindle.native import runtime, serve
 
     if endpoint.api in CLOUD_APIS:
         # Listing needs a signed call to another API; the first request will say.
         return True, f"{endpoint.api} route for {endpoint.model} (not probed)"
+    llama = serve.is_llama(endpoint.base_url)
+    try:
+        alias = runtime.selection(endpoint.model).alias if llama else endpoint.model
+    except (OSError, ValueError):
+        return False, "could not resolve the local runtime selection"
+    ok, names, detail = _probe_models(endpoint, timeout)
+    if names is None:
+        return ok, detail
+    if not names:
+        return True, "reachable, but lists no models"
+    if alias in names or (not llama and any(n.split(":")[0] == endpoint.model for n in names)):
+        return True, f"reachable; {endpoint.model} is available"
+    if llama:
+        return True, f"reachable, but {endpoint.model} isn't listed"
+    shown = ", ".join(names[:6]) + (", ..." if len(names) > 6 else "")
+    return True, f"reachable, but {endpoint.model} isn't listed (it has: {shown})"
+
+
+def llama_status(endpoint: Endpoint, timeout: float) -> tuple[bool, bool | None]:
+    """Whether the port answered and whether its model list includes the exact alias."""
+    ok, names, _ = _probe_models(endpoint, timeout)
+    return ok, endpoint.model in names if names is not None else None
+
+
+def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] | None, str]:
+    import json
+    import urllib.error
+    import urllib.request
+
+    from brindle.native import serve
+
     base = endpoint.base_url.rstrip("/")
     url = base + ("/models" if base.endswith("/v1") else "/v1/models")
     headers = {"Accept": "application/json"}
@@ -208,24 +241,25 @@ def probe(endpoint: Endpoint, timeout: float = 3.0) -> tuple[bool, str]:
         headers["Authorization"] = f"Bearer {endpoint.api_key}"
         headers["x-api-key"] = endpoint.api_key
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+        if serve.is_llama(base):
+            response = serve.llama_get("/v1/models", timeout, base_url=base)
+        else:
+            request = urllib.request.Request(url, headers=headers)
+            response = urllib.request.urlopen(request, timeout=timeout)
+        with response as resp:
             body = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        return True, f"reachable (HTTP {e.code} from {url}; couldn't list models)"
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        return False, f"not reachable: {getattr(e, 'reason', e)}"
+        e.close()
+        return True, None, f"reachable (HTTP {e.code} from {url}; couldn't list models)"
+    except (urllib.error.URLError, TimeoutError, OSError, CredentialError) as e:
+        return False, None, f"not reachable: {getattr(e, 'reason', e)}"
     try:
         data = json.loads(body)
         items = data.get("data") if isinstance(data, dict) else data
         names = [str(m.get("id") or m.get("name") or "") for m in items if isinstance(m, dict)]
     except (ValueError, AttributeError, TypeError):
-        return True, "reachable (couldn't read its model list)"
-    if not names:
-        return True, "reachable, but lists no models"
-    if endpoint.model in names or any(n.split(":")[0] == endpoint.model for n in names):
-        return True, f"reachable; {endpoint.model} is available"
-    shown = ", ".join(names[:6]) + (", ..." if len(names) > 6 else "")
-    return True, f"reachable, but {endpoint.model} isn't listed (it has: {shown})"
+        return True, None, "reachable (couldn't read its model list)"
+    return True, names, ""
 
 
 def served(profile: Profile, timeout: float = 1.0) -> bool:
@@ -513,11 +547,19 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
     ws = db.get_workspace(agent.workspace_id) if agent else None
     if agent is None or ws is None:
         return 0
+    from brindle.config import workspace_config
+    from brindle.native import serve
+
     try:
         profile = agents._profile_for(db, agent, ws)
         agents._check_launch_model(ws.repo_root, agent.provider, profile.model,
                                    profile if agent.mode in agents.REPORTING_MODES else None)
         endpoint = endpoint_for(profile)
+        context_tokens = profile.context_tokens or DEFAULT_CONTEXT_TOKENS
+        llama = serve.is_llama(endpoint.base_url)
+        if llama:
+            context_tokens, _ = serve.llama_settings(
+                workspace_config(ws, session=agent.mode == "interactive"), context_tokens)
     except (agents.AgentError, ValueError) as e:
         print(f"brindle: {e}", flush=True)
         db.set_status(agent_id, "idle")
@@ -525,6 +567,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
 
     transcript = brindle_home() / "native" / f"{agent_id}.jsonl"
     saved = conversation_path(agent_id)
+    serve.record_endpoint(db, agent_id, endpoint.base_url)    # before transcript_path says it started
     db.update_agent(agent_id, transcript_path=str(transcript), session_ref=str(saved))
 
     # _profile_for already cleared the scopes if guardrails isn't entitled.
@@ -550,7 +593,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
     else:
         permissions = Permissions(profile.permission_mode, allowed)
         system = "\n\n".join(filter(None, [profile.prompt, NATIVE_NOTE, DELIVERY_NOTE]))
-    config = LoopConfig(context_tokens=profile.context_tokens or DEFAULT_CONTEXT_TOKENS)
+    config = LoopConfig(context_tokens=context_tokens)
     # Text streamed since the last tool call: what the pane already shows.
     streamed = {"text": ""}
 
@@ -566,9 +609,16 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
 
     def on_refusal() -> Endpoint | None:
         local = refusal_fallback(endpoint, ws.repo_root)
+        if local:
+            serve.record_endpoint(db, agent_id, local.base_url, keep=True)
         log(f"{endpoint.model} refused; retrying on the local {local.model}, which keeps the conversation"
             if local else f"{endpoint.model} refused, and no local model is served to retry on")
         return local
+
+    def live_prompt_budget() -> int:
+        return serve.llama_prompt_budget(
+            context_tokens, base_url=endpoint.base_url,
+            on_wait=lambda: log("Waiting for the local runtime to report its context size"))
 
     loop = NativeAgent(
         Client(endpoint, fallback=on_refusal), toolbox, permissions,
@@ -579,6 +629,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         policy=lambda tool, args: permission_decision(db, agent_id, ws, tool, args),
         app=lambda request_id, tool, args, keepable: ask_app(db, agent_id, ws, request_id, tool, args, keepable),
         allowed=lambda: asks.allowed(ws.repo_root, profile_name),
+        prompt_budget=live_prompt_budget if llama else None,
         agent_id=agent_id,
     )
     recovery = db.mark(agent_id, NATIVE_RECOVERY)
