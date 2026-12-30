@@ -613,9 +613,9 @@ class Client:
             key = auth.removeprefix("Bearer ")
             try:
                 if llama:
-                    if not serve.llama_owned(self.endpoint.base_url):
+                    answered, served = runner.llama_status(wire, serve.PROBE_SECONDS)
+                    if answered and not serve.llama_owned(self.endpoint.base_url):
                         raise ClientError("unowned llama-server on the reserved port; refusing to send credentials or prompts")
-                    _, served = runner.llama_status(wire, serve.PROBE_SECONDS)
                     if served is False:
                         raise ClientError(f"the running llama-server does not serve {self.endpoint.model}")
                     if served is None:

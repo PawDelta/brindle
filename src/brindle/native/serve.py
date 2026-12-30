@@ -523,7 +523,8 @@ def needed(repo_root: str | None, cfg: RepoConfig) -> list[Server]:
     for server in local_servers(repo_root):
         if is_llama(server.host):
             answered, served = _selected_llama_status(server.endpoint, PROBE_SECONDS)
-            if not answered or served is False or len(server.models) != 1:
+            if (not answered or served is False or len(server.models) != 1
+                    or not llama_owned(server.host)):
                 pending.append(server)
         elif ollama and not reachable(server):
             pending.append(server)
