@@ -19,7 +19,7 @@ const markCode = StateEffect.define<DecorationSet>();
 const highlighting = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update: (marks, transaction) => transaction.effects.find((effect) => effect.is(markCode))?.value
-    ?? (transaction.docChanged ? Decoration.none : marks),
+    ?? marks.map(transaction.changes),
   provide: (state) => EditorView.decorations.from(state),
 });
 const editorTheme = EditorView.theme({

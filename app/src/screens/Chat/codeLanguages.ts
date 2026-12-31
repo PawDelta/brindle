@@ -32,17 +32,18 @@ export function codeFileName(name: string | undefined, language: string): string
   if (wholeName) return wholeName;
   const extensions = namedLanguage(language)?.extensions ?? [];
   const extension = language === "Terraform" ? "tf" : language === "Python" ? "py"
-    : extensions.find((ext) => filenameLanguage(`snippet.${ext}`)?.name === language) ?? "txt";
+    : extensions.find((ext) => filenameLanguage(`snippet.${ext}`)?.name === language)
+      ?? extensions[0] ?? (language.includes("SQL") ? "sql" : "txt");
   const suffix = `.${extension}`;
   return stem.toLowerCase().endsWith(suffix) ? stem : `${stem.slice(0, CHAT_FILENAME_LIMIT - suffix.length)}${suffix}`;
 }
 
 export function attachmentLanguage(name: string, type?: string): string | undefined {
-  const mime = type?.split(";")[0].trim().toLowerCase();
-  if (mime && !/^(text\/|application\/|image\/svg\+xml$)/.test(mime)) return;
   if (terraform(name) || name.toLowerCase() === "snippet.txt") return "";
   const language = filenameLanguage(name);
   if (language) return language.name;
+  const mime = type?.split(";")[0].trim().toLowerCase();
+  if (mime && !/^(text\/|application\/|image\/svg\+xml$)/.test(mime)) return;
   const subtype = mime?.split("/")[1]?.replace(/^x-/, "");
   if (subtype && !["plain", "octet-stream"].includes(subtype)) return namedLanguage(subtype)?.name;
 }

@@ -18,8 +18,7 @@ self.onmessage = async ({ data }: MessageEvent<{ text: string; language: string 
     if (support) {
       const tree = support.language.parser.parse(data.text);
       highlightTree(tree, highlighter, (from, to, style) => {
-        if (spans.length > 3000) throw new Error("Too many highlighted ranges");
-        spans.push([from, to, style]);
+        if (spans.length < 3000) spans.push([from, to, style]);
       });
     }
   } catch {

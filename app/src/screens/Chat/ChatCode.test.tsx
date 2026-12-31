@@ -100,13 +100,13 @@ it("fetches near the viewport, expands in place, and copies the complete source"
     observe(element: Element) { observers.set(element, this.callback); }
     disconnect() {}
   });
-  const text = Array.from({ length: 14 }, (_, i) => `line_${i + 1} = True`).join("\n");
+  const text = Array.from({ length: 14 }, (_, i) => `const line_${i + 1} = true;`).join("\n");
   const reads: string[] = [];
   const clipboard: string[] = [];
   vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: {
     writeText: async (value: string) => { clipboard.push(value); },
   } }));
-  files([{ file: "source", name: "source.py", size: text.length }], async (file) => {
+  files([{ file: "source", name: "snippet.ts", type: "video/mp2t", size: text.length }], async (file) => {
     reads.push(file);
     return new Blob([text]);
   });
@@ -115,13 +115,13 @@ it("fetches near the viewport, expands in place, and copies the complete source"
   act(() => observers.get(row)!([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
   const card = await screen.findByTestId("chat-code-card");
   const expand = within(card).getByRole("button", { expanded: false });
-  expect(card.textContent).toContain("line_12 = True");
-  expect(card.textContent).not.toContain("line_13 = True");
+  expect(card.textContent).toContain("line_12 = true");
+  expect(card.textContent).not.toContain("line_13 = true");
   await act(async () => { fireEvent.click(within(card).getByRole("button", { name: "Copy" })); });
   expect(clipboard).toEqual([text]);
   fireEvent.click(expand);
   expect(within(row).getByTestId("chat-code-card")).toBe(card);
-  expect(card.textContent).toContain("line_14 = True");
+  expect(card.textContent).toContain("line_14 = true");
 });
 
 it("leaves oversized and binary source files downloadable without previewing them", async () => {
@@ -137,7 +137,7 @@ it("leaves oversized and binary source files downloadable without previewing the
   });
   files([
     { file: "large", name: "large.py", size: 256 * 1024 + 1 },
-    { file: "binary", name: "binary.py", size: 3 },
+    { file: "binary", name: "recording.ts", type: "video/mp2t", size: 3 },
   ], async (file) => {
     reads.push(file);
     return binary;
