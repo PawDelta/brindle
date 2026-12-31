@@ -597,6 +597,8 @@ def test_creating_a_profile_refuses_a_model_the_org_does_not_allow(world, repo, 
         assert _send("POST", "/v1/profiles", {**body, "model": allowed, "base_url": "https://openrouter.ai"})[0] == 403
     assert not (config.user_profiles_dir() / "my-agent.md").exists()
     model = "opus" if provider == "claude" else allowed
+    if provider == "native":
+        body["base_url"] = "http://localhost:11434/v1"
     assert _send("POST", "/v1/profiles", {**body, "model": model})[0] == 200
 
 
