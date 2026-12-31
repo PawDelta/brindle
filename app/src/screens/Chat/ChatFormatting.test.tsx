@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import { openExternal } from "../../api/open";
 import { chatPlainText } from "../Knowledge/Markdown";
 import { Composer } from "../Session/Chat/Composer";
 import { ChatProse } from "./ChatProse";
@@ -26,6 +27,12 @@ it("renders chat formatting, preserves line breaks and keeps unsafe addresses in
   expect(container.querySelector("img")).toBeNull();
   expect(container.querySelector("p br")).toBeTruthy();
   expect(screen.getByRole("listitem").textContent).toBe("item");
+});
+
+it("opens an address with characters the desktop's open_url refuses in their encoded form", () => {
+  render(<ChatProse text="https://example.com/search?q={name}|all" />);
+  fireEvent.click(screen.getByRole("link"));
+  expect(openExternal).toHaveBeenLastCalledWith("https://example.com/search?q=%7Bname%7D%7Call", undefined);
 });
 
 it("reduces live and clipped preview formatting to visible text", () => {
@@ -75,6 +82,21 @@ it("consumes the link shortcut in the field with the toolbar closed", () => {
   }
 });
 
+it.each([
+  ["see [draft]", "see [draft]"],
+  ["two\nlines", "two lines"],
+  ["1] first", "1) first"],
+])("links %j so that it shows as a link", (picked, shown) => {
+  render(<Draft initial={picked} />);
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+  box.setSelectionRange(0, picked.length);
+  fireEvent.keyDown(box, { key: "k", ctrlKey: true });
+  render(<ChatProse text={box.value.replace("https://", "https://example.com")} />);
+  expect(screen.getByRole("link").textContent).toBe(shown);
+  fireEvent.keyDown(box, { key: "k", ctrlKey: true });
+  expect(box.value).toBe(shown);
+});
+
 it("continues a numbered list and exits on an empty item", () => {
   render(<Draft initial="3. third" />);
   const box = screen.getByRole<HTMLTextAreaElement>("textbox");
@@ -83,6 +105,17 @@ it("continues a numbered list and exits on an empty item", () => {
   expect(box.value).toBe("3. third\n4. ");
   fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
   expect(box.value).toBe("3. third\n");
+});
+
+it("italicizes a name with underscores so that it shows, and takes it off again", () => {
+  render(<Draft initial="snake_case" />);
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+  box.setSelectionRange(0, box.value.length);
+  fireEvent.keyDown(box, { key: "i", ctrlKey: true });
+  const { container } = render(<ChatProse text={box.value} />);
+  expect(container.querySelector("em")?.textContent).toBe("snake_case");
+  fireEvent.keyDown(box, { key: "i", ctrlKey: true });
+  expect(box.value).toBe("snake_case");
 });
 
 it("toggles italic across list items and paragraphs without changing the blocks", () => {

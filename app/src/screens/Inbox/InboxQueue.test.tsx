@@ -5,6 +5,7 @@ import { DaemonClient, DaemonError } from "../../api/client";
 import { scopesFor } from "../../api/permissions";
 import type { AskGroupDTO, InboxItemDTO, SessionDTO, SharedDesignDTO } from "../../api/schema";
 import { Sidebar } from "../../components/Sidebar";
+import { setTimeFormat } from "../../lib/timeFormat";
 import { sidebarWaitingCount } from "../../store/appUpdates";
 import { createAppStore, type AppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
@@ -18,7 +19,7 @@ import { InboxScreen } from "./InboxScreen";
 import { itemKey } from "./items";
 import { watchInbox } from "./notify";
 import { QuietThreads } from "./QuietThreads";
-import { resetTriage } from "./queue";
+import { laterTimes, resetTriage } from "./queue";
 
 afterEach(() => {
   cleanup();
@@ -787,6 +788,13 @@ describe("the Inbox queue", () => {
     view();
     const done = await screen.findByTestId("done-today");
     expect(within(done).getAllByTestId("done-entry").map((d) => [d.dataset.key, d.dataset.what])).toEqual([[expect.stringContaining("review_requested"), "Done"]]);
+    // Its time, and the ones Later offers, follow the time format while the Inbox is open.
+    const times = () => [within(done).getByTestId("done-entry").querySelector(".at")!.textContent, laterTimes()[0].time];
+    onTestFinished(() => act(() => setTimeFormat("system")));
+    act(() => setTimeFormat("12-hour"));
+    expect(times()).toEqual([expect.stringMatching(/[ap]\.?m/i), expect.stringMatching(/[ap]\.?m/i)]);
+    act(() => setTimeFormat("24-hour"));
+    expect(times()).toEqual([expect.stringMatching(/^\d\d:\d\d$/), expect.stringMatching(/^\d\d:\d\d$/)]);
   });
 
   it("lets a person without an account reach the last of 30 local items", async () => {

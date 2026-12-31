@@ -68,11 +68,18 @@ function ImagePreview({ file, type, name, client }: { file: string; type: string
       setUrl(null);
       setOpen(false);
     };
+    let link = store.getState().chat.link;
+    let missing = false;
     const unsubscribe = store.subscribe(() => {
-      if (!fresh()) hide();
+      if (!fresh()) return hide();
+      const before = link;
+      link = store.getState().chat.link;
+      if (missing && link === "live" && before !== "live") void load();
     });
     fail.current = hide;
-    void (async () => {
+    const load = async () => {
+      const asked = link;
+      missing = false;
       try {
         const blob = await client.chatFileBytes(file, account, controller.signal);
         if (!fresh()) return;
@@ -80,9 +87,13 @@ function ImagePreview({ file, type, name, client }: { file: string; type: string
         objectUrl = URL.createObjectURL(blob.slice(0, blob.size, type));
         setUrl(objectUrl);
       } catch {
-        if (fresh()) hide();
+        if (!fresh()) return;
+        // Not here yet: read it again when chat is back, which may have been while this read failed.
+        if (asked !== "live" && link === "live") void load();
+        else missing = true;
       }
-    })();
+    };
+    void load();
     return dispose;
   }, [account, client, file, store, type]);
   if (!url) return null;
