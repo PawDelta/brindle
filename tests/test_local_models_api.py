@@ -9,6 +9,7 @@ import sys
 import time
 import urllib.error
 from types import SimpleNamespace
+from urllib.parse import urlencode
 
 import pytest
 
@@ -176,12 +177,19 @@ def test_tells_apart_why_a_server_cannot_be_used_and_whether_it_is_installed(mon
         assert local_models._installed("Ollama") is None
 
 
-def test_the_app_reaches_it_through_the_daemons_routes(asked, machine):
+def test_the_app_reaches_it_through_the_daemons_routes(asked, machine, repo, monkeypatch):
     from test_daemon_actions import _send
 
-    code, out = _send("POST", "/v1/local-models/saved-servers", {"url": "http://127.0.0.1:9000"})
-    assert code == 200 and out["models"] == ["a", "b"], out
-    assert _send("GET", "/v1/local-models/saved-servers")[1]["servers"] == [out]
+    restricted = team_policy.Access(allowed_models=("b",))
+    monkeypatch.setattr(team_policy, "access", lambda root: restricted if root == str(repo) else team_policy.Access())
+    query = urlencode({"repo": str(repo)})
+    code, found = _send("GET", f"/v1/local-models/servers?{query}")
+    assert code == 200
+    assert next(server for server in found["servers"] if server["name"] == "llama.cpp")["models"] == ["b"]
+    code, out = _send("POST", "/v1/local-models/saved-servers", {"url": "http://127.0.0.1:9000", "repo": str(repo)})
+    assert code == 200 and out["models"] == ["b"], out
+    assert _send("GET", f"/v1/local-models/saved-servers?{query}")[1]["servers"] == [out]
+    assert _send("GET", "/v1/local-models/saved-servers")[1]["servers"][0]["models"] == ["a", "b"]
     code, out = _send("GET", "/v1/local-models/runtime")
     assert code == 200 and out["offer"]["model"] == runtime.PREFERRED_MODEL and out["refusal"] is None, out
     # A refusal keeps its code and status, and only a real true confirms another machine.
@@ -1138,7 +1146,8 @@ def test_removal_deletes_only_the_confirmed_files(machine, monkeypatch):
     assert not path.exists() and not local_models.runtime_status().removable
 
 
-def test_the_identify_job_returns_the_own_files_id_and_the_row_shows_it(repo, machine):
+@pytest.mark.parametrize("cancel_before_commit", [False, True], ids=["commit", "cancel"])
+def test_the_identify_job_returns_the_own_files_id_and_the_row_shows_it(repo, machine, cancel_before_commit):
     weights, adapter = repo / "mine.gguf", repo / "adapter.gguf"
     weights.write_bytes(b"weights")
     adapter.write_bytes(b"adapter")
@@ -1147,12 +1156,40 @@ def test_the_identify_job_returns_the_own_files_id_and_the_row_shows_it(repo, ma
     custom = lambda: next(m for m in local_models.runtime_models() if m.name == runtime.CUSTOM_MODEL)  # noqa: E731
     assert custom().file_id is None
     queued, told = [], []
-    job = local_models.start_identify(on_change=told.append, background=queued.append)
+    cancellations = []
+
+    def changed(job):
+        told.append(job)
+        if cancel_before_commit and job.phase == "verify" and job.state == "running" and not cancellations:
+            cancellations.append(local_models.cancel_job(job.id).id)
+        elif not cancel_before_commit and job.phase == "install" and job.state == "running":
+            cancellations.append((runtime.model_file_id(weights), refused(local_models.cancel_job, job.id)))
+
+    job = local_models.start_identify(on_change=changed, background=queued.append)
     assert (job.kind, job.state) == ("identify", "running")
     queued.pop()()
+    if cancel_before_commit:
+        assert cancellations == [job.id]
+        assert local_models.setup_job().code == "cancelled" and custom().file_id is None
+        return
+    assert cancellations == [(None, "not_cancellable")]
     expected = "gguf-" + hashlib.sha256(b"weights").hexdigest()
     assert (local_models.setup_job().state, local_models.setup_job().file_id) == ("done", expected)
     assert told[-1].file_id == expected and custom().file_id == expected
+
+
+def test_remove_own_model_through_the_settings_route_with_an_invalid_adapter(repo):
+    from test_daemon_actions import _send
+
+    weights, adapter = repo / "mine.gguf", repo / "missing.gguf"
+    weights.write_bytes(b"weights")
+    config.set_user("local_runtime_model_path", str(weights))
+    config.set_user("local_runtime_lora_path", str(adapter))
+
+    body = {"changes": {"model_path": None}, "expected": {"model_path": str(weights)}}
+    code, out = _send("PUT", "/v1/local-models/runtime/settings", body)
+    assert code == 200 and out["model_path"] is None
+    assert out["lora_path"] == str(adapter) and out["problem"] and weights.exists()
 
 
 def test_a_removed_custom_model_still_lists_its_tasks_to_take_back(repo, machine):

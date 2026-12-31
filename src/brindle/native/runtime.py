@@ -583,6 +583,8 @@ def register_model_file(path: Path, progress: OnProgress | None = None) -> str:
     if _fingerprint(path.lstat()) != fingerprint:
         raise ValueError("The model changed while it was being identified")
     private_file.make_dir(_root())
+    if progress:
+        progress(Progress("install", path.name))
     _write_record(_root() / "custom-gguf.json", {"path": str(path), "fingerprint": fingerprint,
                                                  "sha256": digest.hexdigest()})
     file_id = "gguf-" + digest.hexdigest()
