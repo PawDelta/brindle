@@ -372,7 +372,8 @@ def test_a_message_already_queued_is_never_reported_as_failed(db, pane, monkeypa
 @pytest.mark.parametrize("fields, unresolved", [
     pytest.param({"stage": "lead", "body_writing": True}, True, marks=pytest.mark.variant(
         "its body's paste began, nothing settles it: may have gone in, never typed into the new window")),
-    ({"stage": "lead"}, False),   # only the lead was typed: back in the queue
+    pytest.param({"stage": "lead"}, False, marks=pytest.mark.variant(
+        "only the lead typed, no paste begun: back in the queue, not held by the new rule")),
 ])
 def test_a_codex_body_pasted_into_a_replaced_pane_is_kept_unresolved(db, boss, fields, unresolved):
     with db.tx() as c:
