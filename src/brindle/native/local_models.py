@@ -218,20 +218,29 @@ def try_tool_call(url: str, model: str, *, confirmed: bool = False, repo_root: s
     base, _ = _server_url(url, confirmed)
     gate = RoutingPolicy.load(repo_root or "", user_library=True)
     access = gate.access
-    kind = team_policy.native_kind("openai", base, access.managed_endpoint)
     name, _ = _profile(base, model)
     saved = _saved(name)
+    asked = profiles.Profile(name="local model", description="", provider="native", prompt="",
+                             api="openai", base_url=base, model=model)
+    profile = None
     if saved is not None and (saved[0].base_url, saved[0].model) == (base, model):
-        if why := _saved_refusal(gate, name, saved[1]):
+        with _told():
+            try:
+                asked = replace(_saved_launch_profile(gate, name, saved[1]), api="openai", base_url=base, model=model)
+            except (KeyError, profiles.ProfileError) as e:
+                raise ServiceError("policy", str(e), 403) from None
+        profile = asked.name
+    if gate.managed is not None:
+        if why := managed_models.refusal(gate.managed, asked):
             raise ServiceError("policy", why, 403)
-        profile = name
-    else:
-        profile = None
-        if why := _server_refusal(access, base):
-            raise ServiceError("policy", why, 403)
-    if not access.allows_native(profile, kind, model):
-        raise ServiceError("policy", access.native_denial(kind, model), 403)
-    endpoint = client.Endpoint(base, model, max_tokens=2048, retries=0, timeout=TOOL_TEST_SECONDS)
+    effective, kind = team_policy.effective_native(asked, gate.managed)
+    if effective.model != model:
+        raise ServiceError("policy", f"You asked to test {model!r}, but your organization's gateway uses "
+                                     f"{effective.model!r} for that request.", 403)
+    assert effective.base_url is not None
+    if not access.allows_native(profile, kind, effective.model):
+        raise ServiceError("policy", access.native_denial(kind, effective.model), 403)
+    endpoint = client.Endpoint(effective.base_url, model, max_tokens=2048, retries=0, timeout=TOOL_TEST_SECONDS)
     ask = "Call the add_numbers tool with a=2 and b=3. Don't answer in text."
     try:
         reply = client.Client(endpoint).complete(None, [{"role": "user", "content": ask}], [_ADD])
@@ -347,11 +356,15 @@ def saved_models(repo_root: str | None = None) -> list[SavedModel]:
     return _saved_models(RoutingPolicy.load(repo_root or "", user_library=True))
 
 
+def _saved_launch_profile(gate: RoutingPolicy, name: str, text: str) -> profiles.Profile:
+    sources = profiles.load_sources(name, None, text=text)
+    return profiles.launch_profile(sources, gate.repo_root)
+
+
 def _saved_refusal(gate: RoutingPolicy, name: str, text: str) -> str | None:
     with _told():
         try:
-            sources = profiles.load_sources(name, None, text=text)
-            return gate.refusal(profiles.launch_profile(sources, gate.repo_root))
+            return gate.refusal(_saved_launch_profile(gate, name, text))
         except (KeyError, profiles.ProfileError) as e:
             return str(e)
 
@@ -555,6 +568,12 @@ def save_server(url: str, *, confirmed: bool = False, repo_root: str | None = No
     """Look at the server at ``url`` and keep it, if its models can be listed.
     The result says why not; then nothing was saved."""
     base, host = _server_url(url, confirmed)
+    access = team_policy.access(repo_root)
+    if why := _server_refusal(access, base):
+        raise ServiceError("policy", why, 403)
+    kind = team_policy.native_kind("openai", base, access.managed_endpoint)
+    if not team_policy.kind_allowed(access.allowed_providers, kind):
+        raise ServiceError("policy", access.native_denial(kind, None), 403)
     found = _look(host, base)
     if found.problem is None:
         def add(now: object):
@@ -565,7 +584,7 @@ def save_server(url: str, *, confirmed: bool = False, repo_root: str | None = No
             _update(_SERVERS, add)
             if base not in _servers():
                 raise ServiceError("not_saved", "The server couldn't be saved.", 409)
-    return offered_server(found, team_policy.access(repo_root))
+    return offered_server(found, access)
 
 
 def saved_servers(*, include_unreadable: bool = False) -> list[LocalServer]:
