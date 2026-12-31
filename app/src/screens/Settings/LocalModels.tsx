@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { DaemonError, type DaemonClient } from "../../api/client";
 import { openExternal, pickFile } from "../../api/open";
-import type { LocalRemovalPlanDTO, LocalRuntimeModelDTO, LocalRuntimeModelsDTO, LocalRuntimeSettingsDTO, LocalRuntimeStatusDTO, LocalSavedModelDTO, LocalServerDTO, LocalSetupJobDTO, LocalToolTestDTO } from "../../api/schema";
-import { button, card, field, h2, quiet } from "../../components/ui";
+import type { LocalRemovalPlanDTO, LocalRuntimeModelDTO, LocalRuntimeModelsDTO, LocalRuntimeSettingsDTO, LocalRuntimeStatusDTO, LocalSavedModelDTO, LocalServerDTO, LocalSetupJobDTO, LocalToolTestDTO, RoutingPolicyDTO } from "../../api/schema";
+import { button, card, chip, field, h2, notice, quiet } from "../../components/ui";
 import Logo from "../../components/Logo";
 import { BrandMark } from "../../components/BrandMark";
 import { StateMark } from "../../components/StateMark";
@@ -16,6 +16,28 @@ const row = "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-s3 gap-y-1 p
 const installPages: Record<string, string> = { Ollama: "https://ollama.com/download", "LM Studio": "https://lmstudio.ai/download", "llama.cpp": "https://github.com/ggml-org/llama.cpp" };
 const startCommands: Record<string, string> = { Ollama: "OLLAMA_CONTEXT_LENGTH=40192 ollama serve", "LM Studio": "lms server start", "llama.cpp": "llama-server -m model.gguf --port 8080 --jinja -c 40192" };
 const jobText = (job: LocalSetupJobDTO) => job.kind === "setup" ? "Starting" : job.kind === "identify" ? "Identifying the file…" : job.phase === "verify" || job.phase === "install" ? "Checking the download…" : "Downloading";
+
+function PolicySummary({ policy }: { policy: RoutingPolicyDTO }) {
+  const sources = [["brindle-local", "brindle local"], ["local-server", "Own servers"], ["hosted-api", "Hosted APIs"]];
+  const allowed = policy.allowed_providers;
+  return <div className={`${notice} flex flex-wrap items-center gap-x-s2 gap-y-1 text-xs`}>
+    <span className="font-medium">Organization policy</span>
+    {policy.reason || sources.map(([kind, label]) => {
+      const permitted = allowed == null || allowed.includes(kind) || allowed.includes("native") || (kind === "local-server" && allowed.includes("ollama"));
+      return <span key={kind} data-kind={kind} data-state={permitted ? "allowed" : "blocked"} className={`${chip} ${permitted ? "bg-surface text-ink-2" : "bg-sap-soft text-sap"}`}>
+        {label} · {permitted ? "Allowed source" : "Blocked"}
+      </span>;
+    })}
+    {!policy.reason && (policy.allowed_models != null || policy.allowed_profiles != null) && <span className="text-ink-2">Model and profile rules still apply.</span>}
+  </div>;
+}
+
+function Refusal({ reason }: { reason: string }) {
+  return <details data-refused className="min-w-0 text-xs text-ink-2">
+    <summary className="w-fit cursor-pointer rounded-sm bg-sap-soft px-2 py-0.5 font-medium text-sap">Use restricted</summary>
+    <p className="mt-1 break-words">{reason}</p>
+  </details>;
+}
 
 function DownloadBar({ job }: { job: LocalSetupJobDTO }) {
   const value = Math.min(job.total ?? 0, Math.max(0, job.received ?? 0));
@@ -49,6 +71,7 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
   const store = useStore();
   const [status, setStatus] = useState<LocalRuntimeStatusDTO | null>(null);
   const [statusFailed, setStatusFailed] = useState(false);
+  const [policy, setPolicy] = useState<RoutingPolicyDTO>();
   const [models, setModels] = useState<LocalRuntimeModelsDTO | null>(null);
   const [modelsFailed, setModelsFailed] = useState(false);
   const [offers, setOffers] = useState<Record<string, LocalRuntimeStatusDTO>>({});
@@ -79,6 +102,9 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
       try { const value = await request; if (read === reads.current) apply(value); }
       catch (e) { if (read === reads.current) { failed?.(); setError(message(e)); } }
     };
+    if (repo) {
+      void take(client.routing(repo, { scope: "user", learned: false }).then((result) => result.policy).catch(() => undefined), setPolicy);
+    }
     await Promise.all([
       take(client.localRuntime(repo), (value) => { setStatus(value); setStatusFailed(false); }, () => { setStatus(null); setStatusFailed(true); }),
       take(client.localRuntimeModels(repo), (value) => { setModels(value); setModelsFailed(false); }, () => { setModels(null); setModelsFailed(true); }),
@@ -169,6 +195,7 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
   const summary = runningJob ? `${runningJob.model} · ${jobText(runningJob)}${runningJob.total ? ` · ${gb(runningJob.received ?? 0)} of ${gb(runningJob.total)}` : ""}` : job?.state === "failed" ? job.reason ?? job.code : startingModel ? `${startingModel.name} · loading into memory` : runningModels.length ? `${modelCount(runningModels.length)} running${usedMemory != null ? ` · ${gb(usedMemory)} memory` : ""}` : countOnDisk ? `${modelCount(countOnDisk)} on disk` : "brindle's own runtime downloads and runs models on this computer.";
   return <section id="local-models" className="flex flex-col gap-s1" data-testid="local-models">
     <header className="flex flex-wrap items-baseline gap-x-s2"><h2 className={h2}>Local models</h2><span className="text-xs text-ink-3">Runtimes on this computer, and the tasks that use them.</span></header>
+    {policy?.applies && <PolicySummary policy={policy} />}
     {error && <p className="text-xs text-fail" role="alert">{error} <button className={quiet} onClick={() => { setError(null); void reload(); }}>Look again</button></p>}
     <div className={`${card} flex flex-col divide-y divide-line`}>
       <RuntimeRow own title="brindle local" state={state} detail={<>{status?.refusal?.reason ?? summary}{!open && runningJob?.kind === "download" && <DownloadBar job={runningJob} />}</>} actions={<>
@@ -181,9 +208,10 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
           {settings?.problem && <p role="alert" className="text-xs text-fail">{settings.problem}</p>}
           <div><div className="flex items-center gap-s1"><span className="text-xs font-medium text-ink-2">Models</span><span className="flex-1" />{usedMemory != null && runningModels.length > 0 && <span className="text-xs tabular-nums text-ink-3">Running models hold {gb(usedMemory)}{status?.machine_memory ? ` of ${gb(status.machine_memory)}` : ""} memory</span>}{usedMemory != null && runningModels.length > 0 && !!status?.machine_memory && <span aria-hidden className="h-[3px] w-24 overflow-hidden rounded-sm bg-line"><span className="block h-full bg-ink-3" style={{ width: `${Math.min(100, (usedMemory / status.machine_memory) * 100)}%` }} /></span>}</div>
             {models?.models.filter((m) => !blocked || m.installed || m.on_disk || m.running || !!m.assigned?.length || !!offers[m.name]?.offer || !!m.refused || (configurable && m.name === "custom-gguf" && settings?.model_path)).map((m) => <div key={m.name} className="flex flex-wrap items-center gap-s1 py-1.5" data-model={m.name}>
-              <div className="min-w-0 flex-1"><div className="text-sm">{m.name === "custom-gguf" ? "Your model file" : m.name}</div><div className="text-xs text-ink-3">{m.starting ? "Starting: loading the model into memory." : m.running ? `Running${m.memory != null ? ` · ${gb(m.memory)} memory` : ""}${m.agents ? ` · ${m.agents} ${m.agents === 1 ? "agent" : "agents"}` : ""}` : m.name === "custom-gguf" ? "Your own file, not verified by brindle" : m.installed ? `${gb(m.on_disk ?? m.size)} on disk` : m.on_disk ? `Partly downloaded · ${gb(m.on_disk)} of ${gb(m.size)}` : m.installed === null ? "Couldn't check files" : m.fits === false ? `Needs ${m.min_memory_gb} GB memory` : `${gb(m.size)} download · needs ${m.min_memory_gb} GB memory`}{m.name === "custom-gguf" && settings?.model_path && <span className="block break-all">{String(settings.model_path)}</span>}{m.name === "custom-gguf" && fileId && <span className="flex flex-wrap items-center gap-s1" data-file-id={fileId}>File id <code className="break-all font-mono text-ink-2">{fileId}</code><button className={quiet} onClick={() => void (async () => { try { await navigator.clipboard.writeText(fileId); } catch (e) { setError(message(e)); } })()}>Copy</button></span>}{m.refused && <span className="block" data-refused>{m.refused}</span>}</div>
+              <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-s1"><span className="text-sm">{m.name === "custom-gguf" ? "Your model file" : m.name}</span>{m.refused && <Refusal reason={m.refused} />}</div><div className="text-xs text-ink-3">{m.starting ? "Starting: loading the model into memory." : m.running ? `Running${m.memory != null ? ` · ${gb(m.memory)} memory` : ""}${m.agents ? ` · ${m.agents} ${m.agents === 1 ? "agent" : "agents"}` : ""}` : m.name === "custom-gguf" ? "Your own file, not verified by brindle" : m.installed ? `${gb(m.on_disk ?? m.size)} on disk` : m.on_disk ? `Partly downloaded · ${gb(m.on_disk)} of ${gb(m.size)}` : m.installed === null ? "Couldn't check files" : m.fits === false ? `Needs ${m.min_memory_gb} GB memory` : `${gb(m.size)} download · needs ${m.min_memory_gb} GB memory`}{m.name === "custom-gguf" && settings?.model_path && <span className="block break-all">{String(settings.model_path)}</span>}</div>
+                {m.name === "custom-gguf" && fileId && <div className="flex flex-wrap items-center gap-s1 text-xs text-ink-2" data-file-id={fileId}>File ID for admin approval <code className="font-mono">{fileId.length > 20 ? `${fileId.slice(0, 13)}…${fileId.slice(-6)}` : fileId}</code><button className={quiet} onClick={() => void (async () => { try { await navigator.clipboard.writeText(fileId); } catch (e) { setError(message(e)); } })()}>Copy</button></div>}
                 <ModelTasks model={m} routing={status?.routing} running={!!m.running && !m.starting} offered={!!offers[m.name]?.offer && !m.refused} busy={!!busy} assign={(size, on) => void assign(m.name, size, on)} />
-                {offers[m.name]?.refusal && !["no_agent", "disabled", "unsupported"].includes(offers[m.name].refusal!.code) && !(offers[m.name].refusal!.code === "no_model" && m.fits === false) && !(offers[m.name].refusal!.code === status?.refusal?.code && offers[m.name].refusal!.reason === status?.refusal?.reason) && <p role="alert" className="text-xs text-fail">{offers[m.name].refusal?.reason}</p>}
+                {offers[m.name]?.refusal && !(m.refused && offers[m.name].refusal?.code === "policy") && !["no_agent", "disabled", "unsupported"].includes(offers[m.name].refusal!.code) && !(offers[m.name].refusal!.code === "no_model" && m.fits === false) && !(offers[m.name].refusal!.code === status?.refusal?.code && offers[m.name].refusal!.reason === status?.refusal?.reason) && <p role="alert" className="text-xs text-fail">{offers[m.name].refusal?.reason}</p>}
                 {job?.model === m.name && job.state !== "done" && <div className={job.state === "failed" ? "text-xs text-fail" : "text-xs text-ink-2"} role={job.state === "failed" ? "alert" : "status"}>{job.state === "failed" ? job.reason : jobText(job)}{job.total ? ` · ${gb(job.received ?? 0)} of ${gb(job.total)}` : ""}{job.state === "running" && (job.kind === "download" || job.kind === "identify") && <DownloadBar job={job} />}{job.state === "running" && job.kind === "setup" && <div className="local-start-bar mt-1.5 mb-1 h-[3px] w-full max-w-[420px] overflow-hidden rounded-sm bg-line"><div /></div>}</div>}
                 {m.starting && !(job?.model === m.name && job.state === "running" && job.kind === "setup") && <div className="local-start-bar mt-1.5 mb-1 h-[3px] w-full max-w-[420px] overflow-hidden rounded-sm bg-line"><div /></div>}
               </div>
@@ -312,9 +340,12 @@ function ExternalModel({ client, server, name, all, repo, busy, act, onTest }: {
     const expected = [...others.values(), ...(base.current ? [base.current] : [])];
     base.current = await client.saveLocalModel({ url: server.base_url, model: name, sizes, repo, confirmed: true, expected, ...(context ? { context_tokens: Number(context) } : {}) });
   });
-  return <div className="flex flex-col gap-1 border-t border-line py-s1"><div className="flex flex-wrap items-center gap-s1"><span className="flex-1 text-sm">{name}</span>{!saved?.refused && <button className={quiet} disabled={busy} onClick={onTest}>Test tool calling</button>}{saved && <button className={quiet} disabled={busy} onClick={() => void act(() => client.forgetLocalModel(saved, repo))}>Remove</button>}</div>
-    {saved?.refused && <p className="text-xs text-ink-3" data-refused>{saved.refused}</p>}
-    <div className="flex flex-wrap items-center gap-s1 text-xs text-ink-2"><label>Context size <input className={`${field} w-24`} type="number" min="1" value={context} disabled={!!saved?.refused} onChange={(e) => setContext(e.target.value)} /></label><span>Tasks:</span>{TASKS.map((size) => <label key={size} className="flex items-center gap-1"><input type="checkbox" checked={sizes.includes(size)} disabled={!!saved?.refused && !saved.sizes.includes(size)} onChange={(e) => pick(size, e.target.checked)} />{size}</label>)}<button className={button} disabled={busy || (!!saved?.refused && !givesBack) || (saved?.context_tokens != null && !context)} onClick={() => void save()}>Use</button>{saved?.context_tokens != null && !context && <span>Enter a context size to save this model.</span>}</div>
+  return <div className="flex flex-col gap-1 border-t border-line py-s1"><div className="flex flex-wrap items-center gap-s1"><span className="text-sm">{name}</span>{saved?.refused && <Refusal reason={saved.refused} />}<span className="flex-1" />{!saved?.refused && <button className={quiet} disabled={busy} onClick={onTest}>Test tool calling</button>}{saved && <button className={quiet} disabled={busy} onClick={() => void act(() => client.forgetLocalModel(saved, repo))}>Remove</button>}</div>
+    {saved?.refused ? saved.sizes.length > 0 && <div className="flex flex-wrap items-center gap-s1 text-xs text-ink-2">
+      <span>Uncheck tasks to give them back</span>
+      {saved.sizes.map((size) => <label key={size} className="flex items-center gap-1"><input type="checkbox" checked={sizes.includes(size)} disabled={busy} onChange={(e) => pick(size, e.target.checked)} />{size}</label>)}
+      {givesBack && <button className={button} disabled={busy} onClick={() => void save()}>Apply task changes</button>}
+    </div> : <div className="flex flex-wrap items-center gap-s1 text-xs text-ink-2"><label>Context size <input className={`${field} w-24`} type="number" min="1" value={context} onChange={(e) => setContext(e.target.value)} /></label><span>Tasks:</span>{TASKS.map((size) => <label key={size} className="flex items-center gap-1"><input type="checkbox" checked={sizes.includes(size)} onChange={(e) => pick(size, e.target.checked)} />{size}</label>)}<button className={button} disabled={busy || (saved?.context_tokens != null && !context)} onClick={() => void save()}>Use</button>{saved?.context_tokens != null && !context && <span>Enter a context size to save this model.</span>}</div>}
   </div>;
 }
 
