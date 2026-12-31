@@ -35,6 +35,7 @@ AZURE_ENV = {
     "azure-cognitive-services": ("AZURE_COGNITIVE_SERVICES_RESOURCE_NAME", "AZURE_COGNITIVE_SERVICES_API_KEY"),
 }
 AZURE_OPENAI_HOST_SUFFIXES = (".openai.azure.com", ".cognitiveservices.azure.com")
+AZURE_HOST_SUFFIXES = (*AZURE_OPENAI_HOST_SUFFIXES, ".services.ai.azure.com")
 
 
 @dataclass(frozen=True)

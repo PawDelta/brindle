@@ -301,7 +301,7 @@ Refusal text names the switch: "org X doesn't allow brindle's local runtime" /
 
 - Old engines refuse native entirely under new-slug lists (above). Mitigation:
   the website can show members on an old version from the entitlement refresh.
-- `HOSTED_HOSTS` drift: a new hosted pick whose host isn't listed would be
+- Drift in the hosted host list: a new hosted pick whose host isn't listed would be
   classified `local-server`. Mitigation: derive the list from `worker_models`
   KEY picks, and a test that every KEY pick classifies `hosted-api`.
 - An own GGUF replaced or touched in place loses its id (its fingerprint no

@@ -257,6 +257,9 @@ def setup_managed(raw, deny=False):
                  "https://example.test/v1", id="agent-setup",
                  marks=pytest.mark.variant("enforced agent_setup refusals can expose profile credentials")),
     pytest.param(managed(AZURE), "https://[invalid?key=secret", None, id="malformed"),
+    pytest.param(managed(AZURE), "https://user:1234/secret@example.test/v1", None, id="unescaped-userinfo"),
+    pytest.param(managed(AZURE), "https://user:secret/v1", None, id="invalid-port",
+                 marks=pytest.mark.variant("urlsplit accepts an invalid port until it is read")),
 ])
 def test_native_endpoint_refusal_keeps_credentials_private(m, url, address):
     reason = managed_models.refusal(m, profile("native", base_url=url))

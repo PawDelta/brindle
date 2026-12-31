@@ -1378,7 +1378,7 @@ def native_kind(api: str | None, base_url: str | None, managed_endpoint: str | N
     if host in {urlsplit(url).hostname for url in (*catalog.DEFAULT_BASE_URLS.values(), OPENROUTER_URL)}:
         return HOSTED_API
     # Foundry is hosted, but its inference URLs aren't all Azure OpenAI routes.
-    if not host.startswith(".") and host.endswith((*catalog.AZURE_OPENAI_HOST_SUFFIXES, ".services.ai.azure.com")):
+    if not host.startswith(".") and host.endswith(catalog.AZURE_HOST_SUFFIXES):
         return HOSTED_API
     return OWN_SERVER
 

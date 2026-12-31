@@ -132,9 +132,7 @@ def runtime_models(db: DB, params: dict, body: dict) -> Any:
 
 
 def runtime_settings(db: DB, params: dict, body: dict) -> Any:
-    # Validate the selected repo parameter when supplied. This read returns
-    # personal values; runtime_status reports project overrides separately.
-    _get(params, "repo")
+    # These are the saved personal values. runtime_status reports project overrides.
     return _out(dto.LocalRuntimeSettingsDTO, local_models.runtime_settings())
 
 
