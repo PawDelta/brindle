@@ -7,10 +7,11 @@ import { READY_TITLE, tauriSink, watchInbox } from "./notify";
 
 beforeEach(() => localStorage.clear());
 
-it("only stopped work notifies, with the question or reason for a pause or wait", () => {
+it("only stopped work and new visuals notify, with the question or reason for a pause or wait", () => {
   const store = createAppStore();
   const notices = new Map<string | undefined, string>();
-  const stop = watchInbox(store, { notify: (_, body, _link, session) => notices.set(session, body), count: () => {} });
+  const told: (string | undefined)[] = [];   // every delivery, in order: a repeat for one session counts
+  const stop = watchInbox(store, { notify: (_, body, _link, session) => { told.push(session); notices.set(session, body); }, count: () => {} });
   const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
   const item = (kind: string): InboxItemDTO => ({ kind, reason: kind, root_id: kind, agent_id: kind });
   const ready = { ...item("visual"), visual_id: "v1", reason: "visual is ready" };
@@ -20,14 +21,51 @@ it("only stopped work notifies, with the question or reason for a pause or wait"
     { ...item("question"), detail: "Which branch?" },
     { ...item("paused"), detail: "Budget reached" },
     { ...item("waiting"), detail: "Choose a target" });
-  expect.soft([...notices.keys()]).toEqual(["access_requested", "job_incident", "question", "paused", "waiting"]);
+  expect.soft([...notices.keys()]).toEqual(["visual", "access_requested", "job_incident", "question", "paused", "waiting"]);
   expect.soft(notices.get("question")).toContain("Which branch?");
   expect.soft(notices.get("paused")).toContain("Budget reached");
   expect.soft(notices.get("waiting")).toContain("Choose a target");
   notices.clear();
-  snapshot({ ...ready, reason: "asks you to choose", visual_rev: 2 });
-  expect([...notices.keys()]).toEqual(["visual"]);
+  snapshot({ ...ready, visual_rev: 2 });
+  snapshot({ ...ready, visual_rev: 2 }, { ...item("visual"), root_id: "other", visual_id: "v2" });
+  // A new revision of a visual already told is quiet; another visual is new.
+  expect([...notices.keys()]).toEqual(["other"]);
+  // One that now asks you to choose is told once more, and its next revision not again.
+  told.length = 0;
+  snapshot({ ...ready, reason: "asks you to choose", visual_rev: 3 });
+  snapshot({ ...ready, reason: "asks you to choose", visual_rev: 4 });
+  expect(told).toEqual(["visual"]);
+  // Answered (gone from the feed), then revised with a new choice: told again. Back to ready: quiet.
+  told.length = 0;
+  snapshot();
+  snapshot({ ...ready, reason: "asks you to choose", visual_rev: 5 });
+  snapshot({ ...ready, visual_rev: 6 });
+  expect(told).toEqual(["visual"]);
+  // First published as a choice, answered, then revised with none: told once only.
+  told.length = 0;
+  const asks = { ...item("visual"), root_id: "asks", visual_id: "v4", reason: "asks you to choose" };
+  snapshot(asks);
+  snapshot();
+  snapshot({ ...asks, reason: "visual is ready", visual_rev: 2 });
+  expect(told).toEqual(["asks"]);
+  // Read (gone from the feed), then revised: still quiet. A visual never seen still alerts.
+  notices.clear();
+  snapshot();
+  snapshot({ ...ready, visual_rev: 7 }, { ...item("visual"), root_id: "third", visual_id: "v3" });
+  expect([...notices.keys()]).toEqual(["third"]);
+  // A doc to review counts toward the Inbox total.
+  snapshot();
+  snapshot(ready);
+  expect(waitingCount(store.getState())).toBe(1);
+  // Read, the app restarted, then revised: still quiet (what was told outlives the launch).
   stop();
+  snapshot();
+  const after: (string | undefined)[] = [];
+  const again = watchInbox(store, { notify: (_, _body, _link, session) => { after.push(session); }, count: () => {} });
+  snapshot();
+  snapshot({ ...ready, visual_rev: 9 });
+  expect(after).toEqual([]);
+  again();
 });
 
 it("keeps an outstanding approval quiet when the feed gains one", () => {
