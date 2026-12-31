@@ -44,7 +44,8 @@ def _save_sign_in(backend, *, away: float = 0):
 
 
 def _quiet_watch(monkeypatch):
-    for quiet in ("_purge_typed_words", "_cull_sweep", "_provider_switch_sweep"):
+    # The team waits poll announces the Inbox on its first failed read, whenever its thread finishes.
+    for quiet in ("_purge_typed_words", "_cull_sweep", "_provider_switch_sweep", "_poll_team_waits"):
         monkeypatch.setattr(lifecycle, quiet, lambda: None)
     monkeypatch.setattr(lifecycle, "_keep_codex_hook", lambda settle=0.0: None)
     monkeypatch.setattr(ReadinessWatch, "sweep_safely", lambda self: None)
