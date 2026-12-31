@@ -7,7 +7,7 @@
    thread (ReplyBox). */
 
 import { dateTimeTitle } from "../../lib/timeFormat";
-import { Fragment, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { Fragment, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
 import { PersonAvatar, type PersonAvatarProps } from "../../components/PersonAvatar";
 import { button, field, main, quiet } from "../../components/ui";
@@ -16,6 +16,7 @@ import type { ChatMention, ChatNotice, ChatPostDTO } from "../../store/chat";
 import { ageOf } from "../Inbox/queue";
 import { ChatProse } from "./ChatProse";
 import { chatBudgetLabel, chatBytesLeft } from "./chatText";
+import { ExpandedKeys, isNewline } from "./FormatBar";
 import { hasFileNamesAsBody, MessageAttachments } from "./MessageAttachments";   // l2
 import { clockTime, datedTime } from "./messageTime";
 import { hereCount } from "./Pending";
@@ -121,7 +122,6 @@ function NoticeLine({ notice: n, onAdd }: { notice: ChatNotice; onAdd?(): unknow
 }
 
 /* Once, as the field opens: a browser starts a filled one at its first letter. */
-const cursorAtEnd = (field: HTMLTextAreaElement | null) => field?.setSelectionRange(field.value.length, field.value.length);
 
 export function MessageRow({ message, me, thread = false, continued = false, threadOpen = false, onReply, onEdit, onDelete, onNotice, footer, client, navigate }: MessageRowProps): ReactElement {
   const kind = message.kind ?? "message";
@@ -139,6 +139,18 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
   const mine = message.mine || (!!me && message.by?.sub === me);
   const [editing, setEditing] = useState<string | null>(null);
   const [editExpanded, setEditExpanded] = useState(false);
+  const editField = useRef<HTMLTextAreaElement>(null);
+  const editOpen = editing !== null;
+  useLayoutEffect(() => {
+    const el = editField.current;
+    if (editOpen && el) el.setSelectionRange(el.value.length, el.value.length);
+  }, [editOpen]);
+  useLayoutEffect(() => {
+    const el = editField.current;
+    if (!el || !editExpanded) return;
+    el.style.height = "auto";
+    if (el.scrollHeight) el.style.height = `${el.scrollHeight}px`;
+  }, [editing, editExpanded]);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -187,23 +199,23 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
         if (busy || !text || !onEdit || remaining < 0) return;
         act(() => onEdit(text), () => setEditing(null));
       }}>
-        <textarea className={`${field} ${editExpanded ? "min-h-[min(170px,48vh)] max-h-[48vh]" : "min-h-16"}`}
-          rows={editExpanded ? Math.max(7, editing.split("\n").length) : undefined}
-          aria-label="Edit message" value={editing} autoFocus ref={cursorAtEnd}
+        <textarea className={`${field} ${editExpanded ? "min-h-[min(170px,48vh)] max-h-[48vh] overflow-y-auto" : "min-h-16"}`}
+          aria-label="Edit message" value={editing} autoFocus ref={editField}
           onChange={(e) => setEditing(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape") { e.stopPropagation(); setEditing(null); return; }
             if (e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229) return;
-            if (e.shiftKey !== (editExpanded && !e.metaKey && !e.ctrlKey)) return;
+            if (isNewline(e, editExpanded)) return;
             e.preventDefault();
             if (!busy) e.currentTarget.form?.requestSubmit();
           }} />
         {remaining <= 1024 && <p role={remaining < 0 ? "alert" : undefined} className={`text-xs ${remaining < 0 ? "text-fail" : "text-ink-3"}`}>
           {chatBudgetLabel(remaining)}
         </p>}
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button type="submit" className={main} disabled={busy || !editing.trim() || remaining < 0}>Save</button>
           <button type="button" className={quiet} onClick={() => setEditing(null)}>Cancel</button>
+          {editExpanded && <ExpandedKeys action="save" />}
         </div>
       </form>
     );

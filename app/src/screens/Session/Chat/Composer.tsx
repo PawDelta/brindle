@@ -20,8 +20,8 @@ import { typeInto } from "../../../media/typeInto";
 import type { ChatMention } from "../../../store/chat";
 import { isPlanDoc } from "../../Library/libraryStages";
 import { fitChatFile, isChatImage } from "../../Chat/chatFiles";
-import { byteCount, chatBudgetLabel, CHAT_TEXT_MAX } from "../../Chat/chatText";
-import { continueList, editChatFormat, ExpandToggle, FormatBar, formatShortcut, FormatToggle, type ChatFormatEdit, type FormatCommand } from "../../Chat/FormatBar";
+import { byteCount, chatBudgetLabel, chatBytesLeft } from "../../Chat/chatText";
+import { continueList, editChatFormat, ExpandedKeys, ExpandToggle, FormatBar, formatShortcut, FormatToggle, isNewline, type ChatFormatEdit, type FormatCommand } from "../../Chat/FormatBar";
 import { chatPlainText } from "../../Knowledge/Markdown";
 import { useChatMentions, type MentionScope } from "../Visuals/Mentions";
 
@@ -259,10 +259,11 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   }, []);
 
   const hasText = !!text.trim();
-  const parts = Number(hasText) + pastes.length;
-  const remaining = compact ? CHAT_TEXT_MAX - (hasText ? byteCount(text) : 0)
-    - pastes.reduce((bytes, paste) => bytes + paste.bytes, 0) - Math.max(0, parts - 1) : Infinity;
-  const canSend = !disabled && remaining >= 0 && (parts > 0 || files.length > 0);
+  // What was typed, then every paste in full, in the order pasted.
+  const parts = [...(hasText ? [text] : []), ...pastes.map((p) => p.text)];
+  const compactBody = compact ? parts.join("\n") : undefined;
+  const remaining = compactBody === undefined ? Infinity : chatBytesLeft(compactBody);
+  const canSend = !disabled && remaining >= 0 && (parts.length > 0 || files.length > 0);
   // One request out per draft (held in the store, so a remounted box respects it), and each releases the
   // lock once, by its own token: a request that ends late can't unlock one sent after it.
   const submit = async () => {
@@ -272,8 +273,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     const typed = hasText && !slots.get(draftKey)?.hasPaste && !pastes.length && !files.length;
     const release = () => change(started.key, (s) => (s.token === token ? { ...s, token: null } : s));
     change(draftKey, (s) => ({ ...s, token }));
-    // What was typed, then every paste in full, in the order pasted.
-    const body = [...(hasText ? [text] : []), ...pastes.map((p) => p.text)].join("\n");
+    const body = compactBody ?? parts.join("\n");
     setError(null);
     try {
       const addressed = compact ? chatPlainText(body, true) : body;
@@ -331,7 +331,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     const composing = e.nativeEvent.isComposing || e.keyCode === 229;
     if (composing || mentions.onKeyDown(e)) return;
     const modified = e.metaKey || e.ctrlKey;
-    const newline = e.shiftKey !== (expanded && !modified);
+    const newline = isNewline(e, expanded);
     if (compact && !disabled && !e.altKey) {
       const el = e.currentTarget;
       const command = modified && !e.shiftKey ? formatShortcut(e.key.toLowerCase()) : undefined;
@@ -614,10 +614,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
             )}
             {fileInput}
             {draft}
-            {expanded && <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 text-[11px] text-ink-3 [&_kbd]:rounded [&_kbd]:border [&_kbd]:px-0.5">
-              <span className="whitespace-nowrap"><kbd>Enter</kbd> new line</span>
-              <span className="whitespace-nowrap"><kbd>Shift</kbd> <kbd>Enter</kbd> send</span>
-            </div>}
+            {expanded && <ExpandedKeys action="send" />}
             {actions}
             <FormatToggle open={formatOpen || expanded} disabled={disabled || expanded} toggle={toggleFormat} />
             <ExpandToggle open={expanded} disabled={disabled} toggle={() => {

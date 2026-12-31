@@ -1,5 +1,5 @@
 import { ALargeSmall, Bold, Italic, Link, List, ListOrdered, Maximize2, Minimize2, Underline } from "lucide-react";
-import { Fragment } from "react";
+import { Fragment, type KeyboardEvent } from "react";
 import { shortcut } from "../../lib/platform";
 
 const BUTTONS = [
@@ -15,6 +15,17 @@ export const formatShortcut = (key: string) => BUTTONS.find((button) => "key" in
 
 const buttonClass = "inline-flex size-7 shrink-0 items-center justify-center rounded-[4px] text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink-2 disabled:opacity-[var(--dim)]";
 const glyph = { size: 17, strokeWidth: 1.75, "aria-hidden": true } as const;
+
+export function isNewline(e: KeyboardEvent, expanded: boolean) {
+  return e.shiftKey !== (expanded && !e.metaKey && !e.ctrlKey);
+}
+
+export function ExpandedKeys({ action }: { action: "send" | "save" }) {
+  return <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 text-[11px] text-ink-3 [&_kbd]:rounded [&_kbd]:border [&_kbd]:px-0.5">
+    <span className="whitespace-nowrap"><kbd>Enter</kbd> new line</span>
+    <span className="whitespace-nowrap"><kbd>Shift</kbd> <kbd>Enter</kbd> {action}</span>
+  </div>;
+}
 
 export function FormatToggle({ open, disabled, toggle }: { open: boolean; disabled: boolean; toggle(): void }) {
   return <button type="button" aria-label="Formatting" title="Formatting" aria-expanded={open} disabled={disabled}
