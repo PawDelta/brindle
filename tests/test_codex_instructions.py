@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import codex_hook, config, pidctl, providers, spawn
+from brindle import agents, codex_hook, config, pidctl, providers, spawn
+from brindle.db import Agent
 from brindle.profiles import load_profile
 from brindle.providers import Codex, LaunchContext
 
@@ -39,7 +40,11 @@ def test_codex_supervisor_instructions_are_permanent(tmp_path, monkeypatch, wind
 
     if windows and layers:
         flag = argv[argv.index("--profile") + 1]
-        text = (tmp_path / "home" / f"{flag}.config.toml").read_text(encoding="utf-8")
+        layer = tmp_path / "home" / f"{flag}.config.toml"
+        text = layer.read_text(encoding="utf-8")
+        # Removed with its agent, whose row knows only the home brindle would have picked.
+        agents.forget_files(Agent("boss", "w", "supervisor", "codex", None, "interactive", "exited", "", None, 0))
+        assert not layer.exists()
     else:
         [flag] = [text] = [a for a in argv if a.startswith("developer_instructions=")]
     standing = tomllib.loads(text)["developer_instructions"]

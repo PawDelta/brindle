@@ -125,13 +125,16 @@ def test_antigravity_tool_supervisor_instructions_return_after_a_compaction(db, 
         out = antigravity.handle_hook(db, "g1", "agy-pre-invocation", {"invocationNum": 1, "conversationId": "c1"})
         return out and out["injectSteps"][0]["systemMessage"]["systemMessage"]
 
-    warmup = ("USER_INPUT", antigravity.warmup("You are a supervisor."))
+    warmup = ("USER_INPUT", f"<USER_REQUEST>\n{antigravity.warmup('You are a supervisor.')}\n</USER_REQUEST>")
     assert before_model_call(warmup) is None
     assert before_model_call(("CHECKPOINT", "a summary"))
     again = before_model_call(("PLANNER_RESPONSE", "on it"))     # the first never reached the conversation
     assert "You are a supervisor agent running under brindle" in again
-    assert before_model_call(("SYSTEM_MESSAGE", again), ("PLANNER_RESPONSE", "on it")) is None     # once it has
+    injected = f"<SYSTEM_MESSAGE>\nThe following system message was injected by a PreInvocation hook:\n{again}"
+    assert before_model_call(("SYSTEM_MESSAGE", injected), ("PLANNER_RESPONSE", "on it")) is None     # once it has
     assert before_model_call(("CHECKPOINT", "a second summary"))
+    quoted = f"Why did you say {antigravity.REINSTRUCTED!r} and {antigravity.WARMUP_END!r}?"
+    assert before_model_call(("USER_INPUT", f"<USER_REQUEST>\n{quoted}\n</USER_REQUEST>"), ("SYSTEM_MESSAGE", quoted))
     assert before_model_call(("CHECKPOINT", "a third"), warmup) is None     # resumed: the warm-up just carried them
 
 

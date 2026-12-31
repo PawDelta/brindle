@@ -486,6 +486,12 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
             if (binding is None
                     or (binding[1] is not None and not supervisor and caller.id != binding[1])):
                 raise ServiceError("conflict", "that question is no longer available to link to this visual", 409)
+            if c.execute("SELECT 1 FROM (" + _WITH_INBOX_QUESTION + " WHERE v.root_id=? AND v.answer IS NOT NULL"
+                         " AND json_extract(v.answer, '$.delivered') IS NULL"
+                         " AND b.occurrence IN (SELECT value FROM json_each(?)))",
+                         (root.id, json.dumps(autopilot.question_occurrences(db, root.id, binding[0])))).fetchone():
+                # Asking again now (rolled back here) would outlive the answer being delivered.
+                raise ServiceError("conflict", "the person just answered that question; their answer is on its way", 409)
         elif is_choice and same:
             binding = inbox_question_binding(db, _decode(row))
         if is_choice and visual_id is None:

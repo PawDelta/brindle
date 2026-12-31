@@ -483,7 +483,9 @@ def test_need_user_blocks_until_they_reply(db, root, monkeypatch):
 
 
 def test_open_question_holds_only_its_own_work(db, root, monkeypatch):
-    agent, _ = root
+    from brindle.db import Task
+
+    agent, ws = root
     working = []
     monkeypatch.setattr(autopilot, "split_workers", lambda *a, **k: (working, []))
     monkeypatch.setattr(agents, "runs_process", lambda a: True)
@@ -496,12 +498,20 @@ def test_open_question_holds_only_its_own_work(db, root, monkeypatch):
         assert autopilot.on_stop(db, agent, {})["decision"] == "block"
     autopilot.need_user(db, "boss", "Tabs or spaces?", ask=True)
     working.clear()
-    with monkeypatch.context() as queued:                # nor does one queued until they consent
-        queued.setattr("brindle.tasks.waiting_for_room", lambda *a: ["task"])
-        queued.setattr("brindle.tasks.held", lambda *a: False)
-        assert autopilot.on_stop(db, agent, {}) is None  # waits only for room: it starts, and wakes it
-        queued.setattr("brindle.tasks.held", lambda *a: True)
+    db.add_task(Task("queued", ws.repo_root, None, "boss", ws.id, "developer", "next", "assign", 1,
+                     None, None, None, None, "pending", 1.0))
+    db.set_task_waiting("queued", "load", 1.0)
+    assert autopilot.on_stop(db, agent, {}) is None      # waits only for room: it starts, and wakes it
+    with monkeypatch.context() as consent:               # one queued until they consent doesn't
+        consent.setattr("brindle.tasks.held", lambda *a: True)
         assert autopilot.on_stop(db, agent, {})["decision"] == "block"
+    autopilot.need_user(db, "boss", "Light or dark?", ask=True)
+    git.out(["branch", "unmerged"], ws.path)
+    db.add_task(Task("before", ws.repo_root, None, "boss", ws.id, "developer", "first", "assign", 1,
+                     "unmerged", None, None, None, "pending", 1.0))
+    db.update_task("queued", depends_on=json.dumps(["unmerged"]))
+    assert autopilot.on_stop(db, agent, {})["decision"] == "block"      # nor one behind work not merged yet
+    db.update_task("queued", state="cancelled")
     assert db.get_autopilot("boss").state == "blocked"   # the question stays open
     assert autopilot.on_stop(db, agent, {}) is None      # once per question
     autopilot.need_user(db, "boss", "Blue or green?", ask=True)

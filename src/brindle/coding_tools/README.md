@@ -47,7 +47,7 @@ in account settings under [GitHub's terms, section J](https://docs.github.com/en
 
 Brindle passes MCP and a local plugin to each terminal launch. It writes the
 plugin in the worktree's ignored `.brindle-copilot/` directory and the profile
-instructions in `.brindle-copilot-instructions/`. Answer Copilot's trust and tool-permission prompts yourself.
+instructions in Brindle's own `copilot-instructions/` directory. Answer Copilot's trust and tool-permission prompts yourself.
 Even unattended workers wait for approval when Copilot prompts for a Brindle
 MCP tool such as `report_result`. Brindle checks local settings before launch.
 If runtime policy prevents the stop hook from running, queued mail stays

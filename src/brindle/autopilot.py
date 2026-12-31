@@ -2080,7 +2080,9 @@ def linked_question(db: DB, root_id: str, ref: str) -> tuple[str, str | None] | 
     person's typing closed it. ``user_spoke`` takes whatever they type as their
     reply, but "visualize please" is no answer: the agent showing them that same
     question says so. The question keeps the references it had before (``refs``),
-    the only ones its agent knows. None once it was answered, dismissed or replaced."""
+    the only ones its agent knows. None once it was answered, dismissed or replaced,
+    under another goal, or while something else (a usage pause, brindle's own block)
+    holds the session: asking again would undo that."""
     def named(occurrence: str, memory: dict) -> bool:
         return ref in [f"{root_id}:{o}" for o in (occurrence, *memory.get("refs", ()))]
 
@@ -2089,6 +2091,9 @@ def linked_question(db: DB, root_id: str, ref: str) -> tuple[str, str | None] | 
                 if named(current[0], _question_memory(db, root_id, current[0])) else None)
     replied = _replied_question(db, root_id)
     if not replied or not replied["question"] or not named(replied["occurrence"], replied["memory"]):
+        return None
+    ap = db.get_autopilot(root_id)
+    if ap is None or ap.state != "running" or replied.get("goal_at", ...) != ap.offer_goal_at:
         return None
     memory = {**replied["memory"], "refs": [*replied["memory"].get("refs", ()), replied["occurrence"]]}
     need_user(db, root_id, replied["question"], ask=True, asked_by=replied["asked_by"], memory=memory)
@@ -2458,6 +2463,7 @@ def user_spoke(db: DB, agent: Agent, words: str | None = None, *, complete: bool
                     DB.set_mark_tx(db.conn, agent.id, _REPLIED_QUESTION, json.dumps(
                         {"occurrence": question[0], "question": asked, "asked_by": question[1] or agent.id,
                          "words": "", "complete": True, "owner": signin_pause.recorded_identity(agent.id),
+                         "goal_at": ap.offer_goal_at,       # only an unrelated goal changes it (set_goal)
                          "account": knowledge.account_since(memory.get("signin")),
                          "memory": memory if whole else {**memory, "choice": False}}))
                 _release_answered_question(db, agent.id)
@@ -4810,10 +4816,10 @@ def _work_beside_question(db: DB, agent: Agent, ap: Autopilot) -> dict | None:
     if (db.mark(agent.id, QUESTION_NUDGED) == asked or ap.external_wait or checking(ap)
             or all(m.status == "passed" for m in db.milestones(agent.id))):
         return None
-    from brindle import tasks
+    from brindle import fair_share, tasks
 
     working, _ = split_workers(db, agent.id, screen=True)
-    if _will_report(db, working) or any(not tasks.held(db, t) for t in tasks.waiting_for_room(db, agent.id)):
+    if _will_report(db, working) or any(fair_share._runnable(db, t) for t in tasks.waiting_for_room(db, agent.id)):
         return None
     db.set_mark(agent.id, QUESTION_NUDGED, asked)
     return {"decision": "block", "reason": (

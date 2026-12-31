@@ -14,11 +14,14 @@ from brindle.profiles import Profile
     (copilot.SPEC, "individual_pat", {"COPILOT_GITHUB_TOKEN": "fake"}),
 ], ids=["gemini", "copilot"])
 def test_tool_supervisor_instructions(tmp_path, monkeypatch, tool, auth, credentials):
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "brindle"))
+    tmp_path = tmp_path / "work, tree"      # Copilot separates the folders it is given with commas
+    tmp_path.mkdir()
     home = tmp_path / "home"
     config = home / ".gemini/settings.json"
     config.parent.mkdir(parents=True)
     config.write_text(json.dumps({"context": {"fileName": "AGENTS.md"}}), encoding="utf-8")
-    personal = tmp_path / "personal"
+    personal = tmp_path.parent / "personal"
     personal.mkdir()
     rules = (tmp_path if tool is gemini.SPEC else personal) / "AGENTS.md"
     rules.write_text("Personal project rules", encoding="utf-8")
@@ -60,7 +63,6 @@ def test_tool_supervisor_instructions(tmp_path, monkeypatch, tool, auth, credent
         original, generated = overrides["COPILOT_CUSTOM_INSTRUCTIONS_DIRS"].split(",")
         assert Path(original) == personal
         path = Path(generated) / "AGENTS.md"
-        assert path.relative_to(tmp_path.resolve()).as_posix() in excluded
         files = [path]
     instructions = "\n".join(path.read_text(encoding="utf-8") for path in files)
     assert profile.prompt in instructions and providers.DELIVERY_NOTE in instructions

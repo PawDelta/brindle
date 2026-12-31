@@ -7534,9 +7534,11 @@ def forget_files(agent: Agent) -> None:
 
     with suppress(OSError):      # Claude Code's or Codex's instructions on Windows (providers._system_prompt_file)
         (brindle_home() / "system-prompts" / f"{agent.id}.md").unlink()
-    if agent.provider == "codex":
-        with suppress(OSError):
-            providers._codex_layer_file(agent.config_home or providers.codex_home(), agent.id).unlink()
+    providers.forget_codex_layer(agent.id)
+    if agent.provider == "copilot":
+        from brindle.coding_tools import copilot
+
+        copilot.forget_instructions(agent.id)
     providers.forget_tasks(agent.id)     # a task too long for Windows' command line
     if agent.provider == "opencode":
         from brindle import opencode

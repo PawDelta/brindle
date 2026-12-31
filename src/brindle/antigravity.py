@@ -93,6 +93,7 @@ Whenever your instructions say to call one of these tools by name, that's how.""
 RULE = f"---\ntrigger: always_on\n---\n{TOOLS_NOTE}\n"
 
 
+WARMUP_START = f"<details><summary>brindle instructions</summary>\n\n{TOOLS_NOTE}"
 WARMUP_END = "Reply with just the word: ready. Your task, if any, comes in the next message."
 
 
@@ -329,17 +330,25 @@ def _compacted_since_instructed(path: Path) -> bool:
         f.seek(max(0, path.stat().st_size - CHECKPOINT_TAIL))
         lines = f.read().decode("utf-8", errors="replace").splitlines()
     for line in reversed(lines):
-        if ('"USER_INPUT"' in line and WARMUP_END in line) or ('"SYSTEM_MESSAGE"' in line and REINSTRUCTED in line):
-            return False
-        if '"CHECKPOINT"' not in line:
+        if '"CHECKPOINT"' not in line and WARMUP_END not in line and REINSTRUCTED not in line:
             continue
         try:
             step = json.loads(line)
         except ValueError:      # cut by the tail, or still being written
             continue
-        if step.get("type") == "CHECKPOINT":
+        kind, text = step.get("type"), str(step.get("content") or "")
+        if kind == "CHECKPOINT":
             return True
+        # By how they start: anyone may quote either text.
+        if kind == "USER_INPUT" and _words(text.removeprefix("<USER_REQUEST>")).startswith(_words(WARMUP_START)):
+            return False
+        if kind == "SYSTEM_MESSAGE" and any(part.startswith(REINSTRUCTED) for part in text.splitlines()):
+            return False
     return False
+
+
+def _words(text: str) -> str:
+    return " ".join(text.split())
 
 
 def _instructions_after_compaction(db, agent) -> dict | None:

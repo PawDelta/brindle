@@ -206,8 +206,19 @@ def _codex_config(home: str | None = None) -> dict:
 CODEX_HELP_LIMIT = 15.0      # seconds
 
 
-def _codex_layer_file(home: str, agent_id: str) -> Path:
-    return Path(home) / f"brindle-{agent_id}.config.toml"
+def _codex_layer_record(agent_id: str) -> Path:
+    """Where brindle keeps the path of the layer below: the profile that chose its home can change."""
+    return brindle_home() / "system-prompts" / f"{agent_id}.codex-layer"
+
+
+def forget_codex_layer(agent_id: str, keep: Path | None = None) -> None:
+    """Remove the layer written for ``agent_id``, unless it is ``keep``."""
+    record = _codex_layer_record(agent_id)
+    with contextlib.suppress(OSError):
+        path = Path(record.read_text(encoding="utf-8"))
+        if path != keep and path.name == f"brindle-{agent_id}.config.toml":
+            path.unlink(missing_ok=True)
+            record.unlink()
 
 
 def _codex_instructions_layer(ctx: LaunchContext, text: str) -> list[str] | None:
@@ -219,7 +230,12 @@ def _codex_instructions_layer(ctx: LaunchContext, text: str) -> list[str] | None
     try:
         if "config.toml on top of" not in " ".join(spawn.read([codex_binary(), "--help"], timeout=CODEX_HELP_LIMIT).stdout.split()):
             return None
-        path = _codex_layer_file((ctx.profile.env or {}).get("CODEX_HOME") or codex_home(), ctx.agent_id)
+        home = Path((ctx.profile.env or {}).get("CODEX_HOME") or codex_home()).absolute()
+        path = home / f"brindle-{ctx.agent_id}.config.toml"
+        forget_codex_layer(ctx.agent_id, keep=path)
+        record = _codex_layer_record(ctx.agent_id)
+        private_file.make_dir(record.parent)
+        private_file.write_text(record, str(path))
         private_file.write_text(path, f"developer_instructions = {json.dumps(text, ensure_ascii=False)}\n")
     except Exception:  # noqa: BLE001 - the caller has another way to deliver them
         return None
