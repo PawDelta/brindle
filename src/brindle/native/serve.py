@@ -392,11 +392,19 @@ def reachable(server: Server, timeout: float = PROBE_SECONDS, *, require_model: 
 
     if require_model:
         if is_llama(server.host):
-            return (llama_owned(server.host)
-                    and _selected_llama_status(server.endpoint, timeout)[1] is True)
+            try:
+                return _llama_reachable(server, timeout)
+            except (OSError, ValueError):
+                return False
         return runner.llama_status(server.endpoint, timeout)[1] is True
     ok, _ = runner.probe(server.endpoint, timeout=timeout)
     return ok
+
+
+def _llama_reachable(server: Server, seconds: float) -> bool:
+    ready = llama_owned(server.host) and _selected_llama_status(server.endpoint, seconds)[1] is True
+    require_model_identity(server.host)
+    return ready
 
 
 def ollama_available() -> bool:
@@ -464,6 +472,13 @@ def _launch_policy(repo_root: str | None, model: str, profiles: list[str], choic
     return access.native_digest_grant(team_policy.LOCAL_RUNTIME, model, choice.file_id)
 
 
+def require_model_identity(base_url: str, *, data: dict | None = None) -> None:
+    """Refuse a server marked by the verifier, even while shutdown is pending."""
+    entry = (data if data is not None else _record_data(strict=True)).get(_host(base_url))
+    if isinstance(entry, dict) and entry.get("verification_failed"):
+        raise LaunchDenied("policy", "The running model failed its file identity check. Stop it and start it again.")
+
+
 def require_model_verification(base_url: str, choice: runtime.Selection, file_id: str) -> None:
     """Enroll an owned server when sending it work authorized by a digest grant."""
     host = _host(base_url)
@@ -476,11 +491,12 @@ def require_model_verification(base_url: str, choice: runtime.Selection, file_id
 def _model_verification_enrolled(host: str, data: dict, choice: runtime.Selection, file_id: str) -> bool:
     from brindle import procs
 
+    require_model_identity(host, data=data)
     entry = data.get(host)
     pid, birth = _records(data={host: entry}).get(host, (None, None))
     if (not isinstance(entry, dict) or choice.weights is None or choice.file_id != file_id
             or entry.get("alias") != choice.alias or pid is None or birth is None
-            or entry.get("verification_failed") or procs.birth_of(pid, steady=True) != birth):
+            or procs.birth_of(pid, steady=True) != birth):
         raise LaunchDenied("policy", "Could not verify the running model's identity. Stop it and start it again.")
     grant = entry.get("digest_grant")
     if isinstance(grant, dict) and grant.get("required"):
@@ -529,9 +545,7 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
         if served is False:
             raise ValueError(f"the running llama-server does not serve the selected configuration for {model}")
         if llama_server_present(host, answered):
-            entry = _record_data().get(host)
-            if isinstance(entry, dict) and entry.get("verification_failed"):
-                raise LaunchDenied("policy", "The running model failed its file identity check")
+            require_model_identity(host)
             if runtime.selection(model) != choice:
                 raise ValueError("the local runtime selection changed during the server check")
             if served is not True and choice.alias != model:
@@ -592,15 +606,17 @@ def wait_reachable(
     step: float = 0.5, *, proc: subprocess.Popen | None = None,
     expected: runtime.Selection | None = None,
 ) -> bool:
-    require_model = is_llama(server.host)
-
     def stopped() -> bool:
         if expected is not None and runtime.selection(server.endpoint.model) != expected:
             raise ValueError("the local runtime selection changed while loading")
         return proc is not None and proc.poll() is not None
 
-    return _wait_for(lambda: reachable(server, require_model=require_model), timeout, step,
-                     stopped=stopped)
+    def check() -> bool:
+        if is_llama(server.host):
+            return _llama_reachable(server, PROBE_SECONDS)
+        return reachable(server)
+
+    return _wait_for(check, timeout, step, stopped=stopped)
 
 
 def _wait_for(check: Callable[[], bool], timeout: float, step: float, *,

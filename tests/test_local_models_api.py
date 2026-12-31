@@ -93,6 +93,7 @@ def test_managed_gateway_refuses_explicit_saved_server_profiles(repo, monkeypatc
     monkeypatch.setattr(team_policy, "access", lambda root: access)
 
     assert local_models.saved_models(root)[0].refused
+    assert refused(local_models.try_tool_call, endpoint, saved.model, repo_root=root) == "policy"
     assert refused(local_models.save_model, endpoint, "new", ["medium"], repo_root=root) == "policy"
     updated = local_models.save_model(endpoint, saved.model, [], repo_root=root)
     assert updated.refused and updated.sizes == ()
@@ -221,6 +222,35 @@ def test_the_app_reaches_it_through_the_daemons_routes(asked, machine, repo, mon
     assert (code, out["error"]["code"]) == (409, "changed")
     remote = {"url": "https://models.example.com", "confirmed": "false"}
     assert _send("POST", "/v1/local-models/servers/check", remote)[0] == 400
+
+
+def test_daemon_tool_test_checks_the_saved_profile(repo, monkeypatch):
+    from brindle.daemon import routes_actions
+    from test_daemon_actions import _send
+
+    root = str(repo)
+    allowed = local_models.save_model(SERVER, "a", ["light"], repo_root=root)
+    local_models.save_model(SERVER, "b", ["medium"], repo_root=root)
+    access = team_policy.Access(org_id="org", allowed_profiles=(allowed.profile,),
+                                allowed_providers=("ollama",), allowed_models=("a", "b", "unsaved"))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+    monkeypatch.setattr(routes_actions, "_spawn", lambda work: work())
+    events = []
+    monkeypatch.setattr(routes_actions.bus, "publish", lambda db, kind, **fields: events.append((kind, fields)))
+    calls = []
+
+    def complete(self, *args):
+        calls.append(self.endpoint.model)
+        return client.Reply(text="", tool_calls=[client.ToolCall("1", "add_numbers", {"a": 2, "b": 3})],
+                            stop_reason="tool_calls")
+
+    monkeypatch.setattr(client.Client, "complete", complete)
+    for model in ("a", "b", "unsaved"):
+        _send("POST", "/v1/local-models/servers/tool-test",
+              {"url": SERVER.removesuffix("/v1"), "model": model, "repo": root, "profile": allowed.profile})
+    assert calls == ["a"]
+    assert [(kind, fields.get("result", {}).get("ok") or fields["error"]["code"])
+            for kind, fields in events] == [("job.done", True), ("job.failed", "policy"), ("job.failed", "policy")]
 
 
 def test_another_server_is_kept_until_it_and_its_models_are_removed(asked, repo, monkeypatch):

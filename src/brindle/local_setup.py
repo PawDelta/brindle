@@ -535,8 +535,10 @@ def setup_runtime(
             grant = recheck()
             if grant is not None:
                 serve.require_model_verification(server.host, choice, grant)
-            elif check_owner and not serve.llama_owned(server.host):
-                return _fallback(model, "unowned llama-server on the reserved port; refusing to use it", "other_server")
+            else:
+                if check_owner and not serve.llama_owned(server.host):
+                    return _fallback(model, "unowned llama-server on the reserved port; refusing to use it", "other_server")
+                serve.require_model_identity(server.host)
         except (_Withdrawn, serve.LaunchDenied, ServiceError) as e:
             return _fallback(model, str(e), e.code)
         except (BlockingIOError, spawn.Busy):

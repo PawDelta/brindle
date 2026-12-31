@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle.native import catalog, runtime
+from brindle.native import runtime
 from brindle.pro import team_policy as tp
 
 CONTRACT = json.loads((Path(__file__).resolve().parent.parent / "design" / "org-local-models.contract.json")
@@ -265,15 +265,24 @@ def test_running_custom_model_digest_verification(case, tmp_path, monkeypatch):
 
 
 @pytest.mark.variant("a newly added key pick must not silently become a member's own server")
-def test_key_provider_routes_obey_hosted_grants():
+def test_key_provider_routes_obey_hosted_grants(repo, monkeypatch):
+    from brindle import profiles, worker_models
+    from brindle.native import runner
+
     hosted = org({"allowed_providers": [tp.HOSTED_API]})
     local = org({"allowed_providers": [tp.OWN_SERVER]})
-    for provider, endpoint in catalog.DEFAULT_BASE_URLS.items():
-        kind = tp.native_kind("openai-completions", endpoint)
+    picks = [pick for pick in worker_models.CATALOG if pick.how == worker_models.KEY]
+    assert picks
+    for pick in picks:
+        monkeypatch.setenv(pick.key_env, "test-key")
+        worker_models.ensure_profile(pick)
+        profile = profiles.launch_profile(profiles.load_sources(pick.profile, str(repo)), str(repo))
+        endpoint = runner.endpoint_for(profile)
+        kind = tp.native_kind(endpoint.api, endpoint.base_url)
         assert (
-            hosted.allows_native(None, kind, "model"),
-            local.allows_native(None, kind, "model"),
-        ) == (True, False), provider
+            hosted.allows_native(pick.profile, kind, endpoint.model),
+            local.allows_native(pick.profile, kind, endpoint.model),
+        ) == (True, False), pick.id
 
 
 @pytest.mark.variant("a frozen hosted route must not inherit an own-server grant from its current profile name")

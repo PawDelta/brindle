@@ -281,7 +281,11 @@ class Client:
         if serve.is_llama(base):
             return False
         if base not in self._ollama_hosts:
-            kind = serve.is_local(base) and runner.ollama_kind(self.endpoint, TAGS_TIMEOUT)
+            try:
+                local = serve.is_local(base, strict=True)
+            except ValueError:
+                raise ClientError("Invalid model endpoint") from None
+            kind = local and runner.ollama_kind(self.endpoint, TAGS_TIMEOUT)
             if kind is None:
                 return None
             self._ollama_hosts[base] = kind
@@ -293,7 +297,11 @@ class Client:
     def _release_local(self) -> None:
         # Ollama's OpenAI compatibility API can ignore keep_alive. A native
         # request without a prompt applies it even on those server versions.
-        if not self._local_ollama():
+        try:
+            ollama = self._local_ollama()
+        except ClientError:
+            return
+        if not ollama:
             return
         from brindle.native import runner
 
@@ -631,15 +639,17 @@ class Client:
                         raise ClientError("could not resolve the local runtime selection") from None
                     if current != selection:
                         raise ClientError("the local runtime selection changed before the request")
-                    if self.endpoint.file_id:
-                        try:
+                    try:
+                        if self.endpoint.file_id:
                             serve.require_model_verification(self.endpoint.base_url, current, self.endpoint.file_id)
-                        except serve.LaunchDenied as e:
-                            raise ClientError(str(e)) from None
-                        except BlockingIOError:
-                            raise urllib.error.URLError("The local runtime is busy updating its server record") from None
-                        except (OSError, ValueError, spawn.Busy, subprocess.SubprocessError):
-                            raise ClientError("Could not record the authorized model file") from None
+                        else:
+                            serve.require_model_identity(self.endpoint.base_url)
+                    except serve.LaunchDenied as e:
+                        raise ClientError(str(e)) from None
+                    except BlockingIOError:
+                        raise urllib.error.URLError("The local runtime is busy updating its server record") from None
+                    except (OSError, ValueError, spawn.Busy, subprocess.SubprocessError):
+                        raise ClientError("Could not verify the running model's identity") from None
                 if llama and not serve.llama_owned(self.endpoint.base_url):
                     raise ClientError("unowned llama-server on the reserved port; refusing to send credentials or prompts")
                 opener = _opener(loopback=True) if llama else _opener()
