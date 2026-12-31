@@ -143,8 +143,9 @@ def offered_server(server: LocalServer, access: team_policy.Access) -> LocalServ
     kind = team_policy.native_kind("openai", server.base_url, access.managed_endpoint)
     if _server_refusal(access, server.base_url, kind):
         return replace(server, models=(), blocked_by_org=True)
-    return replace(server, models=tuple(m for m in server.models if access.allows_native(None, kind, m)),
-                   blocked_by_org=False)
+    return replace(server, models=tuple(
+        model for model in server.models
+        if access.allows_native(_profile(server.base_url, model)[0], kind, model)), blocked_by_org=False)
 
 
 def _places(name: str) -> list[Path]:
@@ -225,16 +226,14 @@ def try_tool_call(url: str, model: str, *, confirmed: bool = False, repo_root: s
     access = gate.access
     name, _ = _profile(base, model)
     saved = _saved(name)
-    asked = profiles.Profile(name="local model", description="", provider="native", prompt="",
+    asked = profiles.Profile(name=name, description="", provider="native", prompt="",
                              api="openai", base_url=base, model=model)
-    profile = None
     if saved is not None and (saved[0].base_url, saved[0].model) == (base, model):
         with _told():
             try:
                 asked = replace(_saved_launch_profile(gate, name, saved[1]), api="openai", base_url=base, model=model)
             except (KeyError, profiles.ProfileError) as e:
                 raise ServiceError("policy", str(e), 403) from None
-        profile = asked.name
     if gate.managed is not None:
         if why := managed_models.refusal(gate.managed, asked):
             raise ServiceError("policy", why, 403)
@@ -243,7 +242,7 @@ def try_tool_call(url: str, model: str, *, confirmed: bool = False, repo_root: s
         raise ServiceError("policy", f"You asked to test {model!r}, but your organization's gateway uses "
                                      f"{effective.model!r} for that request.", 403)
     assert effective.base_url is not None
-    if not access.allows_native(profile, kind, effective.model):
+    if not access.allows_native(asked.name, kind, effective.model):
         raise ServiceError("policy", access.native_denial(kind, effective.model), 403)
     endpoint = client.Endpoint(effective.base_url, model, max_tokens=2048, retries=0, timeout=TOOL_TEST_SECONDS)
     ask = "Call the add_numbers tool with a=2 and b=3. Don't answer in text."
@@ -756,8 +755,8 @@ def _allowed(repo_root: str | None, model: str | None,
         choice = runtime.selection(spec.name, user) if launch else None
     file_id = choice.file_id if choice else None
     profile = pick.profile if pick else f"dev.{spec.name}"
-    if not access.allows_native(profile, team_policy.LOCAL_RUNTIME, spec.name, file_id):
-        raise ServiceError("policy", access.native_denial(team_policy.LOCAL_RUNTIME, spec.name, file_id), 403)
+    if why := serve.runtime_refusal(access, spec.name, [profile], file_id):
+        raise ServiceError("policy", why, 403)
     return spec, choice
 
 
@@ -887,12 +886,12 @@ def runtime_models(db=None, repo_root: str | None = None) -> list[RuntimeModel]:
         pick = _pick(row.name)
         profile = pick.profile if pick else f"dev.{row.name}"
         identity = file_id if row.name == runtime.CUSTOM_MODEL else None
-        if not access.allows_native(profile, team_policy.LOCAL_RUNTIME, row.name, identity):
+        if why := serve.runtime_refusal(access, row.name, [profile], identity):
             # A refusal stops a new choice. Keep existing items available for cleanup.
             if not (row.installed or row.on_disk or row.running or row.starting or row.assigned or row.in_use
                     or row.agents or row.name == runtime.CUSTOM_MODEL or found is None):
                 continue
-            row = replace(row, refused=access.native_denial(team_policy.LOCAL_RUNTIME, row.name, identity))
+            row = replace(row, refused=why)
         visible.append(row)
     return visible
 

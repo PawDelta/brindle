@@ -72,9 +72,10 @@ def test_finds_servers_and_sends_no_key(asked, monkeypatch):
     monkeypatch.setattr(team_policy, "access", lambda root: access)
     kept = local_models.save_server(SERVER)
     assert kept.models == ("b",) and not kept.blocked_by_org
+    name, _ = local_models._profile(kept.base_url, "b")
+    access = team_policy.Access(org_id="org", allowed_profiles=(name,))
+    assert local_models.check_server(SERVER).models == ("b",)
     saved = local_models.save_model(SERVER, "b", [])
-    access = team_policy.Access(org_id="org", allowed_profiles=(saved.profile,))
-    assert not local_models.check_server(SERVER).models
     assert local_models.saved_models() == [saved]
     access = team_policy.Access(org_id="org", allowed_providers=("brindle-local",))
     [kept] = saved_servers(None, {}, {})["servers"]
@@ -225,14 +226,20 @@ def test_the_app_reaches_it_through_the_daemons_routes(asked, machine, repo, mon
     assert _send("POST", "/v1/local-models/servers/check", remote)[0] == 400
 
 
-def test_daemon_tool_test_checks_the_saved_profile(repo, monkeypatch):
+@pytest.mark.parametrize("save_allowed", [
+    True,
+    pytest.param(False, marks=pytest.mark.variant("an unsaved model uses its generated profile for tool-test admission")),
+])
+def test_daemon_tool_test_checks_the_saved_profile(repo, monkeypatch, save_allowed):
     from brindle.daemon import routes_actions
     from test_daemon_actions import _send
 
     root = str(repo)
-    allowed = local_models.save_model(SERVER, "a", ["light"], repo_root=root)
+    allowed, _ = local_models._profile(SERVER + "/v1", "a")
+    if save_allowed:
+        local_models.save_model(SERVER, "a", ["light"], repo_root=root)
     local_models.save_model(SERVER, "b", ["medium"], repo_root=root)
-    access = team_policy.Access(org_id="org", allowed_profiles=(allowed.profile,),
+    access = team_policy.Access(org_id="org", allowed_profiles=(allowed,),
                                 allowed_providers=("ollama",), allowed_models=("a", "b", "unsaved"))
     monkeypatch.setattr(team_policy, "access", lambda root: access)
     monkeypatch.setattr(routes_actions, "_spawn", lambda work: work())
@@ -248,7 +255,7 @@ def test_daemon_tool_test_checks_the_saved_profile(repo, monkeypatch):
     monkeypatch.setattr(client.Client, "complete", complete)
     for model in ("a", "b", "unsaved"):
         _send("POST", "/v1/local-models/servers/tool-test",
-              {"url": SERVER.removesuffix("/v1"), "model": model, "repo": root, "profile": allowed.profile})
+              {"url": SERVER.removesuffix("/v1"), "model": model, "repo": root, "profile": allowed})
     assert calls == ["a"]
     assert [(kind, fields.get("result", {}).get("ok") or fields["error"]["code"])
             for kind, fields in events] == [("job.done", True), ("job.failed", "policy"), ("job.failed", "policy")]
@@ -715,6 +722,44 @@ def test_a_policy_change_stops_a_queued_setup_or_download(repo, machine, monkeyp
         refuse()                                        # while it is queued
         job()
         assert (local_models.setup_job().code, ran) == ("policy", [])
+
+
+@pytest.mark.parametrize("entry", [
+    pytest.param("status", marks=pytest.mark.variant("a required gateway suppresses an otherwise allowed runtime offer")),
+    pytest.param("setup", marks=pytest.mark.variant("a required gateway blocks setup before it queues installation")),
+    pytest.param("download", marks=pytest.mark.variant("a required gateway blocks fetching otherwise allowed weights")),
+    pytest.param("launch", marks=pytest.mark.variant("a required gateway blocks process admission for an allowed runtime")),
+    pytest.param("listed", marks=pytest.mark.variant("an assigned runtime remains visible with its gateway refusal")),
+])
+def test_required_gateway_refuses_local_runtime(repo, machine, monkeypatch, entry):
+    root = str(repo)
+    offer = local_models.runtime_status(root).offer
+    managed = managed_models.Managed("org", team_policy.ProviderConfig(
+        "openai-compatible", endpoint="https://gateway.example/v1"), False)
+    access = team_policy.Access(org_id="org", managed=managed,
+                                allowed_providers=("brindle-local",), allowed_models=(offer.model,))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+    queued = []
+
+    if entry == "status":
+        status = local_models.runtime_status(root)
+        assert status.offer is None and status.refusal[0] == "policy"
+    elif entry == "setup":
+        assert refused(local_models.start_setup, root, offer.id, background=queued.append) == "policy"
+    elif entry == "download":
+        assert refused(local_models.start_download, root, offer.model, background=queued.append) == "policy"
+    elif entry == "launch":
+        choice = runtime.selection(offer.model, config.user_settings())
+        with pytest.raises(serve.LaunchDenied) as caught:
+            serve._launch_policy(root, offer.model, [], choice)
+        assert caught.value.code == "policy"
+    else:
+        pick = local_models._pick(offer.model)
+        tier = next(iter(pick.tiers))
+        config.set_user(f"routing_{tier}", pick.id)
+        row, = local_models.runtime_models(repo_root=root)
+        assert row.assigned == (tier,) and row.refused
+    assert not queued
 
 
 @pytest.mark.variant("Regression: a download that waited for its lock fetched a model no longer allowed")
