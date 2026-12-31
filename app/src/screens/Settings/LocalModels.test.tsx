@@ -440,6 +440,31 @@ it("starts an own model file even before the engine is installed", async () => {
   await waitFor(() => expect(item.getByRole("button", { name: "Stop" })).toBeTruthy());
 });
 
+it("shows a file ID only beside the path read around its inventory", async () => {
+  let path = "/models/a.gguf";
+  let finishInventory: (() => void) | undefined;
+  const inventory = (fileId: string) => ({ models: [{ name: "custom-gguf", sizes: [], file_id: fileId }] });
+  const client = {
+    localRuntime: async () => ({ refusal: null, engine: true }),
+    localRuntimeModels: async () => {
+      if (path === "/models/a.gguf") {
+        path = "/models/b.gguf";
+        return inventory("gguf-a");
+      }
+      return new Promise((resolve) => { finishInventory = () => resolve(inventory("gguf-b")); });
+    },
+    localRuntimeSettings: async () => ({ model_path: path }),
+    localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+  expect(document.querySelector('[data-file-id="gguf-a"]')).toBeNull();
+  await act(async () => { finishInventory?.(); });
+  const item = within(document.querySelector('[data-model="custom-gguf"]') as HTMLElement);
+  expect(item.getByText("/models/b.gguf")).toBeTruthy();
+  expect(item.getByRole("button", { name: "Copy" }).closest("[data-file-id]")?.getAttribute("data-file-id")).toBe("gguf-b");
+});
+
 it("chooses and identifies an own file when policy allows only its digest", async () => {
   const digest = `gguf-${"abdcef01".repeat(8)}`;
   let path: string | null = null;

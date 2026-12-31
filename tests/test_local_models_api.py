@@ -2,6 +2,7 @@
 
 import errno
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -13,7 +14,7 @@ from urllib.parse import urlencode
 
 import pytest
 
-from brindle import airgap, cascade, config, local_setup, model_availability, profiles, tmux, worker_models
+from brindle import airgap, cascade, config, doctor, local_setup, model_availability, profiles, tmux, worker_models
 from brindle.db import Agent, Workspace
 from brindle.native import client, local_models, manage, runner, runtime, serve
 from brindle.pro import managed_models, team_policy
@@ -251,6 +252,96 @@ def test_daemon_tool_test_checks_the_saved_profile(repo, monkeypatch):
     assert calls == ["a"]
     assert [(kind, fields.get("result", {}).get("ok") or fields["error"]["code"])
             for kind, fields in events] == [("job.done", True), ("job.failed", "policy"), ("job.failed", "policy")]
+
+
+def test_daemon_tool_test_refuses_unsaved_model_outside_gateway(repo, monkeypatch):
+    from brindle.daemon import routes_actions
+    from test_daemon_actions import _send
+
+    managed = managed_models.Managed("org", team_policy.ProviderConfig(
+        "openai-compatible", endpoint="https://gateway.example/v1"), False)
+    access = team_policy.Access(org_id="org", managed=managed, allowed_providers=("ollama",))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+    monkeypatch.setattr(routes_actions, "_spawn", lambda work: work())
+    events = []
+    monkeypatch.setattr(routes_actions.bus, "publish", lambda db, kind, **fields: events.append((kind, fields)))
+    calls = []
+
+    def complete(self, *args):
+        calls.append(self.endpoint)
+        return client.Reply(text="5", tool_calls=[], stop_reason="stop")
+
+    monkeypatch.setattr(client.Client, "complete", complete)
+
+    status, _ = _send("POST", "/v1/local-models/servers/tool-test",
+                      {"url": SERVER, "model": "unsaved", "repo": str(repo)})
+    assert status == 202
+    [(kind, fields)] = events
+    assert (kind, fields.get("error", {}).get("code"), calls) == ("job.failed", "policy", [])
+
+
+def test_managed_gateway_blocks_server_offers(asked, monkeypatch):
+    managed = managed_models.Managed("org", team_policy.ProviderConfig(
+        "openai-compatible", endpoint="https://gateway.example/v1"), False)
+    access = team_policy.Access(org_id="org", managed=managed, allowed_providers=("ollama",))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+
+    server = local_models.check_server(SERVER)
+    assert (server.blocked_by_org, server.models) == (True, ())
+
+
+@pytest.mark.parametrize("failure, reachable", [
+    ("http", True),
+    pytest.param("url", False, marks=pytest.mark.variant(
+        "transport errors may embed a credential-bearing URL in their reason")),
+    pytest.param("connection", False, marks=pytest.mark.variant(
+        "a transport error without a URL retains its diagnostic reason")),
+    pytest.param("query", False, marks=pytest.mark.variant(
+        "a transport error may quote a query without the full endpoint")),
+    pytest.param("userinfo", False, marks=pytest.mark.variant(
+        "http.client can reject a legacy endpoint and quote its user info")),
+])
+def test_probe_hides_query_credentials(monkeypatch, failure, reachable):
+    base_url = ("http://user:secret-value@localhost/v1" if failure == "userinfo"
+                else SERVER + "/v1?api-key=secret-value")
+    profile = profiles.Profile(name="legacy", description="", provider="native", prompt="",
+                               base_url=base_url, model="a")
+
+    reason = "Connection refused by test server"
+
+    def fail(request, **kwargs):
+        if failure == "http":
+            raise urllib.error.HTTPError(request.full_url, 403, "denied", {}, io.BytesIO())
+        if failure == "userinfo":
+            raise http.client.InvalidURL("Invalid port: 'secret-value@localhost'")
+        details = {"url": request.full_url, "connection": ConnectionRefusedError(reason),
+                   "query": "Invalid query: api-key=secret-value"}
+        raise urllib.error.URLError(details[failure])
+
+    monkeypatch.setattr("urllib.request.urlopen", fail)
+    ok, detail = runner.probe(runner.endpoint_for(profile))
+    assert ok is reachable
+    assert "secret-value" not in detail
+    if failure == "connection":
+        assert reason in detail
+
+
+def test_doctor_native_checks_hide_legacy_endpoint_credentials(monkeypatch):
+    base_url = SERVER + "/v1?api-key=secret-value"
+    statuses = {"offline": (False, "Connection refused"), "unknown-context": (True, "is available"),
+                "small-context": (True, "is available")}
+    legacy = [profiles.Profile(name=model, description="", provider="native", prompt="",
+                               base_url=base_url, model=model, context_tokens=8192) for model in statuses]
+    monkeypatch.setattr(profiles, "list_profiles", lambda root: legacy)
+    monkeypatch.setattr(runner, "probe", lambda endpoint: statuses[endpoint.model])
+    monkeypatch.setattr(runner, "is_ollama", lambda endpoint: True)
+    monkeypatch.setattr(runner, "server_context", lambda endpoint: 4096 if endpoint.model == "small-context" else None)
+
+    checks = doctor.native_checks(None)
+    assert {check.name for check in checks} == {
+        "model offline", "model unknown-context", "model small-context", "context unknown-context", "context small-context",
+    }
+    assert all("secret-value" not in check.detail for check in checks)
 
 
 def test_another_server_is_kept_until_it_and_its_models_are_removed(asked, repo, monkeypatch):

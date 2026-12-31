@@ -105,17 +105,37 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
     const read = ++reads.current;
     setOffers({});
     const version = jobVersion.current;
-    const take = async <T,>(request: Promise<T>, apply: (value: T) => void, failed?: () => void) => {
-      try { const value = await request; if (read === reads.current) apply(value); }
+    const take = async <T,>(request: Promise<T>, apply?: (value: T) => void, failed?: () => void) => {
+      try { const value = await request; if (read === reads.current) { apply?.(value); return value; } }
       catch (e) { if (read === reads.current) { failed?.(); setError(message(e)); } }
+    };
+    const inventory = async () => {
+      const readSettings = () => take(client.localRuntimeSettings(repo));
+      let before = await readSettings();
+      for (let attempt = 0; attempt < 2 && read === reads.current; attempt++) {
+        const value = await take(client.localRuntimeModels(repo));
+        if (read !== reads.current) return;
+        const after = value ? await readSettings() : before;
+        if (read !== reads.current) return;
+        const matched = before?.model_path != null && before.model_path === after?.model_path;
+        if (attempt === 0 && value && before && after && before.model_path !== after.model_path) {
+          before = after;
+          continue;
+        }
+        setSettings(after ?? before ?? null);
+        setModels(value && !matched ? { ...value, models: value.models.map((model) => (
+          model.name === "custom-gguf" ? { ...model, file_id: null } : model
+        )) } : value ?? null);
+        setModelsFailed(!value);
+        return;
+      }
     };
     if (repo) {
       void take(client.routing(repo, { scope: "user", learned: false }).then((result) => result.policy).catch(() => undefined), setPolicy);
     }
     await Promise.all([
       take(client.localRuntime(repo), (value) => { setStatus(value); setStatusFailed(false); }, () => { setStatus(null); setStatusFailed(true); }),
-      take(client.localRuntimeModels(repo), (value) => { setModels(value); setModelsFailed(false); }, () => { setModels(null); setModelsFailed(true); }),
-      take(client.localRuntimeSettings(repo), setSettings, () => setSettings(null)),
+      inventory(),
       take(client.localServers(repo), (value) => setServers(value.servers)),
       take(client.savedLocalServers(repo), (value) => setSavedServers(value.servers)),
       take(client.savedLocalModels(repo), (value) => setSaved(value.models), () => setSaved(null)),
