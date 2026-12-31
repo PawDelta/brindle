@@ -138,6 +138,7 @@ def test_size_fallback_skips_a_disallowed_local_server(monkeypatch):
     assert profiles.local_fallback(profile) == "dev.claude-haiku"
 
 
+@pytest.mark.variant("preview must judge the personal profile against its frozen managed snapshot, not the repo's")
 def test_personal_routing_admits_the_managed_user_model(db, repo, monkeypatch):
     from brindle import autopilot, config, policy
     from brindle.pro import managed_models

@@ -1177,7 +1177,10 @@ def test_unsupported_runtime_does_not_identify_or_look_up_a_file(repo, monkeypat
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
-@pytest.mark.parametrize("cancel_before_commit", [False, True], ids=["commit", "cancel"])
+@pytest.mark.parametrize("cancel_before_commit", [
+    pytest.param(False, id="commit", marks=pytest.mark.variant("a finished identify job must publish the file's id")),
+    pytest.param(True, id="cancel"),
+])
 def test_the_identify_job_returns_the_own_files_id_and_the_row_shows_it(repo, machine, cancel_before_commit):
     weights, adapter = repo / "mine.gguf", repo / "adapter.gguf"
     weights.write_bytes(b"weights")
