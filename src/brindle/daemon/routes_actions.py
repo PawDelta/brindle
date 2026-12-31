@@ -2643,7 +2643,8 @@ def _validate_profile_model(repo: str, profile) -> None:
         try:
             persisted = urlsplit(profile.base_url or "")
             # Accessing port validates its syntax and range.
-            if persisted.port == 0 or "@" in persisted.netloc:
+            if profile.base_url and (persisted.scheme not in ("http", "https") or not persisted.hostname
+                                     or persisted.port == 0 or "@" in persisted.netloc):
                 raise ValueError
             resolved = profiles.launch_profile((profile, False), repo)
             effective = managed_models.apply_profile(routing.managed, resolved)

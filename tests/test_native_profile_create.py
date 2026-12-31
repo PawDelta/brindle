@@ -13,6 +13,8 @@ from test_daemon_actions import _send
         "an out-of-range port in a persisted endpoint must take precedence over a policy denial")),
     pytest.param("http://user:secret@localhost:11434/v1", marks=pytest.mark.variant(
         "userinfo must be rejected even when a managed endpoint would replace the persisted endpoint")),
+    pytest.param("user:secret@localhost:11434/v1", marks=pytest.mark.variant(
+        "a scheme-less address can hide credentials outside the parsed authority")),
 ])
 def test_native_profile_create_rejects_invalid_persisted_endpoint(repo, monkeypatch, endpoint):
     managed = managed_models.Managed("acme", team_policy.ProviderConfig(

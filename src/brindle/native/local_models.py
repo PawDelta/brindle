@@ -688,7 +688,7 @@ def _sizes_of(model: str) -> tuple[str, ...]:
 
 def _allowed(repo_root: str | None, model: str | None,
              fitting: Callable[[float], runtime.ModelSpec | None], *,
-             launch: bool = False) -> tuple[runtime.ModelSpec, runtime.Selection | None]:
+             launch: bool = True) -> tuple[runtime.ModelSpec, runtime.Selection | None]:
     """The built-in model ``fitting`` finds for this machine's memory, once the
     platform, the person's settings and the org's policy allow it."""
     if not runtime.supported():
@@ -718,7 +718,7 @@ def _allowed(repo_root: str | None, model: str | None,
 def _offered(repo_root: str | None, model: str | None = None) -> tuple[worker_models.Model, runtime.Selection]:
     """What would run for ``model`` (None: the one for this machine): its pick, and
     the person's files and flags for it."""
-    spec, choice = _allowed(repo_root, model, lambda memory: runtime.setup_model(memory, model), launch=True)
+    spec, choice = _allowed(repo_root, model, lambda memory: runtime.setup_model(memory, model))
     assert choice is not None
     pick = _pick(spec.name)
     if pick is None:
@@ -1000,7 +1000,7 @@ def start_download(repo_root: str | None, model: str, *, on_change: Callable[[Se
 
     def allow() -> runtime.ModelSpec:
         return _allowed(repo_root, model, lambda memory: (
-            runtime.MODELS[model] if runtime.MODELS[model].min_memory_gb <= memory else None))[0]
+            runtime.MODELS[model] if runtime.MODELS[model].min_memory_gb <= memory else None), launch=False)[0]
 
     spec = allow()
     return _start("download", spec.name, lambda progress: local_setup.download_model(
