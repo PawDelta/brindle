@@ -11,7 +11,7 @@ import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../s
 import { useAppState, useStore } from "../../store/useStore";
 import { PendingRow } from "../Chat/Pending";
 import { AiBadge, useChatFeature } from "../Chat/people";
-import { chatPlainText } from "../Knowledge/Markdown";
+import { chatPreview } from "../Chat/chatPreview";
 import { inboxLine, seenAt } from "./items";
 import { ageOf, teamKeys, unread, type Row } from "./queue";
 
@@ -133,7 +133,9 @@ function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead, se
   const isUnread = unread(row);
   const waiting = row.items.some((i) => i.chat?.waiting);
   const who = senderOf(item);
-  const text = chatPlainText(item.excerpt || item.reason).trim();
+  const preview = chatPreview(item.excerpt || item.reason);
+  const text = preview.text.trim();
+  const from = preview.text.length - preview.text.trimStart().length;
   const title = inboxLine(text);
   const where = chat.conv_name ? `#${chat.conv_name}` : item.kind === "chat_direct" ? "a direct message" : "";
   const read = () => {
@@ -164,7 +166,7 @@ function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead, se
         <ChatSenderAvatar item={item} />
         <div className="iq-tx">
           <div className="iq-t" data-field="title">
-            {excerptWithMentions(title)}
+            {preview.render(excerptWithMentions, title, from)}
           </div>
           <div className="iq-m">
             <b>{who}</b> {chat.sender?.kind === "brindle" && <><AiBadge /> </>}<span>{item.reason.toLowerCase()}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}</span>{where && <> in <b>{where}</b></>}
@@ -179,7 +181,7 @@ function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead, se
       {open && <div className="iq-body" data-field="body">
         {text !== title && <details>
           <summary>Message preview</summary>
-          <p className="whitespace-pre-wrap break-words">{excerptWithMentions(text)}</p>
+          <p className="whitespace-pre-wrap break-words">{preview.render(excerptWithMentions, text, from)}</p>
         </details>}
         <div className="iq-acts">{openMessage}{sessionTitle && openSession && <button type="button" className="btn btn-quiet text-xs" onClick={openSession}>{sessionTitle}</button>}
           {followed && <Unfollow client={client} chat={chat} read={read} />}</div>

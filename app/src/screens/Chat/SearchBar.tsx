@@ -22,7 +22,7 @@ import { quiet } from "../../components/ui";
 import { useAppTheme } from "../../components/useAppTheme";
 import type { ChatConvDTO, ChatHitDTO, ChatPrincipalDTO, ChatSearchFilters } from "../../store/chat";
 import { useAppState } from "../../store/useStore";
-import { chatPlainText } from "../Knowledge/Markdown";
+import { chatPreview } from "./chatPreview";
 import { datedTime } from "./messageTime";
 import { AiBadge, byName, useDirectoryAccount, usePerson } from "./people";
 import { useConvTitle } from "./sidebarPeople";
@@ -63,7 +63,7 @@ function Hit({ hit, words, where }: { hit: ChatHitDTO; words: Set<string>; where
           {hit.root ? <span className="whitespace-nowrap" data-in="thread">in a thread</span> : null}
           {date && <time title={dateTimeTitle(date)} className="ml-auto whitespace-nowrap pl-2 font-mono text-[11px]">{datedTime(date)}</time>}
         </span>
-        <span className="block truncate text-sm leading-[21px] text-ink-2" data-testid="search-snippet">{marked(chatPlainText(hit.snippet ?? ""), words)}</span>
+        <span className="block truncate text-sm leading-[21px] text-ink-2" data-testid="search-snippet">{chatPreview(hit.snippet ?? "").render((text) => marked(text, words))}</span>
       </span>
     </>
   );

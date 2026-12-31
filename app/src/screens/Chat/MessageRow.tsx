@@ -15,6 +15,7 @@ import type { Route } from "../../routes";
 import type { ChatMention, ChatNotice, ChatPostDTO } from "../../store/chat";
 import { ageOf } from "../Inbox/queue";
 import { ChatProse } from "./ChatProse";
+import { EmojiText } from "../../emoji/Emoji";
 import { chatBudgetLabel, chatBytesLeft } from "./chatText";
 import { ExpandedKeys, isNewline } from "./FormatBar";
 import { hasFileNamesAsBody, MessageAttachments } from "./MessageAttachments";   // l2
@@ -64,7 +65,7 @@ function mentionText(mentions: ChatMention[] | undefined, me: string, here: bool
   if (here) people.set("here", "");
   if (!people.has("brindle")) people.set("brindle", "");
   const handles = /\b(?:https?:\/\/|www\.)[^\s<>]+|(?<![\p{L}\p{N}_@])@([\p{L}\p{N}_.-]+)(?![\p{L}\p{N}_.@-])/giu;
-  return (text: string, key: string): ReactNode => {
+  return (text: string, key: string, emojiSize?: number): ReactNode => {
     const parts: ReactNode[] = [];
     let last = 0;
     for (const match of text.matchAll(handles)) {
@@ -76,13 +77,13 @@ function mentionText(mentions: ChatMention[] | undefined, me: string, here: bool
       if (sub === undefined) continue;
       const name = handle.toLowerCase();
       const who = !!me && sub === me ? "you" : here && name === "here" ? "here" : name === "brindle" ? "brindle" : "person";
-      parts.push(text.slice(last, match.index));
+      parts.push(<EmojiText key={`text-${last}`} text={text.slice(last, match.index)} size={emojiSize} />);
       const end = match.index + 1 + handle.length;
       parts.push(<span key={match.index} data-mention={who}
         className={who === "you" || who === "here" ? AT_YOU : AT}>{text.slice(match.index, end)}</span>);
       last = end;
     }
-    return last ? <Fragment key={key}>{parts}{text.slice(last)}</Fragment> : text;
+    return <Fragment key={key}>{parts}<EmojiText text={text.slice(last)} size={emojiSize} /></Fragment>;
   };
 }
 
@@ -164,6 +165,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
   const [error, setError] = useState<string | null>(null);
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const at = message.at ? new Date(message.at * 1000) : undefined;
+  const text = message.text ?? "";
   const renderText = mentionText(message.mentions, me, !!message.to?.some((t) => t.here));
 
   const act = (work: () => unknown, done: () => void) => {
@@ -238,10 +240,9 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
       ? <ProposalCard fromChat client={client} proposal={{ proposal: rule.proposal!, conv, what: rule.what, title: rule.title, text: rule.text, proposed_by: rule.proposed_by }} />
       : <RuleSuggestion message={message} conv={conv} client={client} navigate={navigate} />;
   } else if (!SAID.has(kind)) {
-    const text = message.text ?? "";
-    body = <p className="whitespace-pre-wrap text-sm leading-[21px] text-ink [overflow-wrap:anywhere]" data-kind="unknown">{renderText ? renderText(text, "body") : text}</p>;
+    body = <p className="whitespace-pre-wrap text-sm leading-[21px] text-ink [overflow-wrap:anywhere]" data-kind="unknown">{renderText(text, "body")}</p>;
   } else {
-    body = <ChatProse text={message.text ?? ""} renderText={renderText} />;
+    body = <ChatProse text={text} renderText={renderText} />;
   }
 
   const reply = onReply && !message.root && !message.replies ? onReply : undefined;

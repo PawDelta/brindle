@@ -8,12 +8,14 @@
    Each draft (including its expanded state) lives in a store keyed by `draftKey`, not in the component,
    so a box unmounted mid-draft comes back as it was. */
 
+import { Smile } from "lucide-react";
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { fileAttachment } from "../../../api/attachments";
 import type { AnalysisDoc } from "../../../api/client";
 import type { ChatAttachmentDTO } from "../../../api/schema";
 import { CloseIcon, FileIcon, PaperclipIcon, PlusIcon, TextLinesIcon } from "../../../components/icons";
 import { button, main } from "../../../components/ui";
+import { EmojiPicker } from "../../../emoji/EmojiPicker";
 import { commandKey } from "../../../lib/platform";
 import { notKeyed } from "../../../lib/typedText";
 import { useDismiss } from "../../../media/useDismiss";
@@ -22,7 +24,7 @@ import type { ChatMention } from "../../../store/chat";
 import { isPlanDoc } from "../../Library/libraryStages";
 import { fitChatFile, isChatImage } from "../../Chat/chatFiles";
 import { byteCount, chatBudgetLabel, chatBytesLeft } from "../../Chat/chatText";
-import { continueList, editChatFormat, ExpandedKeys, ExpandToggle, FormatBar, formatShortcut, FormatToggle, isNewline, type ChatFormatEdit, type FormatCommand } from "../../Chat/FormatBar";
+import { continueList, editChatFormat, ExpandedKeys, ExpandToggle, FormatBar, formatButtonClass, formatShortcut, FormatToggle, isNewline, type ChatFormatEdit, type FormatCommand } from "../../Chat/FormatBar";
 import { chatPlainText } from "../../Knowledge/Markdown";
 import { useChatMentions, type MentionScope } from "../Visuals/Mentions";
 
@@ -201,6 +203,8 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   const [scrolled, setScrolled] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [emojiAnchor, setEmojiAnchor] = useState<HTMLButtonElement | null>(null);
+  if (emojiAnchor && (disabled || !compact)) setEmojiAnchor(null);
   const [formatOpen, setFormatOpen] = useState(() => {
     try { return !!compact && localStorage.getItem(FORMAT_KEY) === "open"; } catch { return false; }
   });
@@ -231,6 +235,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     setOwnError(null);
     setPreview(null);
     setAddOpen(false);
+    setEmojiAnchor(null);
   }
 
   // The field is as tall as its text; the box's 40vh stops it there and the text scrolls inside.
@@ -325,6 +330,15 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   const applyFormat = (command: FormatCommand) => {
     const el = editor.current;
     if (el && !disabled) replaceSelection(el, editChatFormat(el.value, el.selectionStart, el.selectionEnd, command));
+  };
+  const pickEmoji = (emoji: string) => {
+    setEmojiAnchor(null);
+    const el = editor.current;
+    if (!el || disabled) return;
+    const { selectionStart: from, selectionEnd: to } = el;
+    const end = from + emoji.length;
+    replaceSelection(el, { from, to, insert: emoji, selection: [end, end] });
+    markPasted();
   };
   const toggleFormat = () => {
     const next = !formatOpen;
@@ -628,6 +642,13 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
               change(draftKey, (s) => ({ ...s, expanded: !s.expanded }));
               editor.current?.focus({ preventScroll: true });
             }} />
+            <button type="button" className={formatButtonClass} aria-label="Add emoji" title="Add emoji"
+              aria-haspopup="dialog" aria-expanded={!!emojiAnchor} disabled={disabled}
+              onMouseDown={(e) => e.preventDefault()} onClick={(e) => setEmojiAnchor(emojiAnchor ? null : e.currentTarget)}>
+              <Smile size={17} strokeWidth={1.75} aria-hidden />
+            </button>
+            {emojiAnchor && <EmojiPicker anchor={emojiAnchor} boundary={emojiAnchor.closest<HTMLElement>('[data-testid="thread-panel"]') ?? undefined}
+              onPick={pickEmoji} onDismiss={() => setEmojiAnchor(null)} />}
             {send}
           </div>
         ) : (

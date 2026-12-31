@@ -43,7 +43,7 @@ function bareAddress(text: string): string {
   return address;
 }
 
-export function chatPlainText(text: string, omitBareUrls = false): string {
+export function chatPlainText(text: string, omitBareUrls = false, codeText = (text: string) => text): string {
   let plain = "";
   let last = 0;
   for (const m of text.matchAll(CHAT_INLINE)) {
@@ -52,7 +52,8 @@ export function chatPlainText(text: string, omitBareUrls = false): string {
     if (m[6] !== undefined && !chatHref(m[6])) {
       plain += omitBareUrls ? "[" + m[5] + "] " : m[0];
     } else {
-      plain += omitBareUrls && m.groups?.bare ? " " : m[2] ?? (inner === undefined ? m[0] : chatPlainText(inner, omitBareUrls));
+      plain += omitBareUrls && m.groups?.bare ? " " : m[2] !== undefined ? codeText(m[2]) :
+        inner === undefined ? m[0] : chatPlainText(inner, omitBareUrls, codeText);
     }
     last = m.index + m[0].length;
   }
