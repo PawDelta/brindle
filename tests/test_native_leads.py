@@ -25,7 +25,8 @@ def _profile(repo, name: str, body: str) -> None:
     pytest.param(None, marks=pytest.mark.variant("an unrestricted listing still skips an unusable endpoint")),
 ])
 def test_malformed_profile_does_not_hide_valid_native_profile(repo, monkeypatch, grant):
-    from brindle import profiles, worker_models
+    from brindle import autopilot, config, profiles, quota, worker_models
+    from brindle.native import runner
     from brindle.pro import team_policy as tp
     from brindle.service.routing import RoutingPolicy
 
@@ -40,6 +41,12 @@ def test_malformed_profile_does_not_hide_valid_native_profile(repo, monkeypatch,
     rows = leads.lead_models(root, catalog_data={}, local_has=lambda *args: True)
     assert "good" in {row.profile for row in rows}
     assert "bad" not in {row.profile for row in rows}
+    monkeypatch.setattr(runner, "ollama_kind", lambda *args: False)
+    monkeypatch.setattr(serve, "reachable", lambda server: True)
+    cfg = config.RepoConfig(routing={"light": ["bad", "good"]})
+    _, remaining, skipped, _ = autopilot.eligible(cfg, root, "light")
+    assert remaining == ["good"] and len(skipped) == 1
+    assert quota.native_down(root, profiles.load_profile("bad", root))
     gate = RoutingPolicy.load(root)
     for name in ("good", "bad"):
         profile = profiles.load_profile(name, root)

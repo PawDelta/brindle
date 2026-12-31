@@ -90,6 +90,7 @@ def test_registered_gguf_is_named_by_its_digest_until_the_file_changes(tmp_path,
     pytest.param("tightened-setup", marks=pytest.mark.variant("setup's already-serving path enrolls before any request")),
     pytest.param("tightened-setup-busy", marks=pytest.mark.variant("setup cannot succeed when enrollment is blocked")),
     pytest.param("tightened-setup-cancelled", marks=pytest.mark.variant("cancelling at launch leaves enrollment pending")),
+    pytest.param("tightened-warmup", marks=pytest.mark.variant("policy can narrow while a new server loads")),
     pytest.param("busy-record", marks=pytest.mark.variant("a busy server lock must not discard a finished hash")),
     pytest.param("enrolled-busy", marks=pytest.mark.variant("an enrolled request can overlap a server record writer")),
     pytest.param("ownership-probe-error", marks=pytest.mark.variant("a failed enrollment ownership probe is a client error")),
@@ -134,8 +135,18 @@ def test_running_custom_model_digest_verification(case, tmp_path, monkeypatch):
     host = serve.llama_base_url(model).removesuffix("/v1")
     monkeypatch.setattr(serve, "hosts_in_use", lambda db: {host})
     server = serve.Server(host, models=[model])
-    serve.start_llama(server, context_tokens=4096, parallel=1, repo_root=None)
-    if tightened or case in ("enrolled-busy", "ownership-probe-error"):
+    if case == "tightened-warmup":
+        def finish_loading(*args, **kwargs):
+            nonlocal allowed
+            allowed = (granted,)
+            return True
+
+        monkeypatch.setattr(runtime, "ensure_engine", lambda *args, **kwargs: None)
+        monkeypatch.setattr(serve, "wait_reachable", finish_loading)
+        assert local_setup.setup_runtime(model=model)
+    else:
+        serve.start_llama(server, context_tokens=4096, parallel=1, repo_root=None)
+    if (tightened and case != "tightened-warmup") or case in ("enrolled-busy", "ownership-probe-error"):
         setup = case.startswith("tightened-setup")
         if setup:
             def probe(*args):

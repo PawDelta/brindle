@@ -1365,11 +1365,8 @@ def native_kind(api: str | None, base_url: str | None, managed_endpoint: str | N
     if not base_url:
         return HOSTED_API
     try:
-        url = urlsplit(base_url)
-        host, _ = url.hostname, url.port
+        host = serve.endpoint_hostname(base_url)
     except ValueError:
-        return "unknown"
-    if not host or url.scheme not in ("http", "https"):
         return "unknown"
     if managed_endpoint and base_url.rstrip("/") == managed_endpoint.rstrip("/"):
         return HOSTED_API

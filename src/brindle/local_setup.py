@@ -166,8 +166,11 @@ def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = Non
     Remote and unmanaged non-Ollama servers skip this check. ``ollama`` is
     the caller's prior discovery, when available. Failed discovery and
     unknown memory or size for a managed runtime prevent loading."""
-    if not serve.is_local(base_url):
-        return None
+    try:
+        if not serve.is_local(base_url, strict=True):
+            return None
+    except ValueError as e:
+        return str(e)
     llama = serve.is_llama(base_url)
     if not llama and ollama is None:
         from brindle.native import client, runner
@@ -527,14 +530,12 @@ def setup_runtime(
             raise _Withdrawn(changed)
         return grant
 
-    if served is True:
-        if progress is not None:
-            progress(runtime.Progress("launch"))
+    def finish_setup(*, check_owner: bool = False) -> SetupResult:
         try:
             grant = recheck()
             if grant is not None:
                 serve.require_model_verification(server.host, choice, grant)
-            elif not serve.llama_owned(server.host):
+            elif check_owner and not serve.llama_owned(server.host):
                 return _fallback(model, "unowned llama-server on the reserved port; refusing to use it", "other_server")
         except (_Withdrawn, serve.LaunchDenied, ServiceError) as e:
             return _fallback(model, str(e), e.code)
@@ -543,6 +544,11 @@ def setup_runtime(
         except (OSError, ValueError, subprocess.SubprocessError) as e:
             return _fallback(model, "Could not verify the running llama-server", "launch", e)
         return _ready(model)
+
+    if served is True:
+        if progress is not None:
+            progress(runtime.Progress("launch"))
+        return finish_setup(check_owner=True)
     if served is False:
         return _fallback(model, f"The running llama-server does not serve the selected configuration for {model}",
                          "other_server")
@@ -577,9 +583,7 @@ def setup_runtime(
             proc = serve.start_llama(server, context_tokens=context, parallel=parallel,
                                      repo_root=root, expected=choice)
             if serve.wait_reachable(server, serve.WARM_TIMEOUT, proc=proc, expected=choice):
-                if runtime.selection(model) != choice:
-                    return _fallback(model, changed, "changed")
-                return _ready(model)
+                return finish_setup()
     except ValueError as e:
         # start_llama checks memory again under its lock, and raises what it found.
         if e.args and isinstance(e.args[0], MemoryShortage):
