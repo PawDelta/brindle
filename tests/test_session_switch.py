@@ -842,3 +842,15 @@ def test_cli_moves_the_current_session(db, repo, monkeypatch, inside):
     assert {a.id: a.provider for a in db.list_agents(ws.id)} == {
         "root": "claude", **({"other": "claude"} if inside else {}), "root-next": "codex",
     }
+
+
+@pytest.mark.variant("a move to another provider: the old launch record would hold limits on the old model")
+def test_a_moved_worker_drops_the_model_its_old_provider_launched(db, setup, monkeypatch):
+    db.set_status("w1", "idle")
+    db.record_agent_launch_model("w1", "claude-sonnet-5-6")
+    monkeypatch.setattr(agents, "model_problem", lambda *a, **k: None)
+    monkeypatch.setattr(agents, "spawn", REAL_SPAWN)
+    monkeypatch.setattr(agents, "_launch", lambda db, a, ws, **kw: db.set_status(a.id, "processing"))
+    move_paused_workers(db)
+    # Limits and health then read the new route's model, not the old provider's.
+    assert db.get_agent("w1").provider == "codex" and db.agent_launch_model("w1") is None
