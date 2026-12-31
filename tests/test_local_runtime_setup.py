@@ -1,4 +1,5 @@
 import io
+import sys
 import urllib.error
 from types import SimpleNamespace
 
@@ -337,6 +338,7 @@ def test_cli_setup_is_refused_by_the_orgs_policy(repo, monkeypatch):
     assert CliRunner().invoke(cli.app, ["local", "setup"], input="y\n").exit_code == 1
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="The file-id record reader is POSIX-only")
 @pytest.mark.variant("CLI setup must authorize a custom model using its registered file ID")
 def test_cli_setup_accepts_a_custom_model_allowed_by_file_id(repo, monkeypatch):
     from typer.testing import CliRunner

@@ -1223,6 +1223,7 @@ def test_the_identify_job_returns_the_own_files_id_and_the_row_shows_it(repo, ma
     assert told[-1].file_id == expected and custom().file_id == expected
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="The file-id record reader is POSIX-only")
 @pytest.mark.parametrize("retarget", [
     False,
     pytest.param(True, marks=[
