@@ -44,7 +44,7 @@ async function setup({ features = ["reactions"], archived = false, deleted = fal
   render(<StoreContext.Provider value={store}><ChatPeopleProvider client={client} conv={conv}>
     <ChatReactions client={client} conv={conv}><Row /></ChatReactions>
   </ChatPeopleProvider></StoreContext.Provider>);
-  return { client, read, show, post };
+  return { client, read, show, post, stale: () => chatWindow(store.getState().chat, conv, root)!.stale };
 }
 
 const group = () => screen.getByRole("group", { name: "Reactions" });
@@ -109,6 +109,19 @@ it("keeps the last click while a write is pending and preserves an intervening p
   expect((await read()).reactions).toEqual([thumbs]);
   expect(pressed("👍")).toBe("false");
   expect(pressed("🎉")).toBe("false");
+});
+
+it("reads the message again when a page arrived during the write: it may hold a later removal by another device", async () => {
+  const { client, post, show, stale } = await setup();
+  const react = client.chatReact.bind(client);
+  vi.spyOn(client, "chatReact").mockImplementationOnce(async (...args) => {
+    const result = await react(...args);
+    show({ ...post, reactions: [thumbs] });
+    return result;
+  });
+  expect(stale()).toBe(false);
+  await act(async () => { fireEvent.click(quick()); });
+  expect(stale()).toBe(true);
 });
 
 it.each([{ features: [] }, { archived: true }, { deleted: true }])("hides reaction controls with %o", async (flags) => {

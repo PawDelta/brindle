@@ -924,9 +924,10 @@ function reduceAction(state: ChatState, action: ChatAction | { type: string }): 
       const w = chatWindow(state, conv, root);
       const row = w?.messages.find((m) => m.seq === base.seq);
       if (!w || w.opened !== opened || !row || row.deleted) return state;
-      // A page can arrive during the write. Preserve its edits and other people's reactions.
+      // A page can arrive during the write. Preserve its edits and other people's reactions, and read again:
+      // it may be from before the write, or hold a later change by this person's other device.
       const reactions = row === base ? action.reactions : withOwnReaction(row.reactions ?? [], emoji, sub, on);
-      const next = { ...w, messages: w.messages.map((m) => m === row ? { ...m, reactions } : m) };
+      const next = { ...w, stale: w.stale || row !== base, messages: w.messages.map((m) => m === row ? { ...m, reactions } : m) };
       return root
         ? { ...state, threads: { ...state.threads, [threadKey(conv, root)]: next } }
         : { ...state, open: { ...state.open, [conv]: next } };
