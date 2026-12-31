@@ -6467,13 +6467,14 @@ def _live_dialog(provider, screen: str) -> bool:
 
     plain, styled = prompt_answer.plain(screen).splitlines(), screen.splitlines()
     start, end = provider._draft_bounds(screen, plain)
+    codex = isinstance(provider, providers.Codex)
     if len(plain) == len(styled) and 0 <= start < end <= len(styled):
-        if isinstance(provider, providers.Codex) and provider.MENU_CHOICE.match(plain[start]):
-            return provider.screen_state(screen) == "waiting"
-        # The draft's words blanked in place, its prompt mark and the layout
-        # kept: what it quotes isn't on screen as a menu.
-        rows = [*styled[:start], "› ", *([""] * (end - start - 1)), *styled[end:]]
-        screen = "\n".join(rows) + ("\n" if screen.endswith("\n") else "")
+        if not (codex and provider.MENU_CHOICE.match(plain[start])):
+            # Blank only draft words and keep the prompt mark and layout.
+            rows = [*styled[:start], "› ", *([""] * (end - start - 1)), *styled[end:]]
+            screen = "\n".join(rows) + ("\n" if screen.endswith("\n") else "")
+    if codex:
+        return provider.paste_blocked(screen, False) == "approval"
     return provider.screen_state(screen) == "waiting"
 
 
