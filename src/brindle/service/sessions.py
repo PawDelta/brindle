@@ -409,7 +409,10 @@ def supervisor_problem(provider: str, repo_root: str | None, acc=None) -> tuple[
     from brindle.pro import team_policy
 
     acc = acc if acc is not None else team_policy.access(repo_root)
-    if why := acc.refusal(provider):
+    if provider == "native":
+        if not acc.offers_native():
+            return "policy", acc.error or f"org {acc.org_id} doesn't allow any models in brindle's own loop"
+    elif why := acc.refusal(provider):
         return "policy", why
     if providers_install.turned_off(provider):
         return "off", f"{cli_name(provider)} is turned off in brindle"
@@ -436,7 +439,8 @@ def _usable(repo_root: str | None):
     acc = team_policy.access(repo_root)
     # The owner's choice is judged with its own profile's env (agents.supervisor_choice).
     choice = agents.supervisor_choice(repo_root) if repo_root else None
-    chosen = choice.provider if choice is not None and acc.allows(choice.provider) else None
+    chosen = choice.provider if choice is not None and (
+        acc.offers_native() if choice.provider == "native" else acc.allows(choice.provider)) else None
     if chosen:
         yield chosen
     try:

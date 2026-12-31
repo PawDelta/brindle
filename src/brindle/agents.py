@@ -649,7 +649,8 @@ def _access_problem(repo, profile, policy, routing=None):
     if routing.access.error:
         return "unavailable", "policy_unavailable"
     model = routing.access.launch_model(profile.provider, profile.model)   # an Opus alias as the org grants it
-    if (routing.policy_refusal(profile, profile.provider, model)
+    effective = managed_models.apply_profile(routing.managed, profile) if profile.provider == "native" else profile
+    if (routing.policy_refusal(effective, profile.provider, effective.model if profile.provider == "native" else model)
             or (routing.managed and managed_models.refusal(routing.managed, profile))
             or profile.permission_denies_errors):
         return "block", "access_policy"
@@ -2950,15 +2951,25 @@ def resolve_review_launch(profile, ws: Workspace, parent_id: str | None) -> Revi
     return ReviewLaunch(resolved.model, config_home)
 
 
-def _check_launch_model(repo_root: str, provider: str, model: str | None, worker=None) -> None:
+def _check_launch_model(repo_root: str, provider: str, model: str | None, worker=None) -> str | None:
     """Recheck the model that will be launched. ``worker``: a delegated agent's
-    profile, which the org's provider and profile allowlists judge too."""
+    profile, which the org's provider and profile allowlists judge too.
+    Return the file id when the grant depends on that particular GGUF."""
     if not model and worker is None:
         return
     from brindle.policy import Decision
     from brindle.pro import team_policy
     from brindle.service.routing import RoutingPolicy
 
+    if provider == "native":
+        if worker is None:
+            raise AgentError("Missing launch profile")
+        access = team_policy.access(repo_root)
+        kind = team_policy.native_kind(worker.api, worker.base_url, access.managed_endpoint)
+        file_id = team_policy.native_file_id(kind, model)
+        if not access.allows_native(worker.name, kind, model, file_id):
+            raise AgentError(access.native_denial(kind, model, file_id))
+        return access.native_digest_grant(kind, model, file_id)
     org = team_policy.ProPolicy(repo_root).policy()
     if isinstance(org, Decision):
         if not org.allowed:
@@ -3645,7 +3656,7 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         if agent.provider != "claude" or agent.mode in REPORTING_MODES:
             with _launch_step("profile_check_launch_model_s"):
                 _check_launch_model(ws.repo_root, agent.provider, model,
-                                    profile if agent.mode in REPORTING_MODES else None)
+                                    profile if agent.provider == "native" or agent.mode in REPORTING_MODES else None)
     provider = get_provider(agent.provider)
     if not model_checked:
         with _launch_step("model_check_s"):

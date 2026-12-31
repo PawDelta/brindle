@@ -776,17 +776,20 @@ def _merge(parent_meta: dict[str, str], parent_body: str,
     return merged, "\n\n".join(p for p in (parent_body.strip(), body.strip()) if p)
 
 
-def _resolve(name: str, repo_root: str | None, chain: tuple[str, ...] = ()) -> tuple[dict[str, str], str]:
+def _resolve(name: str, repo_root: str | None, chain: tuple[str, ...] = (), *,
+             text: str | None = None) -> tuple[dict[str, str], str]:
     """``name``'s frontmatter and body with its ``extends`` chain folded in:
     the child's fields override the parent's, ``rules`` packs accumulate, and
     the child's prompt follows the parent's. ``chain`` is the profiles that
-    led here, for cycle detection."""
-    found = _read(name, repo_root)
-    if found is None:
-        if chain:
-            raise KeyError(f"profile {chain[-1]!r} extends {name!r}, and there is no profile named {name!r}")
-        raise KeyError(f"no agent profile named {name!r}")
-    meta, body = _frontmatter(found[0])
+    led here, for cycle detection. ``text`` supplies the leaf before it is saved."""
+    if text is None:
+        found = _read(name, repo_root)
+        if found is None:
+            if chain:
+                raise KeyError(f"profile {chain[-1]!r} extends {name!r}, and there is no profile named {name!r}")
+            raise KeyError(f"no agent profile named {name!r}")
+        text = found[0]
+    meta, body = _frontmatter(text)
     parent = meta.pop("extends", "")
     if not parent:
         return meta, body
@@ -927,11 +930,11 @@ def _load(name: str, repo_root: str | None) -> Profile:
     return _apply_connection(load_sources(name, repo_root), repo_root)
 
 
-def load_sources(name: str, repo_root: str | None) -> tuple[Profile, bool]:
+def load_sources(name: str, repo_root: str | None, *, text: str | None = None) -> tuple[Profile, bool]:
     """Resolve a legacy profile's sources and report whether they set auth."""
-    if name in model_names.ALIASES and _read_exact(name, repo_root) is None:
+    if text is None and name in model_names.ALIASES and _read_exact(name, repo_root) is None:
         name = model_names.ALIASES[name]     # an old built-in id: load the renamed profile
-    meta, body = _resolve(name, repo_root)
+    meta, body = _resolve(name, repo_root, text=text)
     return replace(_build(meta, body, name), name=name), "auth" in meta
 
 
@@ -1021,10 +1024,15 @@ def local_fallback(profile: Profile, repo_root: str | None = None) -> str | None
 
     if runner.served(profile):
         return None
+    from brindle.service.routing import RoutingPolicy
+
+    gate = RoutingPolicy.load(repo_root or "")
     for other in profile.fallback:
         try:
-            load_profile(other, repo_root)
+            candidate = load_profile(other, repo_root)
         except (KeyError, ProfileError):
+            continue
+        if gate.refusal(candidate, loaded_profile=True):
             continue
         return other
     return None

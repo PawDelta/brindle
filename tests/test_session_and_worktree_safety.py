@@ -143,6 +143,7 @@ def started(repo, monkeypatch):
         return Agent("a1", ws_.id, profile, "claude", None, "interactive", "starting", "w1", None, 0.0)
 
     monkeypatch.setattr(agents, "spawn", fake_spawn)
+    monkeypatch.setattr(cli, "_resolve_supervisor", lambda *a, **kw: "claude")
     monkeypatch.setattr(git, "require_user_identity", lambda path: None)
     # Not this machine's sign-ins, which a busy one can fail to report in time.
     monkeypatch.setattr(cli, "_resolve_supervisor", lambda *a, **kw: "claude")

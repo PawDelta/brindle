@@ -30,6 +30,7 @@ from brindle.db import DB, Agent, Workspace
 log = logging.getLogger(__name__)
 
 GROUP = plugins.POLICY
+_UNREAD = object()
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,9 @@ class AssignInfo:
     branch: str | None = None
     actor: str | None = None
     running_workers: int | None = None  # this repo's workers still at work, before this one
+    kind: str | None = None
+    file_id: str | None = None
+    user_library: bool = False
 
 
 @dataclass(frozen=True)
@@ -122,10 +126,13 @@ def _decide(what: str, cfg: RepoConfig, repo_root: str, ask) -> Decision:
 def _profile_fields(profile: str | None, repo_root: str, *,
                     user_library: bool = False, cwd: str | None = None,
                     env: dict[str, str] | None = None,
-                    resolve_version: bool = False, root: bool = False) -> tuple[str | None, str | None]:
+                    resolve_version: bool = False, root: bool = False, native: dict | None = None,
+                    managed=_UNREAD) -> tuple[str | None, str | None]:
     """(provider, model) of ``profile``, best effort. ``user_library``: the
     person's profile of that name, never the repo's own (the company route
-    is still the repo's). ``root``: as a session's root launches it."""
+    is still the repo's). ``root``: as a session's root launches it. When
+    requested, fill ``native`` from the same profile snapshot, including the
+    managed endpoint and model as launched."""
     if not profile:
         return None, None
     try:
@@ -133,6 +140,19 @@ def _profile_fields(profile: str | None, repo_root: str, *,
         from brindle.profiles import load_profile
 
         p = load_profile(profile, None if user_library else repo_root)
+        if p.provider == "native" and (native is not None or managed is not _UNREAD):
+            from brindle.pro import managed_models, team_policy
+
+            try:
+                if managed is _UNREAD:
+                    managed = managed_models.current(repo_root)
+                p, kind = team_policy.effective_native(p, managed)
+                if native is not None:
+                    native.update(api=p.api, base_url=p.base_url, kind=kind,
+                                  file_id=team_policy.native_file_id(kind, p.model))
+            except Exception:
+                return "native", None   # unknown kind fails closed
+            return p.provider, p.model
         model = p.model
         if (model and resolve_version) or p.provider == "claude":
             from brindle.agents import routing_model
@@ -190,20 +210,29 @@ def assign_decision(cfg: RepoConfig, repo_root: str, profile: str, task: str, mo
                     branch: str | None = None, actor: Agent | None = None,
                     running_workers: int | None = None, cwd: str | None = None,
                     env: dict[str, str] | None = None,
-                    resolved: tuple[str, str | None] | None = None) -> Decision:
+                    resolved: tuple[str, str | None] | None = None,
+                    user_library: bool = False, managed=_UNREAD) -> Decision:
     """``check_assign``'s decision without auditing it: routing asks it of
     each candidate it weighs (brindle.cascade), and only the delegation that
     actually starts (or is refused) is audited."""
     from brindle import airgap
 
-    provider, model = resolved or _profile_fields(profile, repo_root, cwd=cwd, env=env, resolve_version=True)
+    native = {}
+    if resolved is None or resolved[0] == "native":
+        provider, model = _profile_fields(profile, repo_root, cwd=cwd, env=env, resolve_version=True,
+                                          native=native, user_library=user_library, managed=managed)
+        if resolved and (provider, model) != resolved:
+            return deny("The selected model changed before admission")
+    else:
+        provider, model = resolved
     info = AssignInfo(
         repo_root=repo_root, task=task, files=tuple(files or ()), weight=weight,
         profile=profile, provider=provider, model=model, mode=mode, branch=branch,
         actor=actor.id if actor else "user", running_workers=running_workers,
+        kind=native.get("kind"), file_id=native.get("file_id"), user_library=user_library,
     )
     if airgap.enabled(cfg):
-        ok, why = airgap.check_profile(profile, repo_root)
+        ok, why = airgap.check_profile(profile, None if user_library else repo_root)
         if not ok:
             return deny(why)
     return _decide("delegation", cfg, repo_root, lambda p: p.check_assign(info))

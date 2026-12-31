@@ -125,6 +125,23 @@ def allowed(acc, m: Model, repo_root: str | None = None, *, user_library: bool =
         return False
     if m.how == RUNTIME and not runtime.supported():
         return False
+    if m.how == CLI:
+        return acc.allows_profile(m.profile, *runs(m, repo_root, user_library=user_library))
+    from brindle import profiles
+
+    root = None if user_library else repo_root or acc.repo_root
+    try:
+        profile = profiles.load_profile(m.profile, root)
+    except KeyError:
+        # The picker writes this profile only after the person picks it.
+        if m.how != KEY or profiles.profile_source(m.profile, root):
+            return False
+        profile = profiles.Profile(m.profile, m.label, "native", "", api="openai", base_url=OPENROUTER_URL,
+                                   model=m.model, api_key_env=m.key_env)
+    except profiles.ProfileError:
+        return False
+    if profile.provider == "native":
+        return acc.allows_native_profile(profile, profile.model)
     return acc.allows_profile(m.profile, *runs(m, repo_root, user_library=user_library))
 
 
@@ -142,8 +159,17 @@ def offered(acc, tier: str, repo_root: str | None = None) -> list[Model]:
             and allowed(acc, m, repo_root)]
 
 
-def ready(m: Model, signed_in: list[str]) -> bool:
+def ready(m: Model, signed_in: list[str], repo_root: str | None = None) -> bool:
     """Whether the model's CLI, local endpoint or hosted key is ready."""
+    from brindle.pro import team_policy
+
+    if m.provider == "native" and not allowed(team_policy.access(repo_root), m, repo_root):
+        return False
+    return _ready(m, signed_in)
+
+
+def _ready(m: Model, signed_in: list[str]) -> bool:
+    """Probe after the caller has checked policy in the correct library."""
     if m.how == CLI:
         return m.provider in signed_in
     if m.how == RUNTIME:
@@ -236,17 +262,17 @@ def _apply(cfg, user: dict, repo_root: str | None, user_library: bool = False) -
         if m.how == RUNTIME:
             return (cfg.local_models and cfg.local_runtime is not False
                     and (m.model != runtime.CUSTOM_MODEL or user.get("local_runtime_model_path") is not None)
-                    and (not providers.probing() or ready(m, signed_in)))
+                    and (not providers.probing() or _ready(m, signed_in)))
         if m.how == KEY and not providers.probing():
             # Can't be told without reading the credential store (a `security`
             # run on macOS): ready, as a can't-be-told sign-in is; a later read checks.
             return True
         if m.how != LOCAL:
-            return ready(m, signed_in)
+            return _ready(m, signed_in)
         key = m.model or ""
         if not providers.probing():
             return True     # can't be told without the HTTP probe of Ollama: a later read makes it
-        if not _local_ready.get(key) and ready(m, signed_in):   # an HTTP probe of Ollama: cached once ready
+        if not _local_ready.get(key) and _ready(m, signed_in):   # an HTTP probe of Ollama: cached once ready
             _local_ready[key] = True
         return _local_ready.get(key, False)
 

@@ -202,7 +202,8 @@ def target_policy(repo_root: str | None):
 
 
 def target_allowed(provider: str, cfg, gate) -> bool:
-    return not (cfg and provider in cfg.exclude_providers) and gate.access.allows(provider)
+    return not (cfg and provider in cfg.exclude_providers) and (
+        gate.access.offers_native() if provider == "native" else gate.access.allows(provider))
 
 
 def target_profile(provider: str, repo_root: str | None, gate, *, name=None, agent_name=None):
@@ -239,11 +240,20 @@ def target_model(profile, ws, gate) -> str | None:
 def target_model_allowed(profile, model: str | None, repo_root: str | None, cfg, gate) -> bool:
     from brindle import policy
 
-    if not gate.access.allows_profile(profile.name, profile.provider, model):
+    kind = file_id = None
+    if profile.provider == "native":
+        from brindle.pro import team_policy
+
+        kind = team_policy.native_kind(profile.api, profile.base_url, gate.access.managed_endpoint)
+        file_id = team_policy.native_file_id(kind, model)
+        if not gate.access.allows_native(profile.name, kind, model, file_id):
+            return False
+    elif not gate.access.allows_profile(profile.name, profile.provider, model):
         return False
     if cfg is None:
         return True
     info = policy.AssignInfo(repo_root=repo_root, profile=profile.name,
+                             kind=kind, file_id=file_id,
                              provider=profile.provider, model=model, mode="handoff",
                              running_workers=0)    # a supervisor takes no worker slot
     return policy._decide("delegation", cfg, repo_root, lambda p: p.check_assign(info)).allowed

@@ -7,7 +7,8 @@ Two separate things live here:
   profile with a routing preference per task size, and undo that; keep another
   server's address;
 - brindle's managed llama.cpp runtime: its status and built-in models, setup or
-  one model's download in the background (and cancel), stopping one model's
+  one model's download or the person's own file's identification in the
+  background (and cancel), stopping one model's
   server, its settings, the routing pick per task size, and removal (all of it,
   or one model) as a plan the person confirms.
   Each model has its own server and each task size has its own routing pick.
@@ -34,7 +35,7 @@ import threading
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -43,8 +44,9 @@ from brindle import (
     spawn, tmux, worker_models,
 )
 from brindle.native import client, manage, route, runtime, serve
-from brindle.pro import team_policy
+from brindle.pro import managed_models, team_policy
 from brindle.service.errors import ServiceError
+from brindle.service.routing import RoutingPolicy
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +70,8 @@ class LocalServer:
     problem: str | None = None      # why its models couldn't be listed; it may still be running
     code: str = ""                  # with problem: unreachable | unusable | key_required | airgap | unknown
     installed: bool | None = None   # find_servers only; None: can't be told
+    complete: bool = True           # whether discovery returned the whole catalog
+    blocked_by_org: bool = False
 
 
 def _server_url(url: str, confirmed: bool) -> tuple[str, str]:
@@ -79,7 +83,7 @@ def _server_url(url: str, confirmed: bool) -> tuple[str, str]:
         text = f"http://{text}"
     try:
         parsed = urlsplit(text)
-        host, port = (parsed.hostname or "").lower(), parsed.port
+        host, port = serve.endpoint_hostname(text).lower(), parsed.port
     except ValueError:
         host, port = "", None
     if (not host or not text.isprintable() or " " in text or parsed.scheme not in ("http", "https")
@@ -117,8 +121,37 @@ def _look(name: str, base_url: str) -> LocalServer:
     asked = profiles.Profile(name="", description="", provider="native", prompt="", api="openai", base_url=base_url)
     found = _CHECKER._catalog(asked, dict(os.environ), None, None, None, None)
     if isinstance(found, model_availability.Catalog):
-        return LocalServer(name, base_url, tuple(sorted(found.models)))
+        return LocalServer(name, base_url, tuple(sorted(found.models)), complete=found.complete)
     return LocalServer(name, base_url, problem=found.explanation, code=_PROBLEMS.get(found.code, "unknown"))
+
+
+def _server_refusal(access: team_policy.Access, base_url: str, kind: str) -> str | None:
+    if access.error:
+        return access.error
+    if access.managed is not None:
+        asked = profiles.Profile(name="local model", description="", provider="native", prompt="",
+                                 api="openai", base_url=base_url)
+        if why := managed_models.refusal(access.managed, asked):
+            return why
+    if not team_policy.kind_allowed(access.allowed_providers, kind):
+        return access.native_denial(kind, None)
+    return None
+
+
+def offered_server(server: LocalServer, access: team_policy.Access) -> LocalServer:
+    """Filter the Settings choices without changing discovery for inventory reporting."""
+    kind = team_policy.native_kind("openai", server.base_url, access.managed_endpoint)
+    if _server_refusal(access, server.base_url, kind):
+        return replace(server, models=(), blocked_by_org=True)
+
+    def offered(model: str) -> bool:
+        name, _ = _profile(server.base_url, model)
+        asked = profiles.Profile(name=name, description="", provider="native", prompt="",
+                                 api="openai", base_url=server.base_url, model=model)
+        effective, effective_kind = team_policy.effective_native(asked, access.managed)
+        return effective.model == model and access.allows_native(name, effective_kind, model)
+
+    return replace(server, models=tuple(model for model in server.models if offered(model)), blocked_by_org=False)
 
 
 def _places(name: str) -> list[Path]:
@@ -157,7 +190,7 @@ def _installed(name: str) -> bool | None:
     return False if fixed else None
 
 
-def find_servers() -> list[LocalServer]:
+def find_servers(repo_root: str | None = None) -> list[LocalServer]:
     """What answers on this machine at the usual ports of Ollama, LM Studio and
     llama.cpp: all three, each with its models or why they couldn't be listed,
     and whether it is installed."""
@@ -167,15 +200,17 @@ def find_servers() -> list[LocalServer]:
         found = _look(*place)
         return replace(found, installed=True if found.problem is None else _installed(found.name))
 
+    access = team_policy.access(repo_root)
     with ThreadPoolExecutor(len(places)) as pool:
-        return list(pool.map(look, places))
+        return [offered_server(server, access) for server in pool.map(look, places)]
 
 
-def check_server(url: str, *, confirmed: bool = False) -> LocalServer:
+def check_server(url: str, *, confirmed: bool = False, repo_root: str | None = None) -> LocalServer:
     """The models of the server at ``url``. ``confirmed``: the person agreed to
     use a server that isn't this machine."""
     base, host = _server_url(url, confirmed)
-    return _look(route.LOCAL_PORTS.get(urlsplit(base).port or 0, host), base)
+    return offered_server(_look(route.LOCAL_PORTS.get(urlsplit(base).port or 0, host), base),
+                          team_policy.access(repo_root))
 
 
 @dataclass(frozen=True)
@@ -189,11 +224,33 @@ _ADD = client.ToolSpec("add_numbers", "Add two whole numbers and return the sum.
     "type": "object", "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}}, "required": ["a", "b"]})
 
 
-def try_tool_call(url: str, model: str, *, confirmed: bool = False) -> ToolTest:
+def try_tool_call(url: str, model: str, *, confirmed: bool = False, repo_root: str | None = None) -> ToolTest:
     """Whether ``model`` calls a tool when asked to, through the client a worker
     uses. Without that it can't do a task."""
     base, _ = _server_url(url, confirmed)
-    endpoint = client.Endpoint(base, model, max_tokens=2048, retries=0, timeout=TOOL_TEST_SECONDS)
+    gate = RoutingPolicy.load(repo_root or "", user_library=True)
+    access = gate.access
+    name, _ = _profile(base, model)
+    saved = _saved(name)
+    asked = profiles.Profile(name=name, description="", provider="native", prompt="",
+                             api="openai", base_url=base, model=model)
+    if saved is not None and (saved[0].base_url, saved[0].model) == (base, model):
+        with _told():
+            try:
+                asked = replace(_saved_launch_profile(gate, name, saved[1]), api="openai", base_url=base, model=model)
+            except (KeyError, profiles.ProfileError) as e:
+                raise ServiceError("policy", str(e), 403) from None
+    if gate.managed is not None:
+        if why := managed_models.refusal(gate.managed, asked):
+            raise ServiceError("policy", why, 403)
+    effective, kind = team_policy.effective_native(asked, gate.managed)
+    if effective.model != model:
+        raise ServiceError("policy", f"You asked to test {model!r}, but your organization's gateway uses "
+                                     f"{effective.model!r} for that request.", 403)
+    assert effective.base_url is not None
+    if not access.allows_native(asked.name, kind, effective.model):
+        raise ServiceError("policy", access.native_denial(kind, effective.model), 403)
+    endpoint = client.Endpoint(effective.base_url, model, max_tokens=2048, retries=0, timeout=TOOL_TEST_SECONDS)
     ask = "Call the add_numbers tool with a=2 and b=3. Don't answer in text."
     try:
         reply = client.Client(endpoint).complete(None, [{"role": "user", "content": ask}], [_ADD])
@@ -224,6 +281,7 @@ class SavedModel:
     model: str
     sizes: tuple[str, ...]      # the task sizes that prefer it
     context_tokens: int | None = None   # None: the agent's usual context size
+    refused: str | None = field(default=None, compare=False)  # policy isn't part of the saved state
 
 
 _PREFIX = "dev.local-"
@@ -304,11 +362,29 @@ def _sizes(name: str) -> tuple[str, ...]:
     return tuple(size for size in config.WEIGHTS if rules.get(size) == {"always": name}) if isinstance(rules, dict) else ()
 
 
-def saved_models() -> list[SavedModel]:
-    """The models saved here, for the list and its undo."""
+def saved_models(repo_root: str | None = None) -> list[SavedModel]:
+    return _saved_models(RoutingPolicy.load(repo_root or "", user_library=True))
+
+
+def _saved_launch_profile(gate: RoutingPolicy, name: str, text: str) -> profiles.Profile:
+    sources = profiles.load_sources(name, None, text=text)
+    return profiles.launch_profile(sources, gate.repo_root)
+
+
+def _saved_refusal(gate: RoutingPolicy, name: str, text: str) -> str | None:
+    with _told():
+        try:
+            return gate.refusal(_saved_launch_profile(gate, name, text))
+        except (KeyError, profiles.ProfileError) as e:
+            return str(e)
+
+
+def _saved_models(gate: RoutingPolicy | None = None) -> list[SavedModel]:
+    """All saved profiles, including those hidden by policy, for cleanup."""
     _settings()     # refused whether or not there is a model to list
     names = sorted(path.stem for path in config.user_profiles_dir().glob(f"{_PREFIX}*.md"))
-    return [SavedModel(name, saved[0].base_url or "", saved[0].model or "", _sizes(name), saved[0].context_tokens)
+    return [SavedModel(name, saved[0].base_url or "", saved[0].model or "", _sizes(name), saved[0].context_tokens,
+                       refused=_saved_refusal(gate, name, saved[1]) if gate else None)
             for name in names if (saved := _saved(name)) is not None]
 
 
@@ -334,16 +410,28 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
     parsed = profiles._parse(text, name) if model.isprintable() else None
     if not model or parsed is None or (parsed.name, parsed.model, parsed.base_url) != (name, model, base):
         raise ServiceError("invalid_model", "This model's name can't be written to an agent file.")
-    access = team_policy.access(repo_root)
-    if not access.allows_profile(name, "native", model):
-        raise ServiceError("policy", access.error or access.refusal("native")
-                           or "Your organization's policy doesn't allow this model.", 403)
+    refusal = _saved_refusal(RoutingPolicy.load(repo_root or "", user_library=True), name, text)
+
+    def gives_back(rules: object = None) -> None:
+        """A refused model may only give tasks back: nothing new is chosen for it.
+        ``rules``: the routing rules the save changes, read under the config's
+        writer lock, to check that each size asked for is still this model's."""
+        current = _saved(name)
+        if refusal is None:
+            return
+        if current is None or context_tokens not in (None, current[0].context_tokens) or (
+                rules is not None and not all(isinstance(rules, dict) and rules.get(size) == {"always": name}
+                                              for size in sizes)):
+            raise ServiceError("policy", refusal, 403)
+
+    gives_back()
     if why := agents.protection(repo_root or "", name):
         raise ServiceError("profile_exists", why, 409)
     _settings()     # settings that can't be read fail here, before a file is made
     seen = None if expected is None else {saved.profile: saved for saved in expected}
 
     def prefer(rules):
+        gives_back(rules if rules is not None else {})
         if rules is False and sizes:
             raise ServiceError("already_routed", "Your routing uses fixed lists. Choose this model in Agents.", 409)
         user = _settings()
@@ -369,6 +457,7 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
         return config.KEEP_SETTING if rules == before else rules or config.DROP_SETTING
 
     with _SAVE:
+        gives_back()    # again, now no other save can change it
         path = _path(name)
         if seen is not None:
             was, now = seen.get(name), _saved(name)
@@ -404,7 +493,7 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
                     private_file.write_text(path, replaced)
             raise
         kept = _saved(name)
-    return SavedModel(name, base, model, _sizes(name), kept[0].context_tokens if kept else None)
+    return SavedModel(name, base, model, _sizes(name), kept[0].context_tokens if kept else None, refused=refusal)
 
 
 def forget_model(name: str, repo_root: str | None = None, *, repos: Iterable[str] = (),
@@ -485,10 +574,14 @@ def _servers() -> list[str]:
         return _server_list(config.user_settings().get(_SERVERS))
 
 
-def save_server(url: str, *, confirmed: bool = False) -> LocalServer:
+def save_server(url: str, *, confirmed: bool = False, repo_root: str | None = None) -> LocalServer:
     """Look at the server at ``url`` and keep it, if its models can be listed.
     The result says why not; then nothing was saved."""
     base, host = _server_url(url, confirmed)
+    access = team_policy.access(repo_root)
+    kind = team_policy.native_kind("openai", base, access.managed_endpoint)
+    if why := _server_refusal(access, base, kind):
+        raise ServiceError("policy", why, 403)
     found = _look(host, base)
     if found.problem is None:
         def add(now: object):
@@ -499,20 +592,22 @@ def save_server(url: str, *, confirmed: bool = False) -> LocalServer:
             _update(_SERVERS, add)
             if base not in _servers():
                 raise ServiceError("not_saved", "The server couldn't be saved.", 409)
-    return found
+    return offered_server(found, access)
 
 
-def saved_servers() -> list[LocalServer]:
+def saved_servers(*, include_unreadable: bool = False) -> list[LocalServer]:
     """The kept servers, each looked at now. One that may no longer be contacted
-    (an air gap) is listed with why, and isn't asked."""
+    (an air gap) is listed with why, and isn't asked. Reports can include
+    unreadable entries without their addresses."""
 
     def look(url: str) -> LocalServer | None:
         try:
             base, host = _server_url(url, True)     # kept servers were confirmed when saved
         except ServiceError as e:
             # An address edited in by hand may hold a password: it is never repeated.
-            return None if e.code == "invalid_url" else LocalServer(urlsplit(url).hostname or "", url,
-                                                                    problem=e.message, code=e.code)
+            if e.code == "invalid_url":
+                return LocalServer("", "", problem=e.message, code=e.code) if include_unreadable else None
+            return LocalServer(urlsplit(url).hostname or "", url, problem=e.message, code=e.code)
         return _look(host, base)
 
     urls = _servers()
@@ -533,7 +628,7 @@ def forget_server(base_url: str) -> None:
         return [url for url in urls if url != base_url] or config.DROP_SETTING
 
     with _SAVE:
-        if names := [saved.profile for saved in saved_models() if saved.base_url == base_url]:
+        if names := [saved.profile for saved in _saved_models() if saved.base_url == base_url]:
             raise ServiceError("has_models", "Models from this server are still saved. Remove them first.",
                                409, profiles=names)
         _update(_SERVERS, drop)
@@ -550,7 +645,7 @@ class SetupJob:
     size is unknown or the phase isn't a download."""
     id: str
     model: str
-    kind: str = "setup"         # setup | download (one model's files, nothing started)
+    kind: str = "setup"         # setup | download (one model's files, nothing started) | identify (the own file)
     state: str = "running"      # running | done | failed
     phase: str = "prepare"      # runtime.Progress's
     file: str | None = None
@@ -561,6 +656,8 @@ class SetupJob:
     cause: str = ""             # why a download stopped: interrupted | checksum | disk_full | cancelled
     free: int | None = None     # for code memory, bytes of memory; for disk_full, of disk
     needed: int | None = None
+    file_id: str | None = None  # an identify job's, once done
+    identify_path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -606,6 +703,9 @@ class RuntimeModel:
     starting: bool | None = None    # it is being set up, or its server is still loading
     memory: int | None = None       # resident bytes its server holds
     agents: int | None = None       # running agents that hold it; None too without a database
+    refused: str | None = None
+    file_id: str | None = None      # the person's own file: the id an org admin allows it by, once identified
+    path: str | None = None         # the configured path of the person's own file
 
 
 @dataclass(frozen=True)
@@ -639,7 +739,8 @@ def _sizes_of(model: str) -> tuple[str, ...]:
 
 
 def _allowed(repo_root: str | None, model: str | None,
-             fitting: Callable[[float], runtime.ModelSpec | None]) -> runtime.ModelSpec:
+             fitting: Callable[[float], runtime.ModelSpec | None], *,
+             launch: bool = True) -> tuple[runtime.ModelSpec, runtime.Selection | None]:
     """The built-in model ``fitting`` finds for this machine's memory, once the
     platform, the person's settings and the org's policy allow it."""
     if not runtime.supported():
@@ -657,22 +758,24 @@ def _allowed(repo_root: str | None, model: str | None,
         raise ServiceError("no_model", "No local model fits this machine's memory." if model is None else
                            f"This model needs {runtime.MODELS[model].min_memory_gb:g} GB of memory.", 409)
     pick, access = _pick(spec.name), team_policy.access(repo_root)
-    if not (worker_models.allowed(access, pick, repo_root) if pick
-            else access.allows_profile(f"dev.{spec.name}", "native", spec.name)):
-        raise ServiceError("policy", access.error or access.refusal("native")
-                           or "Your organization's policy doesn't allow this model.", 403)
-    return spec
+    with _told():
+        choice = runtime.selection(spec.name, user) if launch else None
+    file_id = choice.file_id if choice else None
+    profile = pick.profile if pick else f"dev.{spec.name}"
+    if why := serve.runtime_refusal(access, spec.name, [profile], file_id):
+        raise ServiceError("policy", why, 403)
+    return spec, choice
 
 
 def _offered(repo_root: str | None, model: str | None = None) -> tuple[worker_models.Model, runtime.Selection]:
     """What would run for ``model`` (None: the one for this machine): its pick, and
     the person's files and flags for it."""
-    spec = _allowed(repo_root, model, lambda memory: runtime.setup_model(memory, model))
+    spec, choice = _allowed(repo_root, model, lambda memory: runtime.setup_model(memory, model))
+    assert choice is not None
     pick = _pick(spec.name)
     if pick is None:
         raise ServiceError("no_agent", "brindle has no agent for this model yet, so it can only be downloaded.", 409)
-    with _told():
-        return pick, runtime.selection(spec.name)
+    return pick, choice
 
 
 def _confirmed(repo_root: str | None, offer_id: str,
@@ -730,7 +833,7 @@ def runtime_status(repo_root: str | None = None, model: str | None = None) -> Ru
                          int(total * 2**30) if (total := local_setup.machine_memory_gb()) else None)
 
 
-def runtime_models(db=None) -> list[RuntimeModel]:
+def runtime_models(db=None, repo_root: str | None = None) -> list[RuntimeModel]:
     """Every built-in model, for the list to choose, download and delete from.
     ``db``: the session database, to count each model's agents."""
     memory_gb = local_setup.machine_memory_gb()
@@ -767,19 +870,37 @@ def runtime_models(db=None) -> list[RuntimeModel]:
         None if found is None or found.in_use is None else name in found.in_use,
         _sizes_of(name), assigned(name), **facts(name)) for name, spec in runtime.MODELS.items()]
     name = runtime.CUSTOM_MODEL
-    chosen = user is not None and user.get("local_runtime_model_path") is not None
+    configured_path = user.get("local_runtime_model_path") if user is not None else None
+    path = configured_path if isinstance(configured_path, str) else None
     # A running one is listed to be stopped; an assigned one, so its tasks can be taken back.
-    if chosen or (servers and name in servers) or assigned(name):
+    file_id = None
+    if configured_path is not None or (servers and name in servers) or assigned(name):
         custom_size = None
-        if chosen:
+        if configured_path is not None:
+            # The file's id doesn't depend on the adapter or flags being usable.
+            if path is not None:
+                file_id = runtime.model_file_id(Path(path))
             with suppress(ValueError):
                 custom_size = runtime.selection(name, user).size
         models.append(RuntimeModel(
             name, custom_size or 0, 0, custom_size < memory_gb * 2**30 if custom_size and memory_gb else None,
             found and found.engine and bool(custom_size), custom_size,
             None if found is None or found.in_use is None else name in found.in_use,
-            _sizes_of(name), assigned(name), **facts(name)))
-    return models
+            _sizes_of(name), assigned(name), **facts(name), file_id=file_id, path=path))
+    access = team_policy.access(repo_root)
+    visible = []
+    for row in models:
+        pick = _pick(row.name)
+        profile = pick.profile if pick else f"dev.{row.name}"
+        identity = file_id if row.name == runtime.CUSTOM_MODEL else None
+        if why := serve.runtime_refusal(access, row.name, [profile], identity):
+            # A refusal stops a new choice. Keep existing items available for cleanup.
+            if not (row.installed or row.on_disk or row.running or row.starting or row.assigned or row.in_use
+                    or row.agents or row.name == runtime.CUSTOM_MODEL or found is None):
+                continue
+            row = replace(row, refused=why)
+        visible.append(row)
+    return visible
 
 
 def stop_model(db, model: str) -> bool:
@@ -841,8 +962,9 @@ def runtime_settings() -> RuntimeSettings:
 
 def save_runtime_settings(changes: dict[str, object], expected: dict[str, object] | None = None) -> RuntimeSettings:
     """Save these RuntimeSettings (None: back to brindle's default) in the person's
-    own config, all or none, once they can be used together with the rest. They
-    apply when the server next starts. Until then a running one no longer matches
+    own config, all or none, once they can be used together with the rest.
+    Removing only the model path is allowed even if other settings need repair.
+    Changes apply when the server next starts. Until then a running one no longer matches
     a changed file or ``extra``, and brindle sends it no more requests.
     ``expected``: the values the person was changing. Refused as changed if one
     of them is another by now."""
@@ -859,8 +981,9 @@ def save_runtime_settings(changes: dict[str, object], expected: dict[str, object
                 user.pop(_SETTINGS[field], None)
             else:
                 user[_SETTINGS[field]] = value
-        if problem := _settings_problem(user):
-            raise ServiceError("invalid_settings", problem)
+        if changes != {"model_path": None}:
+            if problem := _settings_problem(user):
+                raise ServiceError("invalid_settings", problem)
         return config.KEEP_SETTING if user == before else None
 
     with _told():
@@ -893,8 +1016,8 @@ def _under_way(kind: str, model: str | None) -> SetupJob | None:
     if job is None or job.state != "running":
         return None
     if job.kind != kind or model not in (None, job.model):
-        raise ServiceError("busy", f"{job.model} is still being {'set up' if job.kind == 'setup' else 'downloaded'}.",
-                           409)
+        doing = {"setup": "set up", "identify": "identified"}.get(job.kind, "downloaded")
+        raise ServiceError("busy", f"{job.model} is still being {doing}.", 409)
     return job
 
 
@@ -930,21 +1053,61 @@ def start_download(repo_root: str | None, model: str, *, on_change: Callable[[Se
 
     def allow() -> runtime.ModelSpec:
         return _allowed(repo_root, model, lambda memory: (
-            runtime.MODELS[model] if runtime.MODELS[model].min_memory_gb <= memory else None))
+            runtime.MODELS[model] if runtime.MODELS[model].min_memory_gb <= memory else None), launch=False)[0]
 
     spec = allow()
     return _start("download", spec.name, lambda progress: local_setup.download_model(
         spec.name, say=lambda line: None, progress=progress, check=allow), allow, on_change, background)
 
 
-def _start(kind: str, model: str, run: Callable[[runtime.OnProgress], local_setup.SetupResult],
+def start_identify(*, path: str | None = None, on_change: Callable[[SetupJob], None] | None = None,
+                   background: Callable[[Callable[[], None]], None] = _in_background) -> SetupJob:
+    """Hash the person's own GGUF (their ``model_path`` setting) in the background,
+    as :func:`start_download` runs, so its id can be sent to an org admin who
+    allows it. ``path`` is the selection shown by Settings, optional for older
+    clients. The done job carries ``file_id``. Reading the file needs no grant."""
+    if not runtime.supported():
+        raise ServiceError("unsupported", "The local runtime requires macOS on Apple Silicon.", 409)
+    if path is None and (job := _under_way("identify", runtime.CUSTOM_MODEL)):
+        return job
+    selected = _settings().get(_SETTINGS["model_path"])
+    if path is not None and path != selected:
+        raise _changed("The model file selection")
+    if not isinstance(selected, str) or not selected:
+        raise ServiceError("no_model", "Choose a GGUF file for the custom local model.", 409)
+
+    def commit(write: Callable[[], None]) -> None:
+        def apply(user: dict):
+            if user.get(_SETTINGS["model_path"]) != selected:
+                raise _changed("The model file selection")
+            write()
+            return config.KEEP_SETTING
+
+        config.update_user_together(apply)
+
+    def identify(progress: runtime.OnProgress) -> str:
+        if path is not None and _settings().get(_SETTINGS["model_path"]) != path:
+            raise _changed("The model file selection")
+        try:
+            return runtime.register_model_file(Path(selected), progress, commit=commit)
+        except (OSError, ValueError) as e:
+            raise ServiceError("unreadable", f"The model file couldn't be identified: {e}") from None
+
+    return _start("identify", runtime.CUSTOM_MODEL, identify, lambda: None, on_change, background,
+                  identify_path=selected, expected_path=path)
+
+
+def _start(kind: str, model: str, run: Callable[[runtime.OnProgress], local_setup.SetupResult | str],
            allow: Callable[[], object], on_change: Callable[[SetupJob], None] | None,
-           background: Callable[[Callable[[], None]], None]) -> SetupJob:
+           background: Callable[[Callable[[], None]], None], *, identify_path: str | None = None,
+           expected_path: str | None = None) -> SetupJob:
     global _job
     with _LOCK:
         if running := _under_way(kind, model):
+            if expected_path is not None and running.identify_path != expected_path:
+                raise _changed("The model file selection")
             return running
-        _job = job = SetupJob(secrets.token_hex(8), model, kind)
+        _job = job = SetupJob(secrets.token_hex(8), model, kind, identify_path=identify_path)
 
     def keep(**fields) -> None:
         global _job
@@ -968,8 +1131,10 @@ def _start(kind: str, model: str, run: Callable[[runtime.OnProgress], local_setu
     def finish(state: str, **outcome) -> None:
         with _LOCK:     # with cancel_job: a cancel it accepted decides how a job that didn't succeed ends
             if state != "done" and _cancelled == job.id:
-                outcome = {"code": "cancelled", "cause": "cancelled",
-                           "reason": "Stopped at your request. What was downloaded is kept."}
+                reason = "Stopped at your request."
+                if job.kind != "identify":
+                    reason += " What was downloaded is kept."
+                outcome = {"code": "cancelled", "cause": "cancelled", "reason": reason}
             keep(state=state, **outcome)
         tell()
 
@@ -987,7 +1152,9 @@ def _start(kind: str, model: str, run: Callable[[runtime.OnProgress], local_setu
             log.exception("local runtime setup failed")
             finish("failed", code="internal", reason="Setup stopped on an unexpected error.")
             return
-        if result:
+        if isinstance(result, str):     # an identify job's file id
+            finish("done", file_id=result)
+        elif result:
             finish("done")
         else:
             finish("failed", code=result.code, reason=result.reason, cause=result.cause,
@@ -1044,7 +1211,7 @@ def turn_on_routing(repo_root: str | None, offer_id: str, *, model: str | None =
     try:
         # Shared, as setup and the picker hold it: removal can't start until the pick is saved.
         with filelock.locked(serve.llama_setup_lock(), shared=True, blocking=False):
-            if not worker_models.ready(pick, []):
+            if not worker_models.ready(pick, [], repo_root):
                 raise ServiceError("not_ready", "The local model isn't running. Set it up first.", 409)
             # The probe takes a while: what was confirmed and allowed must still be.
             if _confirmed(repo_root, offer_id, model) != (pick, choice):

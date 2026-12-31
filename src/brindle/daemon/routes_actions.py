@@ -2587,6 +2587,7 @@ def create_profile(db: DB, params: dict, body: Body) -> Any:
         raise ServiceError("conflict", f"an agent named {name!r} already exists", 409)
     rules = _profile_rules(body, repo) or []
     extends = None
+    base_url = None
     if provider is None and model is None:
         if effort is not None:
             raise ServiceError("invalid", "effort requires a provider or model")
@@ -2594,17 +2595,23 @@ def create_profile(db: DB, params: dict, body: Body) -> Any:
         provider = "claude"  # The parser's default when the file has only extends.
     else:
         provider = "claude" if provider is None else provider
-        _validate_profile_model(repo, name, provider, model, effort)
+        base_url = (_get(body, "base_url") or None) if provider == "native" else None
+        if base_url is not None and not base_url.isprintable():
+            raise ServiceError("invalid", "Invalid model endpoint")
         instructions = instructions or "Describe the role here."
     text = profiles.profile_text(name, description, instructions, extends=extends, provider=provider,
                                  model=model, effort=effort, rules=rules)
+    if base_url is not None:
+        text = profiles.edit_profile_text(text, {"base_url": base_url}, None)
     try:    # what will load is what was validated, whatever the values held
         written = profiles._parse(text, name)
     except profiles.ProfileError as e:
         raise ServiceError("invalid", str(e)) from e
-    if (written.name, written.extends, written.provider, written.model, written.effort, written.rules) != (
-            name, extends, provider, model, effort, rules):
+    if (written.name, written.extends, written.provider, written.model, written.effort, written.rules,
+            written.base_url) != (name, extends, provider, model, effort, rules, base_url):
         raise ServiceError("invalid", "a value can't be written to the agent file as given")
+    if extends is None:
+        _validate_profile_model(repo, written)
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
         with open(target, "x", encoding="utf-8") as f:    # a second create of the name loses, not overwrites
@@ -2614,11 +2621,15 @@ def create_profile(db: DB, params: dict, body: Body) -> Any:
     return {"name": name, "path": str(target)}
 
 
-def _validate_profile_model(repo: str, name: str, provider: str, model: str | None, effort: str | None) -> None:
-    from brindle import config, providers
-    from brindle.pro.team_policy import model_refusal
+def _validate_profile_model(repo: str, profile) -> None:
+    from urllib.parse import parse_qsl, urlsplit
+
+    from brindle import config, profiles, providers
+    from brindle.native import serve
+    from brindle.pro import managed_models, team_policy
     from brindle.service.routing import RoutingPolicy
 
+    name, provider, model, effort = profile.name, profile.provider, profile.model, profile.effort
     if provider not in providers.PROVIDERS:
         raise ServiceError("invalid", f"provider must be one of {', '.join(providers.PROVIDERS)}")
     if why := providers.unusable(provider):
@@ -2627,13 +2638,41 @@ def _validate_profile_model(repo: str, name: str, provider: str, model: str | No
         raise ServiceError("invalid", f"effort must be one of {', '.join(config.EFFORTS)}")
     if model is not None and not model.isprintable():
         raise ServiceError("invalid", "model must be one line of plain text")
-    access = RoutingPolicy.load(repo).access
+    routing = RoutingPolicy.load(repo)
+    access = routing.access
+    if provider == "native":
+        def has_query(base_url: str) -> bool:
+            serve.endpoint_hostname(base_url)
+            endpoint = urlsplit(base_url)
+            if (endpoint.port == 0 or "@" in endpoint.netloc or "#" in base_url
+                    or any(key != "api-version" for key, _ in
+                           parse_qsl(endpoint.query, keep_blank_values=True))):
+                raise ValueError
+            return "?" in base_url
+
+        try:
+            persisted_query = bool(profile.base_url and has_query(profile.base_url))
+            resolved = profiles.launch_profile((profile, False), repo)
+            effective = managed_models.apply_profile(routing.managed, resolved)
+            effective_query = bool(effective.base_url and has_query(effective.base_url))
+            if (persisted_query or effective_query) and (effective.api or "openai").lower() != "azure":
+                raise ValueError
+            why = routing.refusal(resolved)
+        except profiles.ProfileError as e:
+            raise ServiceError("invalid", str(e)) from e
+        except ValueError:
+            raise ServiceError("invalid", "Invalid model endpoint") from None
+        if why:
+            raise ServiceError("forbidden", why, 403)
+        if not effective.model or not effective.base_url:
+            raise ServiceError("invalid", "A native profile requires a model and an HTTP(S) endpoint")
+        return
     if access.org_id is not None or access.error:
         why = access.error or access.refusal(provider)
         if not why and not access.allows_run(provider, access.launch_model(provider, model)):
             got = access.route_model(provider, model) or "no declared model"
-            why = model_refusal(access.org_id, access.allowed_models, got,
-                                who=f"profile {name!r}")
+            why = team_policy.model_refusal(access.org_id, access.allowed_models, got,
+                                            who=f"profile {name!r}")
         if why:
             raise ServiceError("forbidden", why, 403)
 

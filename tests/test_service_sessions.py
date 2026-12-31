@@ -30,6 +30,8 @@ def running(db, repo, monkeypatch):
     paused = []
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id == "sup1" and not paused)
     monkeypatch.setattr(agents, "pause", lambda db_, aid, **kw: paused.append(aid))
+    # Placement tests launch the fake Claude below regardless of provider discovery.
+    monkeypatch.setattr(svc, "default_provider", lambda root: "claude")
     monkeypatch.setattr(doctor, "preflight", lambda name: [])
     monkeypatch.setattr(svc, "cull_detached", lambda *a: None)
     monkeypatch.setattr(agents, "spawn", lambda db_, ws_, profile, **kw: Agent(
