@@ -337,3 +337,22 @@ def test_typing_during_the_last_capture_withholds_enter(db, pane, monkeypatch):
     monkeypatch.setattr(tmux, "capture", typing)
     agents.flush(db, "c1")
     assert typed and pane.submitted == [] and not db.message_delivered(message)
+
+
+@pytest.mark.parametrize("mode", [
+    pytest.param("interactive", marks=pytest.mark.variant("the session's own pane, the person watching it")),
+    pytest.param("assign", marks=pytest.mark.variant("a worker's pane, its approvals answered by brindle")),
+])
+def test_an_approval_raised_mid_delivery_is_left_to_be_answered_then_the_message_goes_in_once(db, pane, mode):
+    db.update_agent("c1", mode=mode)
+    message = db.enqueue("c1", "next step", None)
+    pane.after["body"] = lambda: setattr(pane, "dialog", APPROVAL)
+    agents.flush(db, "c1")
+    for _ in range(5):                        # sweeps while it is up: no key, nothing new for anyone
+        agents.flush(db, "c1")
+    assert pane.submitted == [] and pane.dialog == APPROVAL
+    assert db.conn.execute("SELECT COUNT(*) FROM inbox").fetchone()[0] == 1
+    pane.dialog = ""                          # answered (brindle's rules, a supervisor, or the person)
+    assert agents.flush(db, "c1") is True
+    agents.flush(db, "c1")
+    assert pane.submitted == [LEAD + "next step"] and db.message_delivered(message)

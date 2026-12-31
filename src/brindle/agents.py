@@ -7049,14 +7049,16 @@ def _flush_pane(db: DB, agent_id: str, stranded_before: float | None = None) -> 
         return False
     from brindle import antigravity
     warmup = agent.provider == "antigravity" and antigravity.WARMUP_END in msg.body
+    baseline = None
     try:
         baseline = launch_health.before_delivery(db, agent, msg.body) if not warmup else ""
         lead = message_lead(db, agent, msg.sender_id)
         if _paste_blocked(agent):  # last look, after preparation: a draft may have appeared
             raise _PasteBlocked
+        # A launch's first brief is confirmed like any other: the launch
+        # observer watches whether the CLI started, never whether this row went in.
         _paste_message(db, agent, msg.body, lead, msg.id,
-                       recheck=(lambda: _pane_reachable(db, agent)) if recovering else None,
-                       confirm=not launch_health.watches_next(db, agent))
+                       recheck=(lambda: _pane_reachable(db, agent)) if recovering else None)
     except BaseException as exc:
         # pop_pending claimed this row before the external send. Release the
         # same row and our idle claim so the next flush can try it once more.
@@ -7064,11 +7066,26 @@ def _flush_pane(db: DB, agent_id: str, stranded_before: float | None = None) -> 
             db.withdraw_resent(msg, original)
         db.requeue_claimed(msg.id, agent_id, claim)
         if isinstance(exc, _PasteBlocked):
+            # Its Enter pressed, not yet taken in (a CLI still starting up can be
+            # slow to): the row waits on its receipt (pane-delivery recovery), and
+            # the launch is still watched for having taken it in.
+            if not warmup and baseline is not None and _enter_pressed(db, agent_id, msg.id):
+                launch_health.verify_delivery(db, agent, msg.body, baseline,
+                                              message_lead(db, agent, msg.sender_id))
             return False
         raise
     if not warmup:
         launch_health.verify_delivery(db, agent, msg.body, baseline, message_lead(db, agent, msg.sender_id))
     return True
+
+
+def _enter_pressed(db: DB, agent_id: str, message_id: int) -> bool:
+    """Whether this delivery's pane mark says its Enter was pressed."""
+    saved = db.mark(agent_id, "pane-delivery")
+    if saved is None:
+        return False
+    state = json.loads(saved)
+    return state.get("message_id") == message_id and bool(state.get("entered"))
 
 
 def queue_urgent(db: DB, agent: Agent, body: str) -> int:

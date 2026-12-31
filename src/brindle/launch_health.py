@@ -171,13 +171,6 @@ def verify_delivery(db, agent, text: str | None = None, baseline: str | None = N
     agents._detach([*brindle_invocation(), "_launch-health", agent.id, "--token", token, "--verify"])
 
 
-def watches_next(db, agent) -> bool:
-    """Whether ``verify_delivery`` will watch the next delivery to ``agent``: a
-    launch's first brief, which a CLI still starting up can take long to take in."""
-    return db.conn.execute("SELECT 1 FROM launch_health WHERE agent_id=? AND verifying=0 "
-                           "AND delivered_at IS NULL AND outcome IS NULL", (agent.id,)).fetchone() is not None
-
-
 def _turn_running(provider, screen: str, baseline: str, prompt: str) -> bool:
     """Recognize acceptance without requiring Codex's turn-complete notify."""
     # Keep styling for composer/draft detection, but not for the busy marker:

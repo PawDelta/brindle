@@ -378,3 +378,20 @@ def test_a_send_recorded_between_two_looks_is_credited_once(db, pane, rollout, m
     monkeypatch.setattr(agents, "_recorded_input", late)
     agents.flush(db, "c1")
     assert pane.submitted == [sent] and db.message_delivered(message)
+
+
+@pytest.mark.variant("a launch's first brief whose Enter Codex ignores stays undelivered, and the launch is still watched")
+def test_a_first_brief_left_in_the_composer_is_not_delivered(db, pane, monkeypatch):  # noqa: F811
+    from brindle import launch_health
+
+    verified = []
+    monkeypatch.setattr(agents, "_detach", lambda argv: verified.append(argv))
+    with db.tx() as c:   # a worker, launched on a task: its start-up is watched
+        c.execute("UPDATE agents SET mode='assign', parent_id='c1', task='the first task' WHERE id='c1'")
+    launch_health.prepare(db, db.get_agent("c1"), "fp")
+    assert db.conn.execute("SELECT 1 FROM launch_health WHERE agent_id='c1'").fetchone()
+    message = _stuck(db, pane, "the first task")
+    assert "the first task" in pane.draft and pane.submitted == []
+    assert not db.message_delivered(message) and any("--verify" in argv for argv in verified)
+    assert agents.flush(db, "c1") is True    # its Enter goes in on a later look
+    assert db.message_delivered(message)
