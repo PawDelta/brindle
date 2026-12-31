@@ -26,7 +26,7 @@ import { fitChatFile, isChatImage } from "../../Chat/chatFiles";
 import type { CodeDraft } from "../../Chat/CodeEditor";
 import { byteCount, chatBudgetLabel, chatBytesLeft } from "../../Chat/chatText";
 import { continueList, editChatFormat, ExpandedKeys, ExpandToggle, FormatBar, formatButtonClass, formatShortcut, FormatToggle, isNewline, type ChatFormatEdit, type FormatCommand } from "../../Chat/FormatBar";
-import { chatPlainText } from "../../Knowledge/Markdown";
+import { chatMentionText } from "../../Knowledge/Markdown";
 import { useChatMentions, type MentionScope } from "../Visuals/Mentions";
 
 export interface ComposerSend {
@@ -298,7 +298,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     const body = compactBody ?? parts.join("\n");
     setError(null);
     try {
-      const addressed = compact ? chatPlainText(body, true) : body;
+      const addressed = compact ? chatMentionText(body) : body;
       await onSend({ text: body, files: files.map(({ name, data_base64 }) => ({ name, data_base64 })), mentions: mentionsIn(addressed, people),
         here: /(^|[^\w@])@here(?![\w-])/.test(addressed), typed });
       // What was sent leaves the draft, whichever box (if any) is showing it; later edits stay.

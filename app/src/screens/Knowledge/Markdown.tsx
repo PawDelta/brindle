@@ -44,8 +44,8 @@ function bareAddress(text: string): string {
   return address;
 }
 
-/* `forMentions`: the words to look for @names in. Addresses are left out, and each formatted part stands apart from
-   its neighbours, as it does on screen: **@**here names nobody. */
+/* `forMentions` (chatMentionText): addresses are left out, and each formatted part stands apart from its neighbours,
+   as it does on screen: **@**here names nobody. */
 export function chatPlainText(text: string, forMentions = false, codeText = (text: string) => text): string {
   const edge = forMentions ? " " : "";
   let plain = "";
@@ -65,6 +65,23 @@ export function chatPlainText(text: string, forMentions = false, codeText = (tex
   return (plain + text.slice(last)).replace(/<\/?u>/gi, edge)
     .replace(/^…([^\[\]\n]*)\]\((?:[^\s()]|\([^\s()]*\))+\)/, "…$1")
     .replace(/\[([^\]\n]+)\]\([^\s)]*…$/, "$1…");
+}
+
+/* The words of a chat message to look for @names in: those shown as text, so none of its code or addresses. */
+export function chatMentionText(text: string): string {
+  const blocks = [""];   // a span never runs from one block into the next
+  let fence: string | undefined;
+  for (const line of text.split(/\r\n?|\n/)) {
+    if (fence) {
+      if (line.trim().startsWith(fence)) fence = undefined;
+      continue;
+    }
+    fence = FENCE.exec(line)?.[1];
+    if (fence || !line.trim()) blocks.push("");
+    else if ([HEADING, BULLET, NUMBERED].some((mark) => mark.test(line)) || line.trimStart().startsWith(">")) blocks.push(line, "");
+    else blocks[blocks.length - 1] += `${line}\n`;
+  }
+  return blocks.map((block) => chatPlainText(block, true, () => "")).join("\n");
 }
 
 // A live reply can end inside an inline span, even before its first content arrives.
