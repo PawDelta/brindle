@@ -125,9 +125,11 @@ it("Library approval: a solo asking version at rev 7 opens from the Library with
     gate: { state: "ready", reason: null, required: 0, signed: 0, waiting_on: [], reviewers: [] },
     sections: Array.from({ length: 18 }, (_, i) => ({ id: `s${i}`, title: `Section ${i}`, markdown: `Text ${i}.` })) };
   const verdicts: PlanVerdict[] = [];
-  const client = { ...readerClient(atPhase(plan, "asking", 6), verdicts), libraryDesignPlan: async () => ({ ...visual, rev: 7 }) };
+  const asking = { ...atPhase(plan, "asking", 6), versions: undefined };
+  const client = { ...readerClient(asking, verdicts), libraryDesignPlan: async () => ({ ...visual, rev: 7 }) };
   render(<LibraryDesign client={client as unknown as DaemonClient} docId="ad_shared" onBack={() => {}} />);
   const button = await screen.findByTestId<HTMLButtonElement>("plan-approve-build");
+  expect(screen.getByTestId("plan-version").dataset.version).toBe("6");
   expect(button.dataset.version).toBe("6");
   await press("plan-approve-build");
   expect(verdicts).toMatchObject([{ rev: 7, on_screen_version: 6, approved: true, picks: { d1: "org" } }]);

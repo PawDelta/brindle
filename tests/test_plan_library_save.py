@@ -566,6 +566,7 @@ def test_an_ask_withdrawn_before_the_next_save_is_withdrawn_in_the_library(db, s
     pytest.param("pass", marks=pytest.mark.variant("the post on the old head is refused; the next pass must not post again")),
     pytest.param("unknown head", marks=pytest.mark.variant("no head is recorded, so it is read before any post")),
     pytest.param("share", marks=pytest.mark.variant("a share re-offers the number through the same post")),
+    pytest.param("lost re-offer", marks=pytest.mark.variant("the share lost its answer and a different head arrived before the next pass")),
 ])
 def test_backfilling_an_approval_number_leaves_a_newer_library_head(db, session, library, path):
     library.legacy = True
@@ -573,11 +574,17 @@ def test_backfilling_an_approval_number_leaves_a_newer_library_head(db, session,
     plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
     saved = shared_docs.save_private(db, pid, now=NOW)
     library.legacy = False
-    with db.tx() as c:          # as an upgrade leaves a save made before numbers were recorded
-        c.execute("UPDATE plan_library_saves SET local_version=NULL, accepted_version=NULL,"
-                  " remote_rev=CASE WHEN ? THEN NULL ELSE remote_rev END", (path == "unknown head",))
+    if path == "lost re-offer":
+        library.lose_reply = True
+        with pytest.raises(shared_docs.CreateInFlight):
+            shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 1)
+    else:
+        with db.tx() as c:          # as an upgrade leaves a save made before numbers were recorded
+            c.execute("UPDATE plan_library_saves SET local_version=NULL, accepted_version=NULL,"
+                      " remote_rev=CASE WHEN ? THEN NULL ELSE remote_rev END", (path == "unknown head",))
     doc = library.docs[saved]
     another_computer_asks(doc, None, "Newer text")
+    heads = len(doc["heads"])
 
     if path == "share":
         with pytest.raises(ServiceError) as refused:
@@ -587,7 +594,7 @@ def test_backfilling_an_approval_number_leaves_a_newer_library_head(db, session,
     for n in (1, 2):
         assert shared_docs.save_owed(db, now=NOW + n * (shared_docs.REFUSED_WAIT + 1)) == 0
 
-    assert library.text(saved) == "Newer text" and len(doc["heads"]) == 2
+    assert library.text(saved) == "Newer text" and len(doc["heads"]) == heads
     assert plan_ownership.saved_rev(db, pid) is None
 
 
