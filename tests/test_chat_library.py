@@ -217,6 +217,20 @@ def test_a_persons_message_says_which_of_its_files_were_masked_also_once_the_fil
     assert "env.txt" in sent["text"] and "notes.txt" not in sent["text"]
 
 
+def test_a_message_with_too_many_masked_files_to_name_says_how_many(db, monkeypatch):
+    signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
+    synced(db, CONV, [])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    route = f"/v1/chat/conversations/{CONV}"
+    data = base64.b64encode(f"token={SECRET}\n".encode()).decode()
+    files = [client.post(f"{route}/files", json={"name": f"{n:03}".ljust(156, "x") + ".txt", "data_base64": data}).json()["file"]
+             for n in range(102)]
+    sent = client.post(f"{route}/messages", json={"text": "102 files", "client_id": "1" * 32, "files": files})
+    assert sent.status_code == 202
+    text = plan_outbox.chat_row_in_doc(db, "usr_me", f"{ORG}/{CONV}", "1" * 32)["body"]["text"]
+    assert text == "102 files\n\n(102 of the files: secrets were masked before upload)"
+
+
 def test_staged_attachment_changed_before_delivery_refuses_the_post(db, monkeypatch):
     api = LibraryApi(convs={CONV: []})
     signed_in(monkeypatch, api)

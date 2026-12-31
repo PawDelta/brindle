@@ -38,13 +38,19 @@ async function setup({ features = ["reactions"], archived = false, deleted = fal
   show(await read());
 
   function Row() {
-    const message = useAppState((s) => chatWindow(s.chat, conv, root)!.messages[0]);
-    return <MessageRow message={message} me={me.sub} client={client} navigate={vi.fn()} thread={root !== undefined} />;
+    const message = useAppState((s) => chatWindow(s.chat, conv, root)?.messages[0]);
+    return message && <MessageRow message={message} me={me.sub} client={client} navigate={vi.fn()} thread={root !== undefined} />;
   }
   render(<StoreContext.Provider value={store}><ChatPeopleProvider client={client} conv={conv}>
     <ChatReactions client={client} conv={conv}><Row /></ChatReactions>
   </ChatPeopleProvider></StoreContext.Provider>);
-  return { client, read, show, post, stale: () => chatWindow(store.getState().chat, conv, root)!.stale };
+  const reopen = () => {
+    store.dispatch({ type: "chat_close", conv, root });
+    store.dispatch({ type: "chat_open", conv, root });
+    const { gen, opened } = store.getState().chat;
+    store.dispatch({ type: "chat_page", conv, root, gen, opened, asked: 0, page: { messages: [post] } });
+  };
+  return { client, read, show, post, reopen, stale: () => chatWindow(store.getState().chat, conv, root)!.stale };
 }
 
 const group = () => screen.getByRole("group", { name: "Reactions" });
@@ -109,6 +115,21 @@ it("keeps the last click while a write is pending and preserves an intervening p
   expect((await read()).reactions).toEqual([thumbs]);
   expect(pressed("👍")).toBe("false");
   expect(pressed("🎉")).toBe("false");
+});
+
+it("keeps an undo made after its thread was closed and opened again during the write", async () => {
+  const { client, read, reopen } = await setup({ root: 7 });
+  const react = client.chatReact.bind(client);
+  let finish!: () => void;
+  vi.spyOn(client, "chatReact").mockImplementationOnce((...args) => new Promise((resolve, reject) => {
+    finish = () => { void react(...args).then(resolve, reject); };
+  }));
+  fireEvent.click(quick());
+  act(reopen);
+  fireEvent.click(chip("👍"));
+  expect(pressed("👍")).toBe("false");
+  await act(async () => { finish(); });
+  expect((await read()).reactions).toEqual([thumbs]);
 });
 
 it("reads the message again when a page arrived during the write: it may hold a later removal by another device", async () => {

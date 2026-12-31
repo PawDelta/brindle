@@ -45,9 +45,8 @@ export function ChatReactions({ client, conv, children }: { client: DaemonClient
     if (!current()) return;
     const account = requireAccount();
     const window = () => chatWindow(store.getState().chat, conv, root);
-    const initial = window();
-    const row = initial?.messages.find((m) => m.seq === seq);
-    if (!initial || !row || row.deleted) return;
+    const row = window()?.messages.find((m) => m.seq === seq);
+    if (!row || row.deleted) return;
     const key = messageKey(message);
     const id = `${key}:${emoji}`;
     const existing = writes.current.get(id);
@@ -57,28 +56,29 @@ export function ChatReactions({ client, conv, children }: { client: DaemonClient
     publish();
     if (existing) return;
 
+    let saved = confirmed;
     try {
-      // Each emoji has one writer. Clicks replace its desired state while the request is in flight.
+      // Each emoji has one writer. Clicks replace its desired state while the request is in flight, also
+      // after the conversation was closed or opened again: the last one is always sent.
       while (current()) {
         const intent = writes.current.get(id)!;
+        if (intent.on === saved) break;
         const live = window();
         const base = live?.messages.find((m) => m.seq === seq);
-        if (live?.opened !== initial.opened || !base || base.deleted) break;
-        const confirmed = base.reactions?.find((item) => item.emoji === emoji)?.me ?? false;
-        if (confirmed === intent.on) break;
+        if (base?.deleted) break;
         try {
           const { message: answer } = await client.chatReact(conv, seq, { emoji, on: intent.on, root }, account);
+          saved = intent.on;
           if (!current()) break;
-          store.dispatch({ type: "chat_reaction", conv, root, opened: live.opened, base,
+          if (live && base) store.dispatch({ type: "chat_reaction", conv, root, opened: live.opened, base,
             reactions: answer.reactions ?? [], emoji, sub: account.sub, on: intent.on });
         } catch (error) {
-          if (current() && window()?.opened === live.opened && writes.current.get(id)?.on === intent.on) {
+          if (current() && writes.current.get(id)?.on === intent.on) {
             setNotice({ key, text: error instanceof DaemonError && error.code === "reaction_limit"
               ? "This message has reached its reaction limit." : "Couldn’t update the reaction." });
             break;
           }
         }
-        if (writes.current.get(id)?.on === intent.on) break;
       }
     } finally {
       writes.current.delete(id);
