@@ -2075,6 +2075,19 @@ def _replied_question(db: DB, root_id: str) -> dict | None:
     return json.loads(value) if value else None
 
 
+def reopen_question(db: DB, root_id: str, ref: str) -> tuple[str, str | None] | None:
+    """Ask question ``ref`` again if only the person's typing closed it, and return
+    its new binding (inbox_question). ``user_spoke`` takes whatever they type as
+    their reply, but "visualize please" is no answer: the agent showing them that
+    same question says so. None once it was answered, dismissed or replaced."""
+    replied = _replied_question(db, root_id)
+    if (not replied or ref != f"{root_id}:{replied['occurrence']}" or not replied["question"]
+            or inbox_question(db, root_id) is not None):
+        return None
+    need_user(db, root_id, replied["question"], ask=True, asked_by=replied["asked_by"], memory=replied["memory"])
+    return inbox_question(db, root_id, asked_only=True)
+
+
 def asked_again(db: DB, root_id: str, occurrence: str) -> str | None:
     """For the question's card: the person's related earlier answer and why it didn't settle this."""
     return _question_memory(db, root_id, occurrence).get("note")

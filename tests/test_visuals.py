@@ -438,6 +438,26 @@ def test_open_choice_visual_is_the_one_place_to_answer_its_sessions_question(db,
     assert "question" not in kinds()
 
 
+def test_question_ref_still_links_after_the_person_asks_to_see_the_question(db, session):
+    """Typing "visualize please" closed the open question as if it answered it, so showing it was refused."""
+    from brindle import autopilot
+
+    _, boss, _ = session
+    db.add_autopilot(boss.id)
+    ref = autopilot.need_user(db, boss.id, "Which flow?", ask=True)
+    autopilot.user_spoke(db, boss, "visualize please", complete=True)
+
+    v = visuals.publish(db, boss, "Release flow", "<p>flow</p>", "Which flow?", OPTIONS, question_ref=ref,
+                        asked="visualize please")
+
+    assert db.get_autopilot(boss.id).question == "Which flow?"      # open again, in the visual only
+    assert [i.kind for i in inbox.items(db, None, panes={}) if i.root_id == boss.id] == ["visual"]
+    visuals.answer(db, v["id"], 1, "A")
+    with pytest.raises(ServiceError, match="no longer available"):      # really answered: stays closed
+        visuals.publish(db, boss, "Release flow", "<p>again</p>", "Which flow?", OPTIONS, question_ref=ref,
+                        asked="visualize please")
+
+
 def test_answer_attachments_reach_receiver_and_kept_visual(db, session, client, tmp_path, monkeypatch):
     ws, boss, worker = session
     receiving = tmp_path / "receiving"
