@@ -2479,6 +2479,13 @@ class ChatSourceDTO(_DTO):
     linked: bool = False
 
 
+class ChatReactionDTO(_DTO):
+    emoji: str
+    count: int
+    me: bool
+    subs: list[str]
+
+
 class ChatPostDTO(_DTO):
     """A ``Message``, with brindle's ``mine`` (sent by this account), ``files``, ``library`` and
     ``notices`` (the ``Notice`` list of a message this device sent). ``client_id`` is the idempotency
@@ -2499,6 +2506,7 @@ class ChatPostDTO(_DTO):
     replies: int = 0
     last_reply_at: float | None = None
     edited_at: float | None = None
+    reactions: list[ChatReactionDTO] = Field(default_factory=list, exclude_if=lambda value: not value)
     deleted: bool = False
     via: str | None = None
     request: str | None = None
@@ -2557,6 +2565,16 @@ class ChatEditDTO(_DTO):
     """``PATCH …/messages/{seq}``: the new text; ``root`` for a reply in a thread."""
     text: Annotated[str, Field(min_length=1, max_length=CHAT_TEXT_MAX)]
     root: int | None = None
+
+
+class ChatReactDTO(_DTO):
+    emoji: Annotated[str, Field(min_length=1)]
+    on: Annotated[bool, Field(strict=True)]
+    root: Annotated[int, Field(gt=0)] | None = None
+
+
+class ChatReactResultDTO(_DTO):
+    message: ChatPostDTO
 
 
 class ChatWhoDTO(_DTO):

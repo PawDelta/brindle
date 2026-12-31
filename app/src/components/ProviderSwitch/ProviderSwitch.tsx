@@ -10,6 +10,7 @@
    nothing; the engine also answers a repeated Switch with the supervisor the
    first one started. Once either answer is accepted the card leaves. */
 
+import { formatTime, useTimeFormat } from "../../lib/timeFormat";
 import { isTauri } from "@tauri-apps/api/core";
 import { useRef, useState } from "react";
 import type { DaemonClient } from "../../api/client";
@@ -107,12 +108,22 @@ export function switchLine(offer: ProviderSwitchOffer, variant: "offer" | "notic
 
 export function resetLine(offer: ProviderSwitchOffer): string {
   // A notice also carries its reset as a bare clock time, which can't say the day: the timestamp wins.
-  const at = offer.limitedUntil === null ? offer.resetAt ?? "" : resetTime(new Date(offer.limitedUntil * 1000));
+  const at = offer.limitedUntil === null ? noticeResetTime(offer.resetAt) : resetTime(new Date(offer.limitedUntil * 1000));
   return `${providerLabel(offer.fromProvider)}’s limit ${at && at !== "reset unknown" ? `resets at ${at}` : "has no known reset"}`;
 }
+
+const compactTime = (at: Date, timeZone?: string) =>
+  formatTime(at, { hour: "numeric", minute: "2-digit", timeZone }).replace(/\s/g, "").toLowerCase();
+
+function noticeResetTime(value = ""): string {
+  // Older notices supplied only a wall-clock time. Format its hours and minutes without a zone conversion.
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) return value;
+  return compactTime(new Date(`2000-01-01T${value}:00Z`), "UTC");
+}
+
 /* A weekly window resets days out, so a reset that isn't today names its day. */
 function resetTime(reset: Date): string {
-  const time = reset.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(/\s/g, "").toLowerCase();
+  const time = compactTime(reset);
   if (reset.toDateString() === new Date().toDateString()) return time;
   return `${time} on ${reset.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}`;
 }
@@ -123,6 +134,7 @@ export const offerTargets = (offer: ProviderSwitchOffer) =>
 const cost = (offer: ProviderSwitchOffer, provider: string) => (offer.billed?.includes(provider) ? " (billed per token)" : "");
 
 export function ProviderSwitchCard({ offer, onAnswer, workerChoices, onWorkers, variant = "offer", showLine = true }: ProviderSwitchCardProps & { showLine?: boolean }) {
+  useTimeFormat();
   /* One answer at a time: the first press wins, and every button waits for it. */
   const inflight = useRef(false);
   const [pending, setPending] = useState(false);

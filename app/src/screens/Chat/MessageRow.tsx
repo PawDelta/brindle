@@ -6,15 +6,19 @@
    Your own message can be edited in place or deleted, with the confirm in place; a reply count opens the
    thread (ReplyBox). */
 
-import { Fragment, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { dateTimeTitle } from "../../lib/timeFormat";
+import { Fragment, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
 import { PersonAvatar, type PersonAvatarProps } from "../../components/PersonAvatar";
 import { button, field, main, quiet } from "../../components/ui";
 import type { Route } from "../../routes";
 import type { ChatMention, ChatNotice, ChatPostDTO } from "../../store/chat";
 import { ageOf } from "../Inbox/queue";
-import { Prose } from "../Session/Native/Prose";
-import { MessageAttachments } from "./MessageAttachments";   // l2
+import { ChatProse } from "./ChatProse";
+import { EmojiText } from "../../emoji/Emoji";
+import { chatBudgetLabel, chatBytesLeft } from "./chatText";
+import { ExpandedKeys, isNewline } from "./FormatBar";
+import { hasFileNamesAsBody, MessageAttachments } from "./MessageAttachments";   // l2
 import { clockTime, datedTime } from "./messageTime";
 import { hereCount } from "./Pending";
 import { AiBadge, byName, sessionHandle, useChatFeature, useChatPeople, usePerson } from "./people";
@@ -61,7 +65,7 @@ function mentionText(mentions: ChatMention[] | undefined, me: string, here: bool
   if (here) people.set("here", "");
   if (!people.has("brindle")) people.set("brindle", "");
   const handles = /\b(?:https?:\/\/|www\.)[^\s<>]+|(?<![\p{L}\p{N}_@])@([\p{L}\p{N}_.-]+)(?![\p{L}\p{N}_.@-])/giu;
-  return (text: string, key: string): ReactNode => {
+  return (text: string, key: string, emojiSize?: number): ReactNode => {
     const parts: ReactNode[] = [];
     let last = 0;
     for (const match of text.matchAll(handles)) {
@@ -73,13 +77,13 @@ function mentionText(mentions: ChatMention[] | undefined, me: string, here: bool
       if (sub === undefined) continue;
       const name = handle.toLowerCase();
       const who = !!me && sub === me ? "you" : here && name === "here" ? "here" : name === "brindle" ? "brindle" : "person";
-      parts.push(text.slice(last, match.index));
+      parts.push(<EmojiText key={`text-${last}`} text={text.slice(last, match.index)} size={emojiSize} />);
       const end = match.index + 1 + handle.length;
       parts.push(<span key={match.index} data-mention={who}
         className={who === "you" || who === "here" ? AT_YOU : AT}>{text.slice(match.index, end)}</span>);
       last = end;
     }
-    return last ? <Fragment key={key}>{parts}{text.slice(last)}</Fragment> : text;
+    return <Fragment key={key}>{parts}<EmojiText text={text.slice(last)} size={emojiSize} /></Fragment>;
   };
 }
 
@@ -118,9 +122,6 @@ function NoticeLine({ notice: n, onAdd }: { notice: ChatNotice; onAdd?(): unknow
   );
 }
 
-/* Once, as the field opens: a browser starts a filled one at its first letter. */
-const cursorAtEnd = (field: HTMLTextAreaElement | null) => field?.setSelectionRange(field.value.length, field.value.length);
-
 export function MessageRow({ message, me, thread = false, continued = false, threadOpen = false, onReply, onEdit, onDelete, onNotice, footer, client, navigate }: MessageRowProps): ReactElement {
   const kind = message.kind ?? "message";
   const by = message.by;
@@ -136,11 +137,35 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
   const carded = (by?.kind === "person" && !!by.sub) || (ai && brindle);
   const mine = message.mine || (!!me && message.by?.sub === me);
   const [editing, setEditing] = useState<string | null>(null);
+  const [editExpanded, setEditExpanded] = useState(false);
+  const editField = useRef<HTMLTextAreaElement>(null);
+  const openingScrollTop = useRef<number | undefined>(undefined);
+  const editOpen = editing !== null;
+  useLayoutEffect(() => {
+    const el = editField.current;
+    if (!el || !editExpanded) return;
+    const log = el.closest<HTMLElement>('[role="log"]');
+    const scrollTop = openingScrollTop.current ?? log?.scrollTop ?? 0;
+    openingScrollTop.current = undefined;
+    // Measuring at the natural height can briefly shrink the log and clamp its scroll offset.
+    el.style.height = "auto";
+    const { scrollHeight, offsetHeight, clientHeight } = el;
+    if (scrollHeight) el.style.height = `${scrollHeight + offsetHeight - clientHeight}px`;
+    if (log && log.scrollTop !== scrollTop) log.scrollTop = scrollTop;
+  }, [editing, editExpanded]);
+  // Focus the fitted field without moving the log, and place the caret at its end.
+  useLayoutEffect(() => {
+    const el = editField.current;
+    if (!editOpen || !el) return;
+    el.focus({ preventScroll: editExpanded });
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [editOpen, editExpanded]);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const at = message.at ? new Date(message.at * 1000) : undefined;
+  const text = message.text ?? "";
   const renderText = mentionText(message.mentions, me, !!message.to?.some((t) => t.here));
 
   const act = (work: () => unknown, done: () => void) => {
@@ -167,7 +192,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
       {message.by && !AVATAR_KINDS.has(message.by.kind) && <span className="text-xs text-ink-3" data-by-kind="other">{message.by.kind}</span>}
       {message.via === "slack" ? <span className="rounded-sm bg-surface-2 px-1.5 font-mono text-[11px] font-medium text-ink-2" data-testid="via-slack" title="Written in Slack">via Slack</span>
         : message.via && <span className="text-[11.5px] text-ink-3">via {message.via}</span>}
-      {at && <time className={continued ? "sr-only" : "font-mono text-[11px] text-ink-3"} dateTime={at.toISOString()} title={at.toLocaleString()}>{thread ? datedTime(at) : clockTime(at)}</time>}
+      {at && <time className={continued ? "sr-only" : "font-mono text-[11px] text-ink-3"} dateTime={at.toISOString()} title={dateTimeTitle(at)}>{thread ? datedTime(at) : clockTime(at)}</time>}
       {message.edited_at && !message.deleted && <span className="text-[11.5px] text-ink-3" data-state="edited">(edited)</span>}
     </div>
   );
@@ -176,25 +201,31 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
   if (message.deleted) {
     body = <p className="text-[13.5px] italic text-ink-3" data-state="deleted">Message deleted</p>;
   } else if (editing !== null) {
+    const remaining = chatBytesLeft(editing.trim());
     body = (
       <form className="mt-1 grid gap-2" data-state="editing" onSubmit={(e) => {
         e.preventDefault();
         const text = editing.trim();
-        if (!text || !onEdit) return;
+        if (busy || !text || !onEdit || remaining < 0) return;
         act(() => onEdit(text), () => setEditing(null));
       }}>
-        <textarea className={`${field} min-h-16`} aria-label="Edit message" value={editing} autoFocus ref={cursorAtEnd}
+        <textarea className={`${field} ${editExpanded ? "min-h-[min(170px,48vh)] max-h-[48vh] overflow-y-auto" : "min-h-16"}`}
+          aria-label="Edit message" value={editing} ref={editField}
           onChange={(e) => setEditing(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape") { e.stopPropagation(); setEditing(null); return; }
-            // As in the composer: Enter sends, Shift+Enter adds a line, an input method's Enter is its own.
-            if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (isNewline(e, editExpanded)) return;
             e.preventDefault();
             if (!busy) e.currentTarget.form?.requestSubmit();
           }} />
-        <div className="flex gap-2">
-          <button type="submit" className={main} disabled={busy || !editing.trim()}>Save</button>
+        {remaining <= 1024 && <p role={remaining < 0 ? "alert" : undefined} className={`text-xs ${remaining < 0 ? "text-fail" : "text-ink-3"}`}>
+          {chatBudgetLabel(remaining)}
+        </p>}
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="submit" className={main} disabled={busy || !editing.trim() || remaining < 0}>Save</button>
           <button type="button" className={quiet} onClick={() => setEditing(null)}>Cancel</button>
+          {editExpanded && <ExpandedKeys action="save" />}
         </div>
       </form>
     );
@@ -209,10 +240,9 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
       ? <ProposalCard fromChat client={client} proposal={{ proposal: rule.proposal!, conv, what: rule.what, title: rule.title, text: rule.text, proposed_by: rule.proposed_by }} />
       : <RuleSuggestion message={message} conv={conv} client={client} navigate={navigate} />;
   } else if (!SAID.has(kind)) {
-    const text = message.text ?? "";
-    body = <p className="whitespace-pre-wrap text-sm leading-[21px] text-ink [overflow-wrap:anywhere]" data-kind="unknown">{renderText ? renderText(text, "body") : text}</p>;
+    body = <p className="whitespace-pre-wrap text-sm leading-[21px] text-ink [overflow-wrap:anywhere]" data-kind="unknown">{renderText(text, "body")}</p>;
   } else {
-    body = <Prose text={message.text ?? ""} renderText={renderText} compact />;
+    body = <ChatProse text={text} renderText={renderText} />;
   }
 
   const reply = onReply && !message.root && !message.replies ? onReply : undefined;
@@ -221,7 +251,13 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
   const actions = !message.deleted && editing === null && (reply || edit || remove) && (
     <div className={`absolute right-0 -top-3.5 z-10 flex max-w-full flex-wrap items-center gap-1 rounded-ctl border border-line-strong bg-surface p-[3px] text-xs shadow-md ${confirming ? "" : "pointer-events-none opacity-0 group-hover/message:pointer-events-auto group-hover/message:opacity-100 group-focus-within/message:pointer-events-auto group-focus-within/message:opacity-100"}`}>
       {reply && <button type="button" data-thread-trigger className={`${quiet} min-h-5 px-1.5 py-0.5 text-xs`} onClick={(e) => reply(e.currentTarget)}>Reply</button>}
-      {edit && <button type="button" className={`${quiet} min-h-5 px-1.5 py-0.5 text-xs`} onClick={() => setEditing(message.text ?? "")}>Edit</button>}
+      {edit && <button type="button" className={`${quiet} min-h-5 px-1.5 py-0.5 text-xs`} onClick={(e) => {
+        const text = message.text ?? "";
+        const expanded = /\n[^\S\n]*\n/.test(text);
+        openingScrollTop.current = expanded ? e.currentTarget.closest('[role="log"]')?.scrollTop : undefined;
+        setEditExpanded(expanded);
+        setEditing(text);
+      }}>Edit</button>}
       {remove && <>
         <span className="inline-flex flex-wrap items-center gap-1" data-state={confirming ? "confirm-delete" : undefined}>
           {confirming && <span className="text-ink-2">Delete this message?</span>}
@@ -266,12 +302,12 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
     <div className={`group/message relative grid grid-cols-[28px_minmax(0,1fr)] items-start gap-x-3 ${threadOpen ? "isolate before:pointer-events-none before:absolute before:-inset-x-3 before:-inset-y-0.5 before:-z-10 before:rounded-md before:bg-[var(--here-block,var(--surface-2))]" : ""}`}
       data-testid="message-row" data-seq={message.seq} data-kind={SAID.has(kind) || kind === "suggestion" ? kind : "unknown"} data-mine={mine || undefined}
       data-thread-open={threadOpen || undefined}
-      title={continued && at ? at.toLocaleString() : undefined}
+      title={continued && at ? dateTimeTitle(at) : undefined}
       id={`msg-${message.root ? `${message.root}-` : ""}${message.seq}`}>
       {!continued && <PersonAvatar name={name} sub={by?.sub} kind={avatarKind(by?.kind)} quiet you={mine} />}
       <div className="col-start-2 row-start-1 min-w-0 max-w-[960px]">
         {head}
-        {body}
+        {(editing !== null || message.deleted || !hasFileNamesAsBody(message)) && body}
         {brindle && !message.deleted && <SourcesLink sources={message.sources} conv={message.id?.split(":")[0] ?? people?.conv} navigate={navigate} />}
         {!message.deleted && editing === null && <MessageAttachments message={message} client={client} navigate={navigate} />}
         {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}

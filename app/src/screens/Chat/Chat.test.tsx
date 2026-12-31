@@ -161,7 +161,7 @@ describe("Chat", () => {
     const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
     try {
       const store = createAppStore();
-      const { client } = fakeChat([message(1, "last message")]);
+      const { client } = fakeChat([message(1, "last message\n\n" + "line\n".repeat(20) + "last line")]);
       store.dispatch({ type: "chat_state", state: await client.chatState() });
       render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
       await screen.findByText("last message");
@@ -175,7 +175,8 @@ describe("Chat", () => {
       const resize = () => act(() => {
         for (const [el, callback] of observed) if (log.contains(el)) callback();
       });
-      // The scroll event from pinning the list can arrive after the card grows again.
+      // The scroll event from pinning the list can arrive after a message expands.
+      fireEvent.click(within(log).getByRole("button", { name: "Show more", expanded: false }));
       height = 500;
       fireEvent.scroll(log);
       expect(mark()).toBe("unread");
@@ -247,10 +248,12 @@ describe("Chat", () => {
     const summary = screen.getByTestId("reply-box");
     const replyTime = summary.querySelector("time");
     expect(replyTime?.dateTime).toBe(new Date(answer.at! * 1000).toISOString());
-    expect(replyTime?.textContent).toMatch(/.+ \d{2}:\d{2}$/);
-    expect([...panel.querySelectorAll("time")].map((time) => time.textContent)).toEqual([
-      expect.stringMatching(/.+ \d{2}:\d{2}$/), expect.stringMatching(/.+ \d{2}:\d{2}$/),
-    ]);
+    const threadTimes = [...panel.querySelectorAll("time")];
+    expect(threadTimes).toHaveLength(2);
+    for (const time of [replyTime!, ...threadTimes]) {
+      const clock = new Date(time.dateTime).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+      expect(time.textContent).toEqual(expect.stringContaining(` ${clock}`));
+    }
     fireEvent.click(within(panel).getByRole("button", { name: "Close thread" }));
     expect(screen.queryByTestId("thread-panel")).toBeNull();
     expect(screen.getByTestId("plans-panel")).toBeTruthy();
@@ -713,8 +716,8 @@ describe("Chat draft_isolation", () => {
   });
 
   it.each([
-    ["Message #general", "   "],
-    ["Reply", "a".repeat(16385)],
+    ["Message #general", "\ud800"],
+    ["Reply", "😀".repeat(4096) + "a"],
   ])("rejects invalid text before staging a file in %s", async (placeholder, draft) => {
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: as("usr_a") });
@@ -733,7 +736,7 @@ describe("Chat draft_isolation", () => {
     expect(input.value).toBe(draft);
     expect(screen.getByTestId("attachment-chip")).toBeTruthy();
 
-    fireEvent.change(input, { target: { value: "😀".repeat(16384) } });
+    fireEvent.change(input, { target: { value: "😀".repeat(4096) } });
     await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
     expect(chatUpload).toHaveBeenCalledTimes(1);
     expect(chatPost).toHaveBeenCalledTimes(1);
@@ -1070,9 +1073,14 @@ describe("Chat event_reads", () => {
     list.scrollTop = 300;
     await act(async () => { fireEvent.scroll(list); });
     expect(reads).toContainEqual({ seq: 3, root });
-    Object.defineProperty(list, "scrollHeight", { value: 400 });
+    Object.defineProperty(list, "scrollHeight", { value: 400, configurable: true });
     arrive(4);
     expect(list.scrollTop).toBe(400);
+    // An image or emoji loads: the browser moves the offset itself, and says so before the new size is seen.
+    Object.defineProperty(list, "scrollHeight", { value: 500 });
+    fireEvent.scroll(list, { target: { scrollTop: 340 } });
+    arrive(5);
+    expect(list.scrollTop).toBe(500);
   });
 
   // The daemon refuses the read as the channel opens, then recovers and chat state is refreshed.
@@ -1922,17 +1930,22 @@ describe("Chat screens", () => {
     const confirm = vi.spyOn(window, "confirm");
     fireEvent.click(await sidebarRow("c_search"));
     const row = await screen.findByTestId("message-row");
-    expect(row.querySelector("time")!.textContent).toMatch(/^\d{2}:\d{2}$/);
-    expect(row.querySelector("time")!.title).toBeTruthy();
+    const time = row.querySelector("time")!;
+    expect(time.textContent).toBe(new Date(time.dateTime).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
+    expect(time.title).toBeTruthy();
     expect(row.querySelector('strong [data-mention="you"]')?.textContent).toBe("@me");
     expect(row.querySelector('[title="https://example.org/@me"] [data-mention="person"]')?.textContent).toBe("@jon.");
     expect(row.querySelectorAll("[data-mention]")).toHaveLength(2);
 
     // The message box grows with its text.
     const box = screen.getByTestId("composer").querySelector("textarea")!;
-    Object.defineProperty(box, "scrollHeight", { configurable: true, get: () => 96 });
+    // Measured while the box around it keeps its height, or WebKit scrolls the list beside it off its foot.
+    const frame = screen.getByTestId("chat-composer");
+    Object.defineProperty(frame, "offsetHeight", { configurable: true, value: 40 });
+    Object.defineProperty(box, "scrollHeight", { configurable: true, get: () => box.style.height === "auto" && frame.style.height !== "40px" ? 0 : 96 });
     fireEvent.change(box, { target: { value: "one\ntwo\nthree\nfour" } });
     expect(box.style.height).toBe("96px");
+    expect(frame.style.height).toBe("");
 
     // Delete asks in the row itself, never in a dialog.
     fireEvent.click(within(row).getByRole("button", { name: "Delete" }));
@@ -2056,22 +2069,25 @@ describe("Chat screens", () => {
     expect(screen.queryByTestId("library-linked")).toBeNull();        // the next message links nothing
   });
 
-  it("Enter saves an edited message; Shift+Enter and an input method's Enter do not", async () => {
+  it.each([
+    { before: "before", after: "after", shiftKey: false },
+    { before: "before\n\nsecond", after: "after\n\nsecond", shiftKey: true },
+  ])("uses the matching send key when editing $before", async ({ before, after, shiftKey }) => {
     const onEdit = vi.fn(async () => undefined);
-    render(<MessageRow message={{ seq: 2, at: Date.now() / 1000, by: { kind: "person", sub: "u_me", handle: "me2" }, text: "before", kind: "message" }}
+    render(<MessageRow message={{ seq: 2, at: Date.now() / 1000, by: { kind: "person", sub: "u_me", handle: "me2" }, text: before, kind: "message" }}
       me="u_me" onEdit={onEdit} client={{} as DaemonClient} navigate={vi.fn()} />);
     const row = screen.getByTestId("message-row");
     fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
     const box = within(row).getByLabelText<HTMLTextAreaElement>("Edit message");
-    expect(box.selectionStart).toBe("before".length);     // typing goes on from the end
-    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
-    fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+    expect(box.selectionStart).toBe(before.length);
+    expect(fireEvent.keyDown(box, { key: "Enter", shiftKey: !shiftKey })).toBe(true);
+    expect(fireEvent.keyDown(box, { key: "Enter", shiftKey, isComposing: true })).toBe(true);
     fireEvent.change(box, { target: { value: "  " } });
-    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.keyDown(box, { key: "Enter", shiftKey });
     expect(onEdit).not.toHaveBeenCalled();
-    fireEvent.change(box, { target: { value: "after" } });
-    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.change(box, { target: { value: after } });
+    fireEvent.keyDown(box, { key: "Enter", shiftKey });
     await waitFor(() => expect(row.querySelector('[data-state="editing"]')).toBeNull());
-    expect(onEdit.mock.calls).toEqual([["after"]]);
+    expect(onEdit.mock.calls).toEqual([[after]]);
   });
 });

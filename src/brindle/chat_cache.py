@@ -402,7 +402,7 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
                 deleted.append((0, seq))
             elif pointer:
                 _replied(c, org, conv, event["root"], int(event.get("thread_seq") or 0), int(event.get("at") or 0))
-            elif event.get("t") == "edit" and isinstance(event.get("target"), int):
+            elif event.get("t") in ("edit", "reaction") and isinstance(event.get("target"), int):
                 c.execute("INSERT OR IGNORE INTO chat_rereads (org, conv, root, target) VALUES (?, ?, ?, ?)",
                           (org, conv, event["root"] if isinstance(event.get("root"), int) else 0, event["target"]))
             elif event.get("t") == "conv":
@@ -452,7 +452,7 @@ def request_wait_endings(db: DB, org: str, owner: str, since: int) -> dict[tuple
 
 
 def pending_rereads(db: DB, org: str, conv: str) -> list[tuple[int, int]]:
-    """The ``(root, target)`` of each applied edit whose message has not been read again yet; root 0 is a
+    """The ``(root, target)`` of each applied mutation whose message has not been read again yet; root 0 is a
     message of the conversation's own log. Root ``CONV_REREAD`` is a ``conv`` event (target: its seq)
     whose conversation has not been read again yet."""
     return [(int(r[0]), int(r[1])) for r in db.conn.execute(
@@ -540,7 +540,20 @@ def _row_values(message: dict) -> tuple:
             int(message.get("at") or 0), "" if deleted else json.dumps(message), 1 if deleted else 0)
 
 
-def _kept(c: sqlite3.Connection, org: str, conv: str, thread: int, message: dict) -> dict:
+def _reread_if_stale(c: sqlite3.Connection, org: str, conv: str, root: int, seq: int, asked: int) -> bool:
+    """Queue a reread for mutations applied during a page request. Return whether reactions may be stale."""
+    kinds = {row[0] for row in c.execute(
+        "SELECT kind FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq>? "
+        "AND kind IN ('edit', 'reaction') AND COALESCE(root, 0)=? AND json_extract(message, '$.target')=?",
+        (org, conv, asked, root, seq))}
+    if kinds:
+        c.execute("INSERT OR IGNORE INTO chat_rereads (org, conv, root, target) VALUES (?, ?, ?, ?)",
+                  (org, conv, root, seq))
+    return "reaction" in kinds
+
+
+def _kept(c: sqlite3.Connection, org: str, conv: str, thread: int, message: dict, *,
+          stale_reactions: bool = False) -> dict:
     """Merge a reread with the current row. Edits and thread pointers advance independently."""
     if message.get("deleted"):
         return message
@@ -550,6 +563,10 @@ def _kept(c: sqlite3.Connection, org: str, conv: str, thread: int, message: dict
         return message
     old = json.loads(row[0])
     kept = dict(old if (old.get("edited_at") or 0) > (message.get("edited_at") or 0) else message)
+    if stale_reactions:
+        kept.pop("reactions", None)
+        if "reactions" in old:
+            kept["reactions"] = old["reactions"]
     # The server only echoes the idempotency key to the sender, and only where it kept it.
     client_id = message.get("client_id") or old.get("client_id")
     if client_id:
@@ -562,14 +579,15 @@ def _kept(c: sqlite3.Connection, org: str, conv: str, thread: int, message: dict
     return kept
 
 
-def replace_message(db: DB, org: str, conv: str, message: dict) -> bool:
+def replace_message(db: DB, org: str, conv: str, message: dict, *, asked: int | None = None) -> bool:
     """A message of the conversation's own log read again from the server (after an ``edit`` event):
     the cached row takes its text. Only a row the cache holds is replaced, so ``have`` stays true.
     Whether a row changed."""
     if not isinstance(message.get("seq"), int) or message.get("root"):
         return False
     with db.tx() as c:
-        message = _kept(c, org, conv, 0, message)
+        stale = asked is not None and _reread_if_stale(c, org, conv, 0, message["seq"], asked)
+        message = _kept(c, org, conv, 0, message, stale_reactions=stale)
         paths = _drop_message_files(c, org, conv, 0, message["seq"]) if message.get("deleted") else []
         # A deleted row stays deleted: a copy read before the delete cannot give its text back.
         changed = c.execute("UPDATE chat_messages SET id=?, by_kind=?, by_sub=?, at=?, message=?, deleted=? "
@@ -622,13 +640,8 @@ def apply_thread(db: DB, org: str, conv: str, root: int, page: dict, *, asked: i
             if reply.get("deleted"):
                 deleted.append((root, reply["seq"]))
                 paths += _drop_message_files(c, org, conv, root, reply["seq"])
-            reply = _kept(c, org, conv, root, {**reply, "root": int(root)})
-            if asked is not None and c.execute(
-                    "SELECT 1 FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND kind='edit' AND seq>? "
-                    "AND root=? AND json_extract(message, '$.target')=? LIMIT 1",
-                    (org, conv, int(asked), int(root), reply["seq"])).fetchone():
-                c.execute("INSERT OR IGNORE INTO chat_rereads (org, conv, root, target) VALUES (?, ?, ?, ?)",
-                          (org, conv, int(root), reply["seq"]))
+            stale = asked is not None and _reread_if_stale(c, org, conv, root, reply["seq"], asked)
+            reply = _kept(c, org, conv, root, {**reply, "root": int(root)}, stale_reactions=stale)
             values = _row_values(reply)
             if c.execute("UPDATE chat_messages SET id=?, by_kind=?, by_sub=?, at=?, message=?, deleted=? "
                          "WHERE org=? AND conv=? AND thread=? AND seq=? AND (deleted=0 OR ?=1)",
@@ -647,7 +660,7 @@ def apply_thread(db: DB, org: str, conv: str, root: int, page: dict, *, asked: i
         sweep_files(db, org)
     head = page.get("root")
     if isinstance(head, dict) and head.get("seq") == int(root):
-        replace_message(db, org, conv, head)
+        replace_message(db, org, conv, head, asked=asked)
     return new
 
 

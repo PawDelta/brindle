@@ -12,6 +12,7 @@ import { chatPrefs, subscribeInboxAttention, waitingCount } from "../../store/ap
 import type { ChatHere, ChatPostDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import type { AppStore } from "../../store/store";
+import { chatPlainText } from "../Knowledge/Markdown";
 import { describeItem, isPlan, isShelfOnly, itemKey, kindLabel, prDecision } from "./items";
 import { activeRows, chatNotifies, chatPaused, partOf, type ChatPrefs } from "./queue";
 
@@ -224,9 +225,9 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
     // Its Inbox row, or a second hearing, may have said it during the read.
     if (told.has(key) || message?.deleted || !current()) return;
     told.add(key);
-    const said: InboxItemDTO = { ...item, kind: "chat_mention", reason: "@here", excerpt: message?.text?.slice(0, 200),
+    const said: InboxItemDTO = { ...item, kind: "chat_mention", reason: "@here", excerpt: message?.text,
       chat: { ...item.chat!, conv_name: store.getState().chat.convs[conv].name, sender: { kind: message?.by?.kind, handle } } };
-    sink.notify(kindLabel(said), describe(said), chatLink({ org, conv, root, seq: at }), undefined, current);
+    sink.notify(kindLabel(said), describe(said, 200), chatLink({ org, conv, root, seq: at }), undefined, current);
   };
 
   const check = () => {
@@ -411,13 +412,13 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
   };
 }
 
-function describe(item: InboxItemDTO): string {
+function describe(item: InboxItemDTO, messageLimit = Infinity): string {
   // A Team chat row: who, where, and the message's words.
   if (item.chat) {
     const c = item.chat;
     const who = c.sender?.handle ? `@${c.sender.handle}` : c.sender?.kind === "brindle" ? "brindle" : "";
     const where = c.conv_name ? `#${c.conv_name}` : "";
-    return [[who, where].filter(Boolean).join(" in "), item.excerpt || item.reason].filter(Boolean).join(": ");
+    return [[who, where].filter(Boolean).join(" in "), chatPlainText(item.excerpt || item.reason).slice(0, messageLimit)].filter(Boolean).join(": ");
   }
   const who = item.agent_id ? `${item.agent_id}: ` : "";
   if (item.kind === "review_requested") return `${who}${item.detail || describeItem(item)}`;
