@@ -7,7 +7,8 @@ Two separate things live here:
   profile with a routing preference per task size, and undo that; keep another
   server's address;
 - brindle's managed llama.cpp runtime: its status and built-in models, setup or
-  one model's download in the background (and cancel), stopping one model's
+  one model's download or the person's own file's identification in the
+  background (and cancel), stopping one model's
   server, its settings, the routing pick per task size, and removal (all of it,
   or one model) as a plan the person confirms.
   Each model has its own server and each task size has its own routing pick.
@@ -575,7 +576,7 @@ class SetupJob:
     size is unknown or the phase isn't a download."""
     id: str
     model: str
-    kind: str = "setup"         # setup | download (one model's files, nothing started)
+    kind: str = "setup"         # setup | download (one model's files, nothing started) | identify (the own file)
     state: str = "running"      # running | done | failed
     phase: str = "prepare"      # runtime.Progress's
     file: str | None = None
@@ -586,6 +587,7 @@ class SetupJob:
     cause: str = ""             # why a download stopped: interrupted | checksum | disk_full | cancelled
     free: int | None = None     # for code memory, bytes of memory; for disk_full, of disk
     needed: int | None = None
+    file_id: str | None = None  # an identify job's, once done
 
 
 @dataclass(frozen=True)
@@ -632,6 +634,7 @@ class RuntimeModel:
     memory: int | None = None       # resident bytes its server holds
     agents: int | None = None       # running agents that hold it; None too without a database
     refused: str | None = None
+    file_id: str | None = None      # the person's own file: the id an org admin allows it by, once identified
 
 
 @dataclass(frozen=True)
@@ -806,7 +809,7 @@ def runtime_models(db=None, repo_root: str | None = None) -> list[RuntimeModel]:
             name, custom_size or 0, 0, custom_size < memory_gb * 2**30 if custom_size and memory_gb else None,
             found and found.engine and bool(custom_size), custom_size,
             None if found is None or found.in_use is None else name in found.in_use,
-            _sizes_of(name), assigned(name), **facts(name)))
+            _sizes_of(name), assigned(name), **facts(name), file_id=file_id))
     access = team_policy.access(repo_root)
     visible = []
     for row in models:
@@ -934,8 +937,8 @@ def _under_way(kind: str, model: str | None) -> SetupJob | None:
     if job is None or job.state != "running":
         return None
     if job.kind != kind or model not in (None, job.model):
-        raise ServiceError("busy", f"{job.model} is still being {'set up' if job.kind == 'setup' else 'downloaded'}.",
-                           409)
+        doing = {"setup": "set up", "identify": "identified"}.get(job.kind, "downloaded")
+        raise ServiceError("busy", f"{job.model} is still being {doing}.", 409)
     return job
 
 
@@ -978,7 +981,27 @@ def start_download(repo_root: str | None, model: str, *, on_change: Callable[[Se
         spec.name, say=lambda line: None, progress=progress, check=allow), allow, on_change, background)
 
 
-def _start(kind: str, model: str, run: Callable[[runtime.OnProgress], local_setup.SetupResult],
+def start_identify(*, on_change: Callable[[SetupJob], None] | None = None,
+                   background: Callable[[Callable[[], None]], None] = _in_background) -> SetupJob:
+    """Hash the person's own GGUF (their ``model_path`` setting) in the background,
+    as :func:`start_download` runs, so its id can be sent to an org admin who
+    allows it. The done job carries ``file_id``. Reading the file needs no grant."""
+    if job := _under_way("identify", runtime.CUSTOM_MODEL):
+        return job
+    path = _settings().get(_SETTINGS["model_path"])
+    if not isinstance(path, str) or not path:
+        raise ServiceError("no_model", "Choose a GGUF file for the custom local model.", 409)
+
+    def identify(progress: runtime.OnProgress) -> str:
+        try:
+            return runtime.register_model_file(Path(path), progress)
+        except (OSError, ValueError) as e:
+            raise ServiceError("unreadable", f"The model file couldn't be identified: {e}") from None
+
+    return _start("identify", runtime.CUSTOM_MODEL, identify, lambda: None, on_change, background)
+
+
+def _start(kind: str, model: str, run: Callable[[runtime.OnProgress], local_setup.SetupResult | str],
            allow: Callable[[], object], on_change: Callable[[SetupJob], None] | None,
            background: Callable[[Callable[[], None]], None]) -> SetupJob:
     global _job
@@ -1028,7 +1051,9 @@ def _start(kind: str, model: str, run: Callable[[runtime.OnProgress], local_setu
             log.exception("local runtime setup failed")
             finish("failed", code="internal", reason="Setup stopped on an unexpected error.")
             return
-        if result:
+        if isinstance(result, str):     # an identify job's file id
+            finish("done", file_id=result)
+        elif result:
             finish("done")
         else:
             finish("failed", code=result.code, reason=result.reason, cause=result.cause,

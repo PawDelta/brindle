@@ -7,7 +7,7 @@ what that repo overrides.
 
 The tool-call test and the removal plan can outlast a request, so they answer
 202 with a job id (``job.done`` carries the result, ``job.failed`` the
-refusal code). A setup or download answers with its ``LocalSetupJobDTO`` and
+refusal code). A setup, download or identify answers with its ``LocalSetupJobDTO`` and
 publishes ``local_models.job`` events (payload ``job``) as it goes."""
 
 from __future__ import annotations
@@ -159,6 +159,10 @@ def start_download(db: DB, params: dict, body: dict) -> Any:
         _repo(body), _text(body, "model"), on_change=_publish))
 
 
+def start_identify(db: DB, params: dict, body: dict) -> Any:
+    return _out(dto.LocalSetupJobDTO, local_models.start_identify(on_change=_publish))
+
+
 def cancel_job(db: DB, params: dict, body: dict) -> Any:
     return _out(dto.LocalSetupJobDTO, local_models.cancel_job(params["id"]))
 
@@ -212,6 +216,7 @@ ROUTES = [
     _route("POST", "/runtime/job/{id}/cancel", cancel_job),
     _route("POST", "/runtime/setup", start_setup),
     _route("POST", "/runtime/download", start_download),
+    _route("POST", "/runtime/identify", start_identify),
     _route("PUT", "/runtime/routing", turn_on_routing),
     _route("DELETE", "/runtime/routing", turn_off_routing),
     _route("POST", "/runtime/removal-plan", plan_removal),

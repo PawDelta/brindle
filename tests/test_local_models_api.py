@@ -1127,6 +1127,21 @@ def test_removal_deletes_only_the_confirmed_files(machine, monkeypatch):
     assert not path.exists() and not local_models.runtime_status().removable
 
 
+def test_the_identify_job_returns_the_own_files_id_and_the_row_shows_it(repo, machine):
+    weights = repo / "mine.gguf"
+    weights.write_bytes(b"weights")
+    local_models.save_runtime_settings({"model_path": str(weights)})
+    custom = lambda: next(m for m in local_models.runtime_models() if m.name == runtime.CUSTOM_MODEL)  # noqa: E731
+    assert custom().file_id is None
+    queued, told = [], []
+    job = local_models.start_identify(on_change=told.append, background=queued.append)
+    assert (job.kind, job.state) == ("identify", "running")
+    queued.pop()()
+    expected = "gguf-" + hashlib.sha256(b"weights").hexdigest()
+    assert (local_models.setup_job().state, local_models.setup_job().file_id) == ("done", expected)
+    assert told[-1].file_id == expected and custom().file_id == expected
+
+
 def test_a_removed_custom_model_still_lists_its_tasks_to_take_back(repo, machine):
     config.set_user("routing_light", f"local-brindle-{runtime.CUSTOM_MODEL.removesuffix('-gguf')}")
     custom = next(m for m in local_models.runtime_models() if m.name == runtime.CUSTOM_MODEL)

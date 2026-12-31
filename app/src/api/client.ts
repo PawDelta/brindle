@@ -4646,6 +4646,11 @@ export class DaemonClient {
     return this.post<LocalSetupJobDTO>("/local-models/runtime/download", { model, repo });
   }
 
+  /* Hash the person's own model file in the background; the done job carries its file_id. */
+  startLocalIdentify() {
+    return this.post<LocalSetupJobDTO>("/local-models/runtime/identify");
+  }
+
   /* `expected`: the built-in model the person saw this size assigned to, null for none. */
   turnOnLocalRouting(body: { offer_id: string; model?: string; size?: string; repo?: string; expected?: string | null }) {
     return this.put<{ saved: boolean }>("/local-models/runtime/routing", body);
