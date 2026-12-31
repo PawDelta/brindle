@@ -376,8 +376,8 @@ def test_long_running_command_reaches_the_supervisor_once(db, ws, monkeypatch, e
     monkeypatch.setattr(agents, "send_message", lambda db_, to, body, **k: sent.append((to, body)))
     # Two overlapping sweeps, each from its own stale read of the worker, whose
     # estimates of the command's start fall either side of a minute boundary.
-    snapshot = db.list_agents()
-    monkeypatch.setattr(db, "list_agents", lambda *a, **k: snapshot)
+    snapshot = db.list_live_agents()
+    monkeypatch.setattr(db, "list_live_agents", lambda: snapshot)
     now = 6000.0 + 2469
     cull.note_long_commands(db, now, _live_panes())
     cull.note_long_commands(db, now - 1, _live_panes())
@@ -584,8 +584,8 @@ def test_dead_pane_marks_agent_stopped(db, ws, monkeypatch, case, exit_, cause):
     monkeypatch.setattr(procs, "agent_pids", lambda ids, procs=None: {i: {4242} for i in ids})
     stand_in_for_stopping(monkeypatch, stopped)
     if case in ("overlap", "report"):
-        stale = db.list_agents()   # what both sweeps read before either acted
-        monkeypatch.setattr(db, "list_agents", lambda *a, **k: stale)
+        stale = db.list_live_agents()   # what both sweeps read before either acted
+        monkeypatch.setattr(db, "list_live_agents", lambda: stale)
         if case == "report":
             db.set_result("w1", "done")
         cull.note_dead_panes(db, time.time(), panes)

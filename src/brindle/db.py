@@ -3062,8 +3062,18 @@ def _load(cls, row):
     """Build ``cls`` from a row, ignoring columns this version doesn't know.
     A newer brindle may have added columns; an older brindle reading the same
     ~/.brindle database must not crash on them."""
+    return _load_all(cls, [row])[0]
+
+
+def _load_all(cls, rows) -> list:
+    """``_load`` for the rows of one query, which share their columns: those are
+    matched to ``cls`` once, not once per row (the agents table is read whole, often)."""
+    rows = list(rows)
+    if not rows:
+        return []
     names = {f.name for f in fields(cls)}
-    return cls(**{k: row[k] for k in row.keys() if k in names})
+    known = [k for k in rows[0].keys() if k in names]
+    return [cls(**{k: row[k] for k in known}) for row in rows]
 
 
 # Tasks as everything but this module's own writes should read them: an
@@ -4848,11 +4858,25 @@ class DB:
             )
         else:
             rows = self.conn.execute("SELECT a.*, r.agent FROM agents a "
-                                     "LEFT JOIN agent_roles r ON r.agent_id=a.id ORDER BY a.created_at")
-        return [_load(Agent, r) for r in rows]
+                                     "LEFT JOIN agent_roles r ON r.agent_id=a.id ORDER BY a.rowid")
+            # Sorted here: SQLite's sorter copies every wide row, most of this read's cost.
+            return sorted(_load_all(Agent, rows), key=lambda a: a.created_at)
+        return _load_all(Agent, rows)
 
-    def pane_claims(self, server: str | None, pane_ids: set[str]) -> dict[str, str]:
-        """Most recent recorded claim on each requested pane of this tmux server."""
+    def list_live_agents(self) -> list[Agent]:
+        """``list_agents`` without the finished ones ("done"). For anything that
+        polls: a database keeps every agent it ever ran, nearly all of them done."""
+        return _load_all(Agent, self.conn.execute(
+            "SELECT a.*, r.agent FROM agents a LEFT JOIN agent_roles r ON r.agent_id=a.id "
+            "WHERE a.status != 'done' ORDER BY a.created_at"))
+
+    def pane_claims(self, server: str | None, pane_ids: set[str] | None) -> dict[str, str]:
+        """Most recent recorded claim, a finished agent's too, on each requested
+        pane (None: every one) of this tmux server."""
+        if pane_ids is None:
+            return {row["tmux_window"]: row["id"] for row in self.conn.execute(
+                "SELECT tmux_window, id FROM agents WHERE NULLIF(tmux_server, '') IS ? "
+                "AND tmux_window != '' ORDER BY created_at, rowid", (server,))}
         ids, claims = list(pane_ids), {}
         for at in range(0, len(ids), 500):
             chunk = ids[at:at + 500]

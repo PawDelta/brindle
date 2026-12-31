@@ -1815,7 +1815,7 @@ class ReadinessWatch:
             names = [entry.partition("\t")[2] for entry in entries if entry]
             if any(entry.startswith("160000 ") for entry in entries):
                 names = None
-            cached = (key, names)
+            cached = (key, None if names is None else [os.path.join(ws.path, name) for name in names])
             self._tracked[ws.id] = cached
         if cached[1] is None:
             return None
@@ -1823,9 +1823,9 @@ class ReadinessWatch:
             own, _ = _git_dirs(ws.path)
             head = (own / "HEAD").read_text()
             stamps = []
-            for name in cached[1]:
+            for path in cached[1]:
                 try:
-                    stat = (Path(ws.path) / name).lstat()
+                    stat = os.lstat(path)
                     stamps.append((stat.st_mode, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
                 except FileNotFoundError:
                     stamps.append(None)
@@ -1833,31 +1833,40 @@ class ReadinessWatch:
         except OSError:
             return None
 
-    def _state(self, db: DB, root_id: str, ap, ms, queue_state: str) -> tuple | None:
+    def _agent_rows(self, db: DB, root_id: str) -> list:
+        """The goal's agents in one query, not one per agent."""
+        return db.conn.execute("""
+            WITH RECURSIVE tree(id) AS (
+                SELECT ?
+                UNION
+                SELECT a.id FROM tree JOIN agents a ON a.parent_id = tree.id
+            )
+            SELECT a.*, r.agent FROM tree
+            JOIN agents a ON a.id = tree.id LEFT JOIN agent_roles r ON r.agent_id = a.id
+            ORDER BY a.rowid
+        """, (root_id,)).fetchall()
+
+    def _state(self, db: DB, root_id: str, ws: Workspace, ap, ms, queue_state: tuple) -> tuple | None:
         """Readiness's git, working-tree and DB inputs.
 
         Worker, queue and login changes matter even when HEAD hasn't moved.
         Unknown git layouts are never cached. Preparation rows are outputs,
         so their writes must not invalidate an otherwise unchanged session.
         """
-        root = db.get_agent(root_id)
-        ws = db.get_workspace(root.workspace_id) if root else None
-        if ws is None or not ws.base_branch:
-            return None
         fp = _fingerprint(ws, ws.base_branch)
         if fp is None:
             return None
+        # Read for each goal, even on a checkout another shares: judging that one takes time.
         working = self._working_tree(ws, fp)
         if working is None:
             return None
-        tree = agents.tree(db, root_id)
-        return (fp, working, repr(ws), repr(ap), repr(ms), repr(tree),
-                repr([db.get_workspace(a.workspace_id) for a in tree]),
-                queue_state, repr(db.get_login_state(root_id)),
-                repr(load_repo_config(ws.repo_root)),
+        tree = self._agent_rows(db, root_id)
+        return (fp, working, ws, ap, ms, tree,
+                [db.get_workspace(ws_id) for ws_id in dict.fromkeys(row["workspace_id"] for row in tree)],
+                queue_state, db.get_login_state(root_id), load_repo_config(ws.repo_root),
                 # its PR merging (or the next one opening) changes readiness without a new commit
-                repr([tuple(r) for r in db.conn.execute("SELECT branch, url, merged_at FROM session_prs"
-                                                        " WHERE root_id = ?", (root_id,))]))
+                tuple(tuple(r) for r in db.conn.execute("SELECT branch, url, merged_at FROM session_prs"
+                                                       " WHERE root_id = ?", (root_id,))))
 
     def sweep(self, db: DB, *, sync_pending: bool = True) -> list[str]:
         """The sessions that just became ready (each announced on the bus)."""
@@ -1892,7 +1901,7 @@ class ReadinessWatch:
         now: dict[str, bool] = {}
         fingerprints: dict[str, tuple] = {}
         queued_tasks = None
-        queue_state = ""
+        queue_state = ()
         for (root_id,) in db.conn.execute("SELECT root_id FROM autopilot").fetchall():
             ap, ms = db.get_autopilot(root_id), db.milestones(root_id)
             if ap is None or not (ap.state == "done" or (ms and all(autopilot.ready_to_publish(db, m) for m in ms))):
@@ -1908,8 +1917,8 @@ class ReadinessWatch:
             try:
                 if queued_tasks is None:
                     queued_tasks = tasks.queued(db)
-                    queue_state = repr(queued_tasks)
-                state = self._state(db, root_id, ap, ms, queue_state)
+                    queue_state = tuple(queued_tasks)
+                state = self._state(db, root_id, ws, ap, ms, queue_state)
                 if state is not None:
                     fingerprints[root_id] = state
                     if self.fingerprints.get(root_id) == state and self.ready is not None:

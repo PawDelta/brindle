@@ -2479,7 +2479,8 @@ def _check_output(stdout: str, stderr: str) -> str:
 def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
               cancel=None, *, full_output: bool = False, with_status: bool = False
               ) -> tuple[bool, str] | tuple[bool, str, bool]:
-    """Run one check command, at normal priority (a throttled check only makes
+    """Run one check command, giving way to the person's apps when the
+    machine is busy (``spawn.yielding``; never throttled, which would only make
     everything behind it wait longer). Returns (passed, the tail of its
     output, or all output with ``full_output``). ``cancel``, if given, is polled while the command runs; when it
     turns true the command is killed and ``CheckCancelled`` is raised.
@@ -2507,9 +2508,7 @@ def _execute_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
 
         process_env = github_prs.check_env(cwd, process_env)
     proc = spawn.start(
-        # shell=True is /bin/sh -c; on Windows it would be cmd without /d /s.
-        spawn.shell_line(cmd) if pidctl.WINDOWS else cmd, shell=not pidctl.WINDOWS,
-        cwd=cwd, env=process_env, stdout=subprocess.PIPE,
+        spawn.yielding(cmd), cwd=cwd, env=process_env, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, start_new_session=True,
     )
     check_share.started(proc)

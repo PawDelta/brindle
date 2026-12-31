@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -21,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from brindle import airgap, bus, git, github_connect, paths, spawn, status_cache
+from brindle import airgap, bus, git, github_connect, github_prs, paths, spawn, status_cache
 from brindle.db import DB
 from brindle.service.dto import InboxItemDTO
 
@@ -43,8 +42,6 @@ QUERY = """query { viewer { login } search(type: ISSUE, first: %d, query: %s%s) 
   pageInfo { hasNextPage endCursor }
   nodes { ... on PullRequest { id url title isDraft state repository { nameWithOwner } """ + TIMELINE % "" + "} } } }"
 EARLIER_PAGES = 10    # how far back through the timelines one read looks, one query per page for all of them
-_GITHUB_ORIGIN = re.compile(r"(?:(?:https?|ssh|git)://(?:[^@/]+@)?(?:ssh\.)?github\.com(?::\d+)?/|(?:[^@/]+@)?github\.com:)"
-                            r"([^/]+/[^/]+?)(?:\.git)?/?", re.IGNORECASE)
 
 
 @dataclass
@@ -226,8 +223,8 @@ def open_repos(roots: Iterable[str]) -> dict[str, list[str]]:
                 url = git.run(["remote", "get-url", "origin"], root, check=False).stdout.strip()
         except (git.GitError, OSError, ValueError):
             continue
-        if found := _GITHUB_ORIGIN.fullmatch(url):
-            out.setdefault(found[1].lower(), []).append(root)
+        if slug := github_prs.github_slug(url):
+            out.setdefault(slug.lower(), []).append(root)
     return out
 
 

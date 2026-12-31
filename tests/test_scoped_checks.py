@@ -64,6 +64,9 @@ DYNAMIC_IMPORTS = {
     ("infer", PYTEST, {}, []),   # nothing changed: skipped
     ("infer", PYTEST, {"app/x.tsx": "x\n"}, []),   # no Python-relevant change: skipped
     ("infer", PYTEST, {"uv.lock": "x\n"}, [PYTEST]),
+    pytest.param("infer", PYTEST,
+                 {"app/package-lock.json": "{}\n", "app/src-tauri/Cargo.lock": "x\n", "app/x.tsx": "x\n"}, [],
+                 marks=pytest.mark.variant("an app-only branch adding an npm or cargo package once ran every Python test")),
     ("infer", PYTEST, {".brindle/rules/learned.md": "- a rule\n"}, []),   # rules and notes change no test
     ("infer", PYTEST, {".brindle/config.json": json.dumps({"checks": [PYTEST, "true"]})}, [PYTEST]),   # the checks did
     ("cap", PYTEST, {"src/pkg/mod.py": MOD.replace("return 1", "return 3"), **OTHER},
@@ -74,7 +77,7 @@ DYNAMIC_IMPORTS = {
                      "A package module nothing imports must fail closed to the full suite, not run no tests")),
 ], ids=["deleted-function", "lookup-failed", "fallback-unmapped",
         "import-fromlist", "import-dynamic-fromlist", "import-relative-level", "import-dynamic-level", "quoted-name",
-        "script", "infer-selects", "empty-diff", "non-python-only", "lockfile", "brindle-rules", "brindle-checks",
+        "script", "infer-selects", "empty-diff", "non-python-only", "lockfile", "app-lockfiles", "brindle-rules", "brindle-checks",
         "cap", "cap-empty", "no-importers"])
 def test_scoped_checks(db, repo, tmp_path, monkeypatch, where, cmd, changes, ran):
     config = {"checks": [cmd], "scoped_checks": "off" if where == "off" else "infer"}

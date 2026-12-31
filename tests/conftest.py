@@ -434,6 +434,15 @@ def nobody_typing(monkeypatch):
 
 
 @pytest.fixture(scope="session", autouse=True)
+def no_real_home_between_tests(tmp_path_factory):
+    """What each test's own BRINDLE_HOME and credential store are undone to: an empty home, not
+    the person's. A thread that outlived its test read their real login and cached it for the
+    next one. Never undone itself, for a thread that outlives the run."""
+    os.environ["BRINDLE_HOME"] = str(tmp_path_factory.mktemp("between-tests-home"))
+    os.environ["BRINDLE_PRO_CREDENTIAL_STORE"] = "file"
+
+
+@pytest.fixture(scope="session", autouse=True)
 def private_tmux_server():
     """Run every test's tmux sessions on a private server, so parallel test
     runs (e.g. two brindle workers testing at once) can't collide. Nothing of

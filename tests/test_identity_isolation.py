@@ -8,11 +8,12 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
-from brindle import agents, identity_lock, rewind, signin_pause, tasks, view, workspaces
+from brindle import agents, config, identity_lock, keystore, rewind, signin_pause, tasks, view, workspaces
 from brindle.cli import app
 from brindle.db import Agent
 
@@ -52,6 +53,14 @@ def worker(db, ws, agent_id="w1", *, recorded=ACME, status="processing", parent=
         state["identity"][agent_id] = recorded
         signin_pause._save(state)
     return db.get_agent(agent_id)
+
+
+@pytest.mark.variant("checks what the test setup leaves behind, which runs no line of its own")
+def test_a_thread_that_outlives_its_test_never_finds_the_persons_own_login(monkeypatch):
+    """One did, and the next test ran with their real team's licence."""
+    monkeypatch.undo()      # what a test's end does while such a thread still runs
+    assert config.brindle_home() != Path.home() / ".brindle"
+    assert keystore.backend_name() == "file"
 
 
 def refused(fn, *args, **kwargs):

@@ -173,7 +173,7 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
     # session takes down the wrapper that would have (agents._pause_when_done),
     # leaving every agent it started running. Pause the whole session now;
     # step 1 then stops the processes of everything it paused.
-    for a in db.list_agents():
+    for a in db.list_live_agents():
         if (a.mode == "interactive" and a.parent_id is None and a.status not in ("paused", "done")
                 and a.dismissed_at is None and agents.runs_process(a) and here(a) and not alive(a)
                 and now - max(a.created_at, a.status_since or 0) > LAUNCH_GRACE):
@@ -504,7 +504,7 @@ def note_dead_panes(db: DB, now: float, panes: dict[str, bool], *,
     exits = getattr(panes, "exits", None) or {}
     done = []
     owners = agents.pane_owners(db, panes)
-    for a in db.list_agents():
+    for a in db.list_live_agents():
         if (a.status not in agents.ACTIVE_PROCESS_STATUSES
                 or not agents.runs_process(a) or not agents.same_server(a, panes)
                 or now - max(a.created_at, a.status_since or 0) <= LAUNCH_GRACE):
@@ -624,7 +624,7 @@ def decline_environment_setups(db: DB, panes: dict[str, bool]) -> None:
     from brindle import prompt_answer
 
     owners = agents.pane_owners(db, panes)
-    for a in db.list_agents():
+    for a in db.list_live_agents():
         if (a.provider != "claude" or a.headless or a.dismissed_at is not None
                 or a.status not in ("starting", "idle", "processing", "waiting")
                 or not agents.same_server(a, panes) or not agents.is_alive(a, panes)
@@ -703,7 +703,7 @@ def read_kept_screens(db: DB, panes: dict[str, bool]) -> list[str]:
     unreadable screen says nothing: the agent is never taken for dead here."""
     done = []
     owners = agents.pane_owners(db, panes)
-    for listed in db.list_agents():
+    for listed in db.list_live_agents():
         a = db.get_agent(listed.id)
         if (a is None or not agents.kept_unread(a) or a.dismissed_at is not None
                 or not agents.same_server(a, panes) or not agents.is_alive(a, panes)
@@ -723,7 +723,7 @@ def read_busy_screens(db: DB, panes: dict[str, bool]) -> list[str]:
     just before its screen: one a hook or a sweep moved on is left alone."""
     done = []
     owners = agents.pane_owners(db, panes)
-    for listed in db.list_agents():
+    for listed in db.list_live_agents():
         a = db.get_agent(listed.id)
         if (a is None or a.mode not in agents.REPORTING_MODES or not a.parent_id or a.result is not None
                 or a.dismissed_at is not None or a.status != "processing" or a.headless
@@ -747,7 +747,7 @@ def note_stuck(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
 
     done = []
     owners = agents.pane_owners(db, panes)
-    for a in db.list_agents():
+    for a in db.list_live_agents():
         if (a.mode not in agents.REPORTING_MODES or not a.parent_id or a.result is not None
                 or a.dismissed_at is not None or a.status != "waiting"
                 or not agents.runs_process(a) or not agents.same_server(a, panes)
@@ -873,7 +873,7 @@ def note_goal_loops(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
 
     done = []
     owners = agents.pane_owners(db, panes)
-    for a in db.list_agents():
+    for a in db.list_live_agents():
         if (a.mode not in agents.REPORTING_MODES or not a.parent_id or a.result is not None
                 or a.dismissed_at is not None or a.provider != "claude" or a.headless
                 or a.status not in ("processing", "idle")
@@ -942,7 +942,7 @@ def note_idle_unreported(db: DB, now: float, panes: dict[str, bool]) -> list[str
     starts no earlier than that review."""
     done = []
     owners = agents.pane_owners(db, panes)
-    for a in db.list_agents():
+    for a in db.list_live_agents():
         fix_round = _fix_round_since(db, a) if a.result is not None else None
         # Only these are ever told (a synchronous handoff's caller is waiting).
         if (a.mode not in agents.FORWARDING_MODES or not a.parent_id
@@ -1049,7 +1049,7 @@ def note_unreported_commits(db: DB, now: float, panes: dict[str, bool]) -> list[
                 f"to review the branch.")):
             done.append(f"told {a.parent_id} that worker {a.id} has an undelivered report")
     owners = agents.pane_owners(db, panes)
-    for a in db.list_agents():
+    for a in db.list_live_agents():
         if (a.mode not in agents.FORWARDING_MODES or not a.parent_id
                 or a.dismissed_at is not None or a.status != "idle"
                 or not agents.runs_process(a) or not agents.same_server(a, panes)
@@ -1332,7 +1332,7 @@ def note_long_commands(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
     done = []
     owners = agents.pane_owners(db, panes)
     limits: dict[str, float] = {}
-    for a in db.list_agents():
+    for a in db.list_live_agents():
         if (a.mode not in agents.REPORTING_MODES or not a.parent_id or a.dismissed_at is not None
                 or a.status not in ("processing", "waiting") or not agents.runs_process(a)
                 or not agents.same_server(a, panes)
@@ -1395,7 +1395,7 @@ def note_silent(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
     result."""
     done = []
     owners = agents.pane_owners(db, panes)
-    for a in db.list_agents():
+    for a in db.list_live_agents():
         if (a.mode not in agents.REPORTING_MODES or not a.parent_id or a.result is not None
                 or a.dismissed_at is not None
                 or a.status not in ("unknown", "starting", "processing")
@@ -1446,7 +1446,7 @@ def note_api_errors(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
 
     done = []
     owners = agents.pane_owners(db, panes)
-    for a in db.list_agents():
+    for a in db.list_live_agents():
         if (a.mode not in agents.FORWARDING_MODES or not a.parent_id or a.result is not None
                 or a.dismissed_at is not None or a.provider not in ("claude", "codex") or a.headless
                 or a.status not in ("processing", "idle")
@@ -1514,7 +1514,7 @@ def note_model_refused(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
 
     done = []
     owners = agents.pane_owners(db, panes)
-    for a in db.list_agents():
+    for a in db.list_live_agents():
         if (a.mode not in agents.REPORTING_MODES or not a.parent_id or a.result is not None
                 or a.dismissed_at is not None or a.provider != "claude"
                 or a.status not in ("starting", "idle", "processing", "waiting")

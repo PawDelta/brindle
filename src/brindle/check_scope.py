@@ -12,7 +12,7 @@ left its base decide what runs:
 
 - none changed: the check is skipped (it passes);
 - one matches ``INFER_FULL_WHEN`` (conftest, pytest and project config, a
-  lockfile) or is under ``.brindle/``, or the scope can't be worked out: the
+  Python lockfile, not npm's or Cargo's) or is under ``.brindle/``, or the scope can't be worked out: the
   command runs in full;
 - otherwise changed files that aren't ``.py`` are ignored (pytest can't be
   affected by them), and if none is left the check is skipped; the command
@@ -100,7 +100,11 @@ _PYTEST_PREFIX = ("pytest",), ("python", "-m", "pytest"), ("python3", "-m", "pyt
 _VALUE_OPTIONS = {"-n", "-m", "-k", "-p", "-o", "-c", "--maxfail", "--tb", "--durations", "--rootdir", "--ignore",
                   "--deselect", "--dist", "--cov", "--timeout", "--junitxml", "-W", "--basetemp"}
 INFER_FULL_WHEN = ["**/conftest.py", "**/pyproject.toml", "**/setup.cfg", "**/pytest.ini", "**/tox.ini",
-                   "**/*.lock", "**/*lock.json", "**/requirements*.txt"]
+                   "**/*.lock", "**/requirements*.txt"]
+# Other ecosystems' lockfiles that ``*.lock`` catches. Like any file that isn't Python they change nothing
+# pytest runs (npm's package-lock.json isn't matched at all).
+OTHER_LOCKS = ("**/yarn.lock", "**/bun.lock", "**/deno.lock", "**/Cargo.lock", "**/Gemfile.lock",
+               "**/composer.lock", "**/Podfile.lock")
 NOTICE = ("brindle now runs only the tests a worker branch's changes reach for a plain pytest check (`{cmd}`), "
           "using the code graph. To always run it in full, set "
           '`"scoped_checks": "off"` in .brindle/config.json (or ~/.brindle/config.json).')
@@ -150,7 +154,7 @@ def affected_checks(ws: Workspace, base: str, files: list[str], commands: list[s
             selectors[cmd] = [PurePosixPath(path.split("::", 1)[0]).as_posix() for path in paths]
     if not selectors or not files:
         return set()
-    if any(matches(f, INFER_FULL_WHEN) or matches(f, ALWAYS_FULL) and _changes_checks(ws, base, f) for f in files):
+    if any(runs_full(f, INFER_FULL_WHEN) or matches(f, ALWAYS_FULL) and _changes_checks(ws, base, f) for f in files):
         return set(selectors)
     python = collectable(Path(ws.path), [f for f in files if f.endswith(".py")])
     affected = {f for f in python if is_test_file(f)}
@@ -267,6 +271,11 @@ def deliver_notice(db: DB, repo_root: str, to_id: str) -> bool:
 
 def matches(path: str, patterns) -> bool:
     return any(fnmatch(path, p) or (p.startswith("**/") and fnmatch(path, p[3:])) for p in patterns)
+
+
+def runs_full(path: str, full_when: list[str]) -> bool:
+    """Whether a change to ``path`` can reach every Python test."""
+    return matches(path, full_when) and not matches(path, OTHER_LOCKS)
 
 
 def is_worker_branch(db: DB, ws: Workspace) -> bool:
@@ -440,7 +449,7 @@ def _compute_command(ws: Workspace, cmd: str, scope: CheckScope, diff: tuple[str
     base, changed = diff
     if not changed:
         return None
-    if any(matches(f, ALWAYS_FULL) and _changes_checks(ws, base, f) or matches(f, scope.full_when) for f in changed):
+    if any(matches(f, ALWAYS_FULL) and _changes_checks(ws, base, f) or runs_full(f, scope.full_when) for f in changed):
         return cmd
     # pytest can't be affected by the rest, nor by test files it wouldn't collect on its own
     changed = collectable(Path(ws.path), [f for f in changed if f.endswith(".py")])
@@ -511,7 +520,7 @@ def _by_coverage(ws: Workspace, cmd: str, scope: CheckScope, changed: list[str],
     if data is None:
         raise coverage_map.Stale("there is no per-test coverage map in this checkout's ancestry (this run records one)")
     since = coverage_map.changed_since(ws.path, data)
-    if any(matches(f, scope.full_when) for f in since):
+    if any(runs_full(f, scope.full_when) for f in since):
         raise coverage_map.Stale("pytest's configuration changed since the coverage map was recorded")
     tests = coverage_map.targets(ws.path, data, since, hits)
     nodes = {t for t in tests if "::" in t}
