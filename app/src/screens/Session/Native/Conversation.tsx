@@ -149,7 +149,7 @@ interface Ctx {
 
 /* ---------- earlier turns and the summary rule ---------- */
 
-const clock = (ts: number) => formatTime(new Date(ts * 1000), { hour: "2-digit", minute: "2-digit" });
+const clock = (ts: number) => formatTime(new Date(ts * 1000), { hour: "numeric", minute: "2-digit" });
 
 function History({ turns, summary, agent, told, ctx }: { turns: Turn[]; summary: { at: number; text: string } | null; agent: string; told: Told[]; ctx: Ctx }) {
   const [open, setOpen] = useState(false);

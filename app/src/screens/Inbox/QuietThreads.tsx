@@ -87,7 +87,7 @@ export function QuietThreads({ client, account, shown, stacked, open, replyCount
             <div className="iq-tx">
               <div className="iq-t">{chatPlainText(t.excerpt)}</div>
               <div className="iq-m">{t.conv_name ? `# ${t.conv_name}` : "Direct message"} · {t.replies} {t.replies === 1 ? "reply" : "replies"}
-                {t.last_reply_at ? ` · last reply ${formatTime(new Date(t.last_reply_at * 1000), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}` : ""}
+                {t.last_reply_at ? ` · last reply ${formatTime(new Date(t.last_reply_at * 1000), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : ""}
               </div>
             </div>
           </div>

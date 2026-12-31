@@ -251,7 +251,7 @@ describe("Chat", () => {
     const threadTimes = [...panel.querySelectorAll("time")];
     expect(threadTimes).toHaveLength(2);
     for (const time of [replyTime!, ...threadTimes]) {
-      const clock = new Date(time.dateTime).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+      const clock = new Date(time.dateTime).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
       expect(time.textContent).toEqual(expect.stringContaining(` ${clock}`));
     }
     fireEvent.click(within(panel).getByRole("button", { name: "Close thread" }));
@@ -1926,7 +1926,7 @@ describe("Chat screens", () => {
     fireEvent.click(await sidebarRow("c_search"));
     const row = await screen.findByTestId("message-row");
     const time = row.querySelector("time")!;
-    expect(time.textContent).toBe(new Date(time.dateTime).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }));
+    expect(time.textContent).toBe(new Date(time.dateTime).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
     expect(time.title).toBeTruthy();
     expect(row.querySelector('strong [data-mention="you"]')?.textContent).toBe("@me");
     expect(row.querySelector('[title="https://example.org/@me"] [data-mention="person"]')?.textContent).toBe("@jon.");
@@ -1934,9 +1934,13 @@ describe("Chat screens", () => {
 
     // The message box grows with its text.
     const box = screen.getByTestId("composer").querySelector("textarea")!;
-    Object.defineProperty(box, "scrollHeight", { configurable: true, get: () => 96 });
+    // Measured while the box around it keeps its height, or WebKit scrolls the list beside it off its foot.
+    const frame = screen.getByTestId("chat-composer");
+    Object.defineProperty(frame, "offsetHeight", { configurable: true, value: 40 });
+    Object.defineProperty(box, "scrollHeight", { configurable: true, get: () => box.style.height === "auto" && frame.style.height !== "40px" ? 0 : 96 });
     fireEvent.change(box, { target: { value: "one\ntwo\nthree\nfour" } });
     expect(box.style.height).toBe("96px");
+    expect(frame.style.height).toBe("");
 
     // Delete asks in the row itself, never in a dialog.
     fireEvent.click(within(row).getByRole("button", { name: "Delete" }));

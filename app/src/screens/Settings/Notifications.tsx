@@ -42,7 +42,7 @@ export function pauseChoices(now = Date.now()): { id: string; label: string; unt
   ];
 }
 
-const clock = (at: number) => formatTime(new Date(at * 1000), { weekday: "short", hour: "2-digit", minute: "2-digit" });
+const clock = (at: number) => formatTime(new Date(at * 1000), { weekday: "short", hour: "numeric", minute: "2-digit" });
 
 function Part({ id, title, blurb, children }: { id: string; title: string; blurb?: string; children: ReactNode }) {
   return (
