@@ -1231,7 +1231,6 @@ export interface ChatPageDTO {
   messages?: ChatPostDTO[];
   more?: boolean;
   pending?: ChatPendingDTO[];
-  read_through?: number | null;
   stale?: boolean;
 }
 /**

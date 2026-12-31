@@ -47,7 +47,7 @@ describe("chat_pages", () => {
     expect(chatWindow(store.getState().chat, conv)?.pending).toEqual([]);
   });
 
-  it("refreshes a reacted row while keeping the read marker behind the reaction event", async () => {
+  it("refreshes and removes reaction data on an existing message", async () => {
     const store = createAppStore();
     const client = daemonWithChat().client();
     store.dispatch({ type: "chat_state", state: await client.chatState() });
@@ -59,12 +59,14 @@ describe("chat_pages", () => {
       repo_root: null, root_id: null, task_id: null, agent_id: null, workspace_id: null,
       payload: { org: "org_a", what: "message", conv, seq: 2 } } });
     const reactions = [{ emoji: "👍", count: 1, me: true, subs: [ME.sub] }];
-    const reacted = { ...page, have: 2, head: 2, read_through: 1,
+    const reacted = { ...page, have: 2, head: 2,
       messages: [{ ...page.messages![0], reactions }] };
     store.dispatch({ type: "chat_page", conv, page: reacted, gen, opened, asked: 2, through: 2 });
     const window = chatWindow(store.getState().chat, conv);
     expect(window?.messages[0].reactions).toEqual(reactions);
-    expect(window).toMatchObject({ stale: false, watermark: 2, readWatermark: 1 });
+    expect(window?.stale).toBe(false);
+    store.dispatch({ type: "chat_page", conv, page: { ...page, have: 3, head: 3 }, gen, opened, asked: 3, through: 3 });
+    expect(chatWindow(store.getState().chat, conv)?.messages[0].reactions).toBeUndefined();
   });
 
   function pendingRead() {

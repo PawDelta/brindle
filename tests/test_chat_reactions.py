@@ -105,14 +105,13 @@ def test_incoming_reaction_refreshes_message_without_unread(root):
             def conversation():
                 return _conv_dto(chat_cache.conv_row(db, api.org, CONV), db=db, roots={})
 
-            assert conversation()["unread"] is False
+            assert conversation()["unread"] is True  # The thin head is still unclassified.
             await link.catch_up(CONV)
             cached, = chat_cache.messages(db, api.org, CONV, thread=root or 0, limit=1)
             assert cached["message"]["reactions"] == reactions
             assert not cached["message"].get("edited_at")
             row = conversation()
             assert (row["unread"], row["unread_messages"], row["read_seq"]) == (False, 0, 1)
-            assert chat_cache.advance_local_read(db, api.org, CONV, 2) is None
             assert notices and set(notices) == {"message"}
         finally:
             await link.stop()

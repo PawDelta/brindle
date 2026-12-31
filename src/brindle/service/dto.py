@@ -2540,7 +2540,6 @@ class ChatPageDTO(_DTO):
     pending: list[ChatPendingDTO] = []
     more: bool = False
     have: int = 0
-    read_through: int | None = Field(None, exclude_if=lambda value: value is None)
     head: int = 0
     floor: int = 0
     stale: bool = False

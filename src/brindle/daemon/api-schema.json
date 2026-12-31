@@ -6205,18 +6205,6 @@
           "title": "Pending",
           "type": "array"
         },
-        "read_through": {
-          "anyOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Read Through"
-        },
         "stale": {
           "default": false,
           "title": "Stale",

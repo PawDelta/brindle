@@ -217,7 +217,6 @@ export interface ChatPageDTO {
   pending?: ChatPendingDTO[];
   more?: boolean;
   have?: number;
-  read_through?: number | null;
   head?: number;
   floor?: number;
   stale?: boolean;                           // a thread the server could not be asked about just now
@@ -384,7 +383,6 @@ export interface ChatWindow {
   asked: number;                             // the newest seq a read in flight will cover
   named: number;                             // the newest seq a chat.changed named for it
   watermark: number;                         // the newest event (a message, an edit, a delete) a read of the foot covered
-  readWatermark?: number;                     // the foot's read marker, excluding trailing reactions
   head?: number;                             // the remote log head from the latest read of the foot
   opened: number;                           // which opening this is (ChatState.opened when chat_open made it)
   unconfirmed: boolean;                      // a thread the server could not be asked about (ChatPageDTO.stale)
@@ -762,9 +760,7 @@ function merge(w: ChatWindow, { page, asked, root, changed, through, replace, fi
   const more = above || (oldest > (root ? 0 : floor) && (reachedOldest ? !!page.more : w.more));
   // Only a read that reached the foot says how far the window is read; an older page says nothing of it.
   const watermark = through === undefined ? w.watermark : Math.max(w.watermark, through, newest);
-  const readWatermark = through === undefined ? w.readWatermark
-    : Math.max(w.readWatermark ?? 0, Math.min(through, page.read_through ?? through), newest);
-  return { ...w, messages, pending, oldest, newest, more, loaded: true, watermark, readWatermark, held, gaps,
+  return { ...w, messages, pending, oldest, newest, more, loaded: true, watermark, held, gaps,
     // A daemon answering from its cache (`stale`) has confirmed nothing.
     restored: through === undefined || page.stale ? w.restored : false,
     head: through === undefined ? w.head : page.head ?? w.head,

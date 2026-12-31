@@ -288,13 +288,9 @@ def _conv_dto(cached: dict | None, server: dict | None = None, roots: dict[str, 
     row["behind"] = bool(cached) and head > int(cached["have"])
     row["unread"] = head > read
     if db is not None and cached:
-        # A thin head carries no event kind. With reactions enabled, wait for the log before
-        # showing new activity in the unseen part of the tail.
-        confirmed = "reactions" in (chat_cache.person(db, cached["org"], "features") or [])
-        through = min(head, int(cached["have"])) if confirmed else head
         quiet_tail, row["unread_messages"] = (
-            chat_cache.unread_tail(db, cached["org"], cached["conv"], read, through) if through > read else (False, 0))
-        row["unread"] = through > read and ((row["behind"] and not confirmed) or not quiet_tail)
+            chat_cache.unread_tail(db, cached["org"], cached["conv"], read, head) if head > read else (False, 0))
+        row["unread"] = head > read and (row["behind"] or not quiet_tail)
     return ChatConvDTO.model_validate(row).to_json()
 
 
@@ -394,11 +390,9 @@ def _page_snapshot(db: DB, org: str, sub: str, conv: dict, params: Params, threa
     for m in messages:
         if m.get("client_id") in notices:
             m["notices"] = notices[m["client_id"]]
-    read_through = have if thread else chat_cache.read_through(db, org, conv["conv"], have)
     return ChatPageDTO(messages=messages,
                        pending=_pending(db, org, sub, conv["conv"], thread or None),
-                       more=more, have=have, read_through=read_through if read_through != have else None,
-                       head=head, floor=int(conv["floor"]), stale=stale).to_json()
+                       more=more, have=have, head=head, floor=int(conv["floor"]), stale=stale).to_json()
 
 
 def _write_target(db: DB, org: str, link: Any, params: Params) -> tuple[str, Callable[[], bool]]:
@@ -1292,10 +1286,7 @@ def chat_read(db: DB, params: Params, body: Body) -> dict:
     conv, live = _write_target(db, org, link, params)
     read = ChatReadDTO.model_validate(body)
     with conversation_write(db, sub, link, conv, live):
-        through = read.seq
-        if not read.root and "reactions" in (chat_cache.person(db, org, "features") or []):
-            through = min(through, int(_conv(db, org, params)["have"]))
-        seq = through if read.root else chat_cache.advance_local_read(db, org, conv, through)
+        seq = read.seq if read.root else chat_cache.advance_local_read(db, org, conv, read.seq)
         if seq is not None:
             _queue_quiet(db, org, sub, conv, "/read", {"read_seq": seq, **({"root": read.root} if read.root else {})})
         result = _conv_dto(chat_cache.conv_row(db, org, conv), roots={}, db=db)

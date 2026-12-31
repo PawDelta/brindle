@@ -1111,30 +1111,14 @@ def finish_photo(db: DB, org: str, me: dict | None = None, *, refused: dict | No
             _set(c, org, "photo_unshared", refused)
 
 
-def read_through(db: DB, org: str, conv: str, seq: int) -> int:
-    """Trim trailing reaction events from a read marker while keeping the full sync cursor."""
-    row = db.conn.execute("SELECT kind FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq=?",
-                          (org, conv, seq)).fetchone()
-    if row is None or row["kind"] != "reaction":
-        return seq
-    return db.conn.execute(
-        "SELECT COALESCE(MAX(seq), 0) FROM chat_messages WHERE org=? AND conv=? AND thread=0 "
-        "AND seq<? AND kind!='reaction'", (org, conv, seq)).fetchone()[0]
-
-
 def advance_local_read(db: DB, org: str, conv: str, seq: int) -> int | None:
     """Return the marker to queue if it advanced. Only reaching the current head proves
     there are no mentions left. At an unchanged marker keep the server's count."""
-    conv_state = conv_row(db, org, conv)
-    if not conv_state:
-        return None
-    head = int(conv_state["head"])
-    seq = read_through(db, org, conv, min(seq, head))
-    read_head = read_through(db, org, conv, head)
-    row = db.conn.execute("UPDATE chat_convs SET read_seq=?, "
-                          "mentions=CASE WHEN ?>=? THEN 0 ELSE mentions END, read_revision=read_revision+1 "
-                          "WHERE org=? AND conv=? AND read_seq<? RETURNING read_seq",
-                          (seq, seq, read_head, org, conv, seq)).fetchone()
+    seq = min(seq, 2**63 - 1)  # Bound the request to SQLite's integer range before binding.
+    row = db.conn.execute("UPDATE chat_convs SET read_seq=min(?, head), "
+                          "mentions=CASE WHEN ?>=head THEN 0 ELSE mentions END, read_revision=read_revision+1 "
+                          "WHERE org=? AND conv=? AND read_seq<min(?, head) RETURNING read_seq",
+                          (seq, seq, org, conv, seq)).fetchone()
     return row[0] if row else None
 
 
