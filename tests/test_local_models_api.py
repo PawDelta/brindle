@@ -1253,6 +1253,7 @@ def test_the_identify_job_returns_the_own_files_id_and_the_row_shows_it(repo, ma
     if cancel_before_commit:
         assert cancellations == [job.id]
         assert local_models.setup_job().code == "cancelled" and custom().file_id is None
+        assert "download" not in local_models.setup_job().reason.lower()
         return
     assert cancellations == [(None, "not_cancellable")]
     expected = "gguf-" + hashlib.sha256(b"weights").hexdigest()

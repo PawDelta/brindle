@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, replace
+from urllib.parse import urlsplit
 
 from brindle import secrets
 from brindle.pro.team_policy import (ANTIGRAVITY_ENDPOINT_ROUTES, CLAUDE_CLOUD_ROUTES,
@@ -228,6 +229,17 @@ def provider_env(cfg: ProviderConfig, provider: str) -> dict[str, str]:
     return env
 
 
+def _endpoint_address(base_url: str) -> str:
+    """Display an endpoint without credentials or other URL parameters."""
+    try:
+        url = urlsplit(base_url)
+        if url.scheme in ("http", "https") and url.hostname:
+            return url._replace(netloc=url.netloc.rpartition("@")[2], query="", fragment="").geturl()
+    except ValueError:
+        pass
+    return "an invalid model endpoint"
+
+
 def refusal(m: Managed, profile) -> str | None:
     """Why the org's managed models don't allow ``profile`` to run, or None."""
     provider = profile.provider
@@ -272,8 +284,8 @@ def refusal(m: Managed, profile) -> str | None:
         if not c.endpoint:
             return f"org {m.org_id}'s managed provider has no endpoint for a native profile"
         if profile.base_url and profile.base_url.rstrip("/") != c.endpoint.rstrip("/"):
-            return (f"{who} points at {profile.base_url}, not {c.endpoint}, the endpoint org "
-                    f"{m.org_id} manages; remove its base_url")
+            return (f"{who} points at {_endpoint_address(profile.base_url)}, not {_endpoint_address(c.endpoint)}, "
+                    f"the endpoint org {m.org_id} manages; remove its base_url")
     else:
         return (f"{who} uses {provider}, which can't run on {where}, the provider org "
                 f"{m.org_id} manages")
@@ -300,8 +312,8 @@ def _route_refusal(m: Managed, profile, who: str) -> str | None:
         # it followed an azure / openai-compatible provider_config.
         want = m.codex.base_url
         if profile.base_url and profile.base_url.rstrip("/") != want.rstrip("/"):
-            return (f"{who} points at {profile.base_url}, not {want}, the endpoint org "
-                    f"{m.org_id} manages; remove its base_url")
+            return (f"{who} points at {_endpoint_address(profile.base_url)}, not {_endpoint_address(want)}, "
+                    f"the endpoint org {m.org_id} manages; remove its base_url")
         return None
     elsewhere = sorted(k for k in profile.env if k in ROUTING_ENV)
     if elsewhere:

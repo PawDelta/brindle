@@ -249,6 +249,22 @@ def setup_managed(raw, deny=False):
         return managed_models.Managed(ORG, None, deny, setup=team_policy._parse_agent_setup(raw))
 
 
+@pytest.mark.parametrize("m, url, address", [
+    pytest.param(managed(AZURE), "https://user:secret@example.test/v1?key=secret#secret",
+                 "https://example.test/v1", id="provider-config",
+                 marks=pytest.mark.variant("legacy provider_config refusals can expose profile credentials")),
+    pytest.param(setup_managed(CODEX_ONLY), "https://user:secret@example.test/v1?key=secret#secret",
+                 "https://example.test/v1", id="agent-setup",
+                 marks=pytest.mark.variant("enforced agent_setup refusals can expose profile credentials")),
+    pytest.param(managed(AZURE), "https://[invalid?key=secret", None, id="malformed"),
+])
+def test_native_endpoint_refusal_keeps_credentials_private(m, url, address):
+    reason = managed_models.refusal(m, profile("native", base_url=url))
+    assert reason and "secret" not in reason and "user:" not in reason
+    if address:
+        assert address in reason
+
+
 @pytest.mark.parametrize("entitled, policy, source, deny", [
     pytest.param(True, {"agent_setup": ROUTED, "provider_config": VERTEX}, "setup", False,
                  marks=pytest.mark.variant("policy precedence: enforced routed setup must override the legacy provider mirror")),      # the block beats the mirror

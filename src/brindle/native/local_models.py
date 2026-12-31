@@ -1080,8 +1080,10 @@ def _start(kind: str, model: str, run: Callable[[runtime.OnProgress], local_setu
     def finish(state: str, **outcome) -> None:
         with _LOCK:     # with cancel_job: a cancel it accepted decides how a job that didn't succeed ends
             if state != "done" and _cancelled == job.id:
-                outcome = {"code": "cancelled", "cause": "cancelled",
-                           "reason": "Stopped at your request. What was downloaded is kept."}
+                reason = "Stopped at your request."
+                if job.kind != "identify":
+                    reason += " What was downloaded is kept."
+                outcome = {"code": "cancelled", "cause": "cancelled", "reason": reason}
             keep(state=state, **outcome)
         tell()
 
