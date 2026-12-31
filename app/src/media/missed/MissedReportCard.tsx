@@ -4,6 +4,7 @@ import { Sheet } from "../../components/Sheet";
 import { CloseIcon } from "../../components/icons";
 import { StoreContext } from "../../store/useStore";
 import { machine } from "../../lib/platform";
+import { formatTime } from "../../lib/timeFormat";
 import { AtIcon, RepliesIcon, TagIcon } from "../icons";
 import { LaunchNavIcon } from "../launch/icons";
 import { button, main } from "../parts";
@@ -11,7 +12,6 @@ import type { MissedEvent, MissedReport } from "./types";
 import "./report.css";
 
 const icons = { launch: LaunchNavIcon, question: RepliesIcon, release: TagIcon, mention: AtIcon };
-const time = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const link = "inline-flex min-h-7 items-center rounded-[var(--m-r-sm)] text-[13px] font-medium text-ink-2 underline decoration-line-strong underline-offset-4 hover:text-ink";
 
 function EventLine({ event }: { event: MissedEvent }) {
@@ -64,7 +64,7 @@ function Card({ report, client, onChanged }: { report: MissedReport; client: Rep
         <div className="min-w-0 flex-1">
           <h2 id={title} className="text-[15px] leading-6 font-semibold">While your {machine()} was aslee&#112;</h2>
           <p className="text-[13px] leading-5 text-ink-2 tabular-nums">
-            <time dateTime={report.start}>{time.format(new Date(report.start))}</time> to <time dateTime={report.end}>{time.format(new Date(report.end))}</time>
+            <time dateTime={report.start}>{formatTime(new Date(report.start))}</time> to <time dateTime={report.end}>{formatTime(new Date(report.end))}</time>
           </p>
         </div>
         <button type="button" aria-label="Dismiss report" className="btn btn-quiet -mr-1.5 size-7 shrink-0 p-0" disabled={busy !== null} onClick={() => void act("dismiss")}>
