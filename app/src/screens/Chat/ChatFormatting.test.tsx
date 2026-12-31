@@ -46,7 +46,8 @@ it("preserves emoji sequences and literal code when rendering a highlighted prev
 
 it.each([
   ["```npm test``` fails on main", "npm test fails on main"],
-  ["…npm test\n```\n**fixed** [notes](https://example.com)", "…npm test\n```\nfixed notes"],
+  ["…echo **target** `_literal_`\n```\nand **then**", "…echo **target** `_literal_`\n```\nand **then**"],
+  ["…and **then**\n```sh\necho **target**", "…and then\n\necho **target**"],
 ])("preserves preview text when a triple-backtick line is not an opening fence (%j)", (source, expected) => {
   expect(chatPreview(source).text).toBe(expected);
 });

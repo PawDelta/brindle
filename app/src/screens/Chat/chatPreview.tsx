@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode } from "react";
 import { EmojiText } from "../../emoji/Emoji";
-import { chatPlainText, fenceEnd } from "../Knowledge/Markdown";
+import { FENCE, chatPlainText, fenceEnd } from "../Knowledge/Markdown";
 
 export function chatPreview(source: string) {
   const code: string[] = [];
@@ -11,11 +11,14 @@ export function chatPreview(source: string) {
   const held = new RegExp(`${marker}(\\d+)${marker}`, "g");   // a block between two stray backticks
   const protect = (text: string) => `${marker}${code.push(text.replace(held, (_, n) => code[Number(n)])) - 1}${marker}`;
   const lines = source.split(/(?<=\n)/);
-  let protectedSource = "";
-  for (let i = 0; i < lines.length; i++) {
+  // A search snippet can begin inside a block, after a "…". A first fence that names no language may then be
+  // that block's end or another's start, so the snippet stays as it was written.
+  const first = source.startsWith("…") ? lines.find((line) => FENCE.test(line)) : undefined;
+  const unsure = first !== undefined && /^\s*(`+|~+)\s*$/.test(first);
+  let protectedSource = unsure ? protect(source) : "";
+  for (let i = 0; !unsure && i < lines.length; i++) {
     const end = fenceEnd(lines, i);
-    // A search snippet can begin mid-block, after a "…": its lone fence may be a block's end.
-    if (end === undefined || (end === lines.length && source.startsWith("…"))) {
+    if (end === undefined) {
       protectedSource += lines[i];
       continue;
     }
