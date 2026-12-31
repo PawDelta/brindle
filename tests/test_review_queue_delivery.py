@@ -110,7 +110,8 @@ def test_a_request_already_on_the_library_shows_up_on_the_first_pass(db, backend
                                  wait=wait, clock=lambda: 0.0))
 
     assert [(i.kind, i.doc) for i in inbox._review_items(db, None)] == [("review_requested", "ad_7")]
-    assert [e["kind"] for e in bus.tail(db, since)] == ["review_queue.changed"]
+    events = bus.tail(db, since)
+    assert [e["kind"] for e in events] == ["review_queue.changed"], events
 
 
 def test_a_request_already_on_the_library_shows_up_right_after_sign_in(db, backend, monkeypatch):
