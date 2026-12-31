@@ -37,7 +37,7 @@ import urllib.request
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 from urllib.parse import urlparse
 
 from brindle import filelock, pidctl, private_file, spawn
@@ -45,6 +45,9 @@ from brindle.config import RepoConfig, brindle_home, load_repo_config
 from brindle.native import runtime
 from brindle.native.client import Endpoint
 from brindle.profiles import list_profiles
+
+if TYPE_CHECKING:
+    from brindle.pro import team_policy
 
 log = logging.getLogger(__name__)
 
@@ -464,6 +467,22 @@ def llama_server_present(host: str, answered: bool) -> bool:
     return answered or bool(prior and prior[1] and procs.birth_of(prior[0], steady=True) == prior[1])
 
 
+def runtime_refusal(access: team_policy.Access, model: str, profiles: list[str], file_id: str | None) -> str | None:
+    """Check the model's actual reserved endpoint and the grants for using it."""
+    from brindle.pro import managed_models, team_policy
+    from brindle.profiles import Profile
+
+    profiles = profiles or [f"dev.{model}"]
+    if access.managed is not None:
+        asked = Profile(name=profiles[0], description="", provider="native", prompt="",
+                        api="openai", base_url=llama_base_url(model), model=model)
+        if why := managed_models.refusal(access.managed, asked):
+            return why
+    if not any(access.allows_native(profile, team_policy.LOCAL_RUNTIME, model, file_id) for profile in profiles):
+        return access.native_denial(team_policy.LOCAL_RUNTIME, model, file_id)
+    return None
+
+
 def _launch_policy(repo_root: str | None, model: str, profiles: list[str], choice: runtime.Selection) -> str | None:
     """Recheck settings and policy at admission. Return the digest grant it needed."""
     from brindle import config
@@ -475,10 +494,8 @@ def _launch_policy(repo_root: str | None, model: str, profiles: list[str], choic
     if model != runtime.CUSTOM_MODEL and model not in runtime.MODELS:
         raise LaunchDenied("policy", "the local runtime model is unknown")
     access = team_policy.access(repo_root)
-    checked_profiles = profiles or [f"dev.{model}"]
-    if not any(access.allows_native(profile, team_policy.LOCAL_RUNTIME, model, choice.file_id)
-               for profile in checked_profiles):
-        raise LaunchDenied("policy", access.native_denial(team_policy.LOCAL_RUNTIME, model, choice.file_id))
+    if why := runtime_refusal(access, model, profiles, choice.file_id):
+        raise LaunchDenied("policy", why)
     return access.native_digest_grant(team_policy.LOCAL_RUNTIME, model, choice.file_id)
 
 
