@@ -239,11 +239,14 @@ console.log(`${Object.keys(index).length} emoji: ${bytes} bytes, ${gzipBytes} gz
 if (process.argv.includes("--original-sheet")) {
   /** @param {string} text */
   const escape = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+  const sheetLabels = new Map([["😪", "drowsy face"], ["😴", "dozing face"]]);
   const sections = [...new Set(originals.map(item => item.group))].map(group => {
     const label = ["Smileys", "Hands and gestures", "", "Animals and nature", "Food and drink",
       "Travel and places", "Activities", "Objects", "Symbols"][group];
-    const cells = originals.filter(item => item.group === group).map(({ emoji, label, art }) =>
-      `<figure title="${escape(label)}"><div class="light"><i>${art}</i><i>${art}</i></div><div class="dark"><i>${art}</i><i>${art}</i></div><figcaption>${escape(emoji)} ${escape(label)}</figcaption></figure>`);
+    const cells = originals.filter(item => item.group === group).map(({ emoji, label, art }) => {
+      const caption = escape(sheetLabels.get(emoji) ?? label);
+      return `<figure title="${caption}"><div class="light"><i>${art}</i><i>${art}</i></div><div class="dark"><i>${art}</i><i>${art}</i></div><figcaption>${escape(emoji)} ${caption}</figcaption></figure>`;
+    });
     return `<section><h2>${label}</h2><div class="grid">\n${cells.join("\n")}\n</div></section>`;
   });
   writeFileSync(new URL("../../design/brindle-emoji/sheet-original.html", import.meta.url), `<!doctype html>
