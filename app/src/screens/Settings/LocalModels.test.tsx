@@ -503,6 +503,21 @@ it.each([
   await waitFor(() => expect(path).toBeNull());
 });
 
+it("shows the org block on runtime rows even when their servers are running", async () => {
+  const client = {
+    routing: async () => ({ policy: { applies: true, allowed_providers: ["hosted-api"] } }),
+    localRuntime: async () => ({ refusal: null, running: true }),
+    localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
+    localServers: async () => ({ servers: [{ name: "Ollama", base_url: "http://127.0.0.1:11434/v1", models: [] }] }),
+    savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo="/project" /></StoreContext.Provider>);
+  await waitFor(() => {
+    expect(screen.getByText("Ollama").querySelector('[data-state="blocked"]')).toBeTruthy();
+    expect(screen.getByText("brindle local", { exact: true }).querySelector('[data-state="blocked"]')).toBeTruthy();
+  });
+});
+
 it("lets a refused saved model give a task back but take no new one", async () => {
   const url = "http://127.0.0.1:11434/v1";
   let profile = { base_url: url, model: "one", profile: "one", sizes: ["light", "medium"], context_tokens: null, refused: "Not allowed" };
