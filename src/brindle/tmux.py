@@ -982,8 +982,17 @@ class PaneSnapshot(dict):
         self.server = server
         self.exits = {}
         self.activity = {}
+        self.pane_windows: dict[str, str] = {}
+        self.window_processes: dict[str, dict[str, int | None]] = {}
         self.read_at: float | None = None
         self.outcome: dict | None = None
+
+    def window_pids(self, target: str) -> list[int]:
+        """Pids in the target's window from a listing with process IDs."""
+        processes = self.window_processes.get(self.pane_windows.get(target, target), {})
+        if not processes or None in processes.values():
+            raise PanesUnknown("tmux did not report all process IDs for an agent window", self.outcome or {})
+        return [pid for pid in processes.values() if pid is not None]
 
 
 class _PaneCache:
@@ -1035,7 +1044,7 @@ def _signal_number(text: str) -> int | str | None:
 
 
 @sweep_timing.timed("tmux_panes")
-def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
+def list_panes(server: object = _THIS_SERVER, *, include_pids: bool = False) -> PaneSnapshot:
     """Every pane's liveness across every session on this server (or on
     ``server``, another one's name, or None for the default server), in one
     call, keyed by pane id (and also by window id, for agents whose stored
@@ -1049,10 +1058,13 @@ def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
 
     psmux pane ids repeat across sessions, so use these bare ids only where
     they are unique. Within one session, use ``tagged_panes``, and give
-    ``pane_session`` and the like a session-qualified target."""
+    ``pane_session`` and the like a session-qualified target. With
+    ``include_pids``, the snapshot can also resolve a target's window pids."""
     result = PaneSnapshot(current_server() if server is _THIS_SERVER else server)  # type: ignore[arg-type]
     columns = ["#{window_id}", "#{pane_id}", "#{pane_dead}", "#{pane_dead_status}",
                "#{pane_dead_signal}", *(f"#{{{k}}}" for k in PANE_TAGS), "#{window_activity}"]
+    if include_pids:
+        columns.append("#{pane_pid}")
     fmt = "\t".join(columns)
     result.read_at = time.monotonic()
     try:
@@ -1079,6 +1091,14 @@ def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
             raise PanesUnknown(f"incomplete tmux pane listing: {result.outcome}", result.outcome)
         window_id, pane_id, dead, status, sig, *values = fields
         alive = dead.strip() == "0"
+        if include_pids:
+            pid = values.pop()
+            result.pane_windows[pane_id] = window_id
+            processes = result.window_processes.setdefault(window_id, {})
+            if pid.isascii() and pid.isdecimal() and int(pid) > 0:
+                processes[pane_id] = int(pid)
+            elif alive:
+                processes[pane_id] = None
         result[pane_id] = alive
         result[window_id] = result.get(window_id, False) or alive
         if dead.strip() == "1":
