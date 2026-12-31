@@ -425,6 +425,8 @@ def move_paused_workers(db: DB, root_id: str, provider: str, prepared) -> None:
                       "failed_why=NULL, hooks_off=NULL, stop_blocked=NULL WHERE id=?",
                       (provider, approval.profile, home, headless, worker.id))
             c.execute("INSERT OR IGNORE INTO agent_marks VALUES (?, ?, '1')", (worker.id, MOVED_WORKER))
+            # Its old provider's model: limit and health checks read the next launch's, or the profile's.
+            c.execute("DELETE FROM agent_launch_models WHERE agent_id=?", (worker.id,))
         c.execute("INSERT OR REPLACE INTO agent_marks VALUES (?, ?, ?)",
                   (worker.id, LAUNCH_BILLING, json.dumps(asdict(approval))))
     count = sum(worker.provider != provider for worker, _, _ in routes)

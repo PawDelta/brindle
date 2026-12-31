@@ -61,7 +61,8 @@ class Pane:
             rows = SGR.sub("", self._screen()).splitlines()
             prompt = max(i for i, row in enumerate(rows) if row.startswith("›"))
             space = len(self.draft) - len(self.draft.rstrip(" "))
-            x = 2 + len(self._rows()[-1]) + space - self.back
+            last = self._rows()[-1]
+            x = 2 + len(last) + last.count("界") + space - self.back
             return SimpleNamespace(stdout=f"{x}\t{prompt + len(self._rows()) - 1}\n", returncode=0)
 
     def _wrote(self, what, text):
@@ -129,6 +130,8 @@ def _delivers(db, pane, message):
 @pytest.mark.parametrize("status, footer", [
     pytest.param("idle", FOOTER, id="idle", marks=pytest.mark.variant(
         "Approval text above a recovered idle composer must not strand its message")),
+    pytest.param("idle", SGR.sub("", FOOTER), id="plain-status", marks=pytest.mark.variant(
+        "The final Enter check must preserve the detached plain status line when masking the draft")),
     pytest.param("processing", WRAPPED_FOOTER, id="mid-turn", marks=pytest.mark.variant(
         "mid-turn, a status line that wraps is recognized only with the capture's colours")),
 ])
@@ -140,6 +143,20 @@ def test_an_answered_approval_above_the_composer_holds_nothing_back(db, pane, st
     assert agents.flush(db, "c1") or db.message_delivered(message)
     assert pane.submitted == [LEAD + "next step"]
     assert pane.draft == "" and db.message_delivered(message)
+
+
+@pytest.mark.variant("Claude's old transcript question must not block its worker's Enter")
+def test_a_claude_worker_can_receive_an_answer_to_a_transcript_question(db, pane, monkeypatch):
+    worker = Agent("w1", db.get_agent("c1").workspace_id, "developer", "claude", "c1", "worker",
+                   "idle", "@0", None, time.time())
+    db.add_agent(worker)
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: (
+        f"● Do you want to proceed?\n\n❯ {pane.draft}\n────────────────\n  ? for shortcuts\n"))
+
+    message = db.enqueue(worker.id, "yes", None)
+
+    assert agents.flush(db, worker.id)
+    assert pane.submitted == [LEAD + "yes"] and db.message_delivered(message)
 
 
 @pytest.mark.parametrize("mode", [
@@ -177,9 +194,15 @@ def test_a_lead_typed_but_never_recorded_is_finished_once(db, pane, monkeypatch,
 @pytest.mark.parametrize("when", [
     "lead",
     pytest.param("body", marks=pytest.mark.variant("read between the paste and its Enter: the whole notice is left")),
+    pytest.param("wide-body", marks=pytest.mark.variant("a wide character occupies two terminal cells during erase")),
 ])
 def test_a_notice_read_while_it_is_typed_leaves_the_composer_empty(db, pane, when):
-    _notice(db)
+    if when == "wide-body":
+        db.enqueue_held("c1", "Peer update", None)
+        db.enqueue("c1", "Unread mail from 界", None, notice=True)
+        when = "body"
+    else:
+        _notice(db)
     read = []
     pane.after[when] = lambda: read.extend(db.read_held("c1"))
     agents.flush(db, "c1")
@@ -279,26 +302,44 @@ def test_a_lead_left_with_the_cursor_moved_is_not_resumed(db, pane, monkeypatch)
     _delivers(db, pane, message)
 
 
-@pytest.mark.variant("an approval raised while the Enter receipt write waits must not take the key")
-def test_an_approval_raised_during_the_receipt_write_takes_no_key(db, pane, monkeypatch):
-    pane.transcript = ANSWERED
+@pytest.mark.parametrize("when", [
+    pytest.param("body", marks=pytest.mark.variant("an approval raised once the body is in must not take Enter")),
+    pytest.param("body-with-footer", marks=pytest.mark.variant(
+        "a numbered approval with a shortcuts footer must still hold Enter")),
+    pytest.param("body-with-wrapped-heading", marks=pytest.mark.variant(
+        "a narrow pane can wrap the heading of a live approval")),
+    pytest.param("receipt", marks=pytest.mark.variant(
+        "an approval raised while the Enter receipt write waits must not take the key either")),
+])
+def test_an_approval_raised_before_enter_takes_no_key(db, pane, monkeypatch, when):
+    if when != "body-with-wrapped-heading":
+        pane.transcript = ANSWERED
     db.set_status("c1", "processing")
     message = db.enqueue("c1", "next step", None)
-    record = db.record_pane_delivery
+    if when.startswith("body"):
+        dialog = APPROVAL + ("  ? for shortcuts\n" if when != "body" else "")
+        if when == "body-with-wrapped-heading":
+            dialog = dialog.replace("the following command", "the\n  following command")
+        pane.after["body"] = lambda: setattr(pane, "dialog", dialog)
+    else:
+        record = db.record_pane_delivery
 
-    def slow_record(message_id, agent_id, state, **kwargs):
-        if json.loads(state).get("entered"):
-            pane.dialog = APPROVAL
-        return record(message_id, agent_id, state, **kwargs)
+        def slow_record(message_id, agent_id, state, **kwargs):
+            if json.loads(state).get("entered"):
+                pane.dialog = APPROVAL
+            return record(message_id, agent_id, state, **kwargs)
 
-    monkeypatch.setattr(db, "record_pane_delivery", slow_record)
+        monkeypatch.setattr(db, "record_pane_delivery", slow_record)
     agents.flush(db, "c1")
     assert pane.submitted == [] and pane.dialog and not db.message_delivered(message)
 
 
-@pytest.mark.variant("a message that quotes an approval's words is no live menu: its Enter goes in")
-def test_a_message_quoting_an_approval_is_delivered(db, pane):
-    body = "Would you like to run the following command?\n1. Yes, proceed (y)\nPress enter to confirm or esc to cancel"
+@pytest.mark.parametrize("choice", [
+    pytest.param("1.", marks=pytest.mark.variant("Approval language inside a draft must allow Enter")),
+    pytest.param("› 1.", marks=pytest.mark.variant("An indented choice in a quoted approval is not a prompt")),
+])
+def test_a_message_quoting_an_approval_is_delivered(db, pane, choice):
+    body = f"Would you like to run the following command?\n{choice} Yes, proceed (y)\nPress enter to confirm or esc to cancel"
     message = db.enqueue("c1", body, None)
     assert agents.flush(db, "c1") is True
     assert pane.submitted == [LEAD + body] and db.message_delivered(message)
@@ -354,23 +395,6 @@ def test_an_approval_raised_mid_delivery_is_left_to_be_answered_then_the_message
     assert agents.flush(db, "c1") is True
     agents.flush(db, "c1")
     assert pane.submitted == [LEAD + "next step"] and db.message_delivered(message)
-
-
-@pytest.mark.variant("an approval whose footer stays below its choices: its selected row is no composer")
-def test_an_approval_with_its_footer_still_drawn_takes_no_enter(db, pane):
-    message = db.enqueue("c1", "next step", None)
-    pane.after["body"] = lambda: setattr(pane, "dialog", APPROVAL + "\n" + FOOTER)
-    agents.flush(db, "c1")
-    assert pane.submitted == [] and pane.dialog and not db.message_delivered(message)
-
-
-@pytest.mark.variant("a narrow pane wraps the approval's heading across rows: still a live menu")
-def test_an_approval_with_a_wrapped_heading_takes_no_enter(db, pane):
-    message = db.enqueue("c1", "next step", None)
-    wrapped = APPROVAL.replace("run the following", "run the\n  following", 1)
-    pane.after["body"] = lambda: setattr(pane, "dialog", wrapped)
-    agents.flush(db, "c1")
-    assert pane.submitted == [] and pane.dialog and not db.message_delivered(message)
 
 
 @pytest.mark.variant("a quoted approval left in the composer by an ignored Enter is resumed, not stalled")

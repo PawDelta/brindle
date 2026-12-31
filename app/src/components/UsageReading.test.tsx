@@ -158,6 +158,8 @@ describe("the open session's usage reading", () => {
     expect(screen.getByTestId("session-bar").contains(reading)).toBe(true);
 
     fireEvent.click(reading);
+    // The click opens the usage menu; its last item goes on to Account › Usage.
+    fireEvent.click(screen.getByTestId("usage-details"));
     const usage = await screen.findByTestId("usage");
     expect(screen.getByRole("tab", { name: "Usage" }).getAttribute("aria-selected")).toBe("true");
     await waitFor(() => expect(scrolled.mock.contexts).toContain(usage));

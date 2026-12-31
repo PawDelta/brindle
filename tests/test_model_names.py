@@ -328,3 +328,76 @@ def test_a_custom_profile_under_an_old_id_is_not_allowed_by_the_renamed_entry(tm
     assert acc.allows_profile("developer-codex", "codex", None)
     assert not acc.allows_profile("dev.gpt", "codex", None)
 
+
+
+def _row(*values, why):
+    return pytest.param(*values, marks=pytest.mark.variant(why))
+
+
+@pytest.mark.parametrize("provider, parent, state, fallback", [
+    _row("claude", None, "ok", "opus", why="Claude's heavy path is taken at all"),
+    _row("claude", "boss", "ok", "sonnet", why="a worker keeps the everyday fallback"),
+    _row("claude", None, "capped", "sonnet", why="the heavy model at its limit on the pane's route is not chosen"),
+    _row("claude", None, "refused", "sonnet", why="the org's allowlist excluding it is honored"),
+    _row("claude", None, "configured", "claude-haiku-5-5", why="the person's own model is never replaced or judged"),
+    ("codex", None, "ok", "gpt-6.2-astra"),
+    _row("codex", None, "refused", "gpt-6.2-sol", why="the Codex path honors the check's answer"),
+])
+def test_unset_supervisor_falls_back_to_the_heavy_model_when_it_can_run(tmp_path, monkeypatch, codex_default_model,
+                                                                      provider, parent, state, fallback):
+    import json
+    from types import SimpleNamespace
+    from brindle import agents, codex_hook, company_login, provider_health, providers
+    from brindle.db import Agent, Workspace
+    from brindle.model_catalog import BUILTIN_ALIASES
+    from brindle.service.routing import RoutingPolicy
+
+    for key in ("ANTHROPIC_MODEL", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(key, raising=False)
+    if state == "configured":
+        (tmp_path / "settings.json").write_text(json.dumps({"model": fallback}))
+    monkeypatch.setattr(providers, "claude_config_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(company_login, "claude_model", lambda *a, **k: None)
+    monkeypatch.setattr(providers, "claude_launch_model", lambda alias, *a, **k: alias)
+    monkeypatch.setattr(providers, "_codex_config", lambda home: {})
+    monkeypatch.setattr(providers, "_codex_configured_model", lambda *a: None)
+    monkeypatch.setattr(providers, "codex_default_model", codex_default_model)
+    monkeypatch.setattr(codex_hook, "_AppServer", lambda *a, **k: (_ for _ in ()).throw(OSError("no codex")))
+    # The pane's route differs from the profile's: the cap that counts is the pane's.
+    monkeypatch.setattr(agents, "_effective_window_env", lambda *a, **k: {"ROUTE": "pane"})
+    monkeypatch.setattr(agents, "_version_upgrade", lambda *a, **k: str)
+    heavy = {BUILTIN_ALIASES.get("opus", "opus"), "opus", "gpt-6.2-astra"}
+    monkeypatch.setattr(provider_health, "check", lambda provider, *, model=None, **kw: SimpleNamespace(
+        ok=kw["env"] == {"ROUTE": "pane"} and not (state in ("capped", "configured") and model in heavy | {fallback})))
+    monkeypatch.setattr(RoutingPolicy, "load", classmethod(lambda cls, *a, **k: SimpleNamespace(
+        policy_refusal=lambda profile, provider, model: "not allowed" if state == "refused" and model in heavy else None)))
+    ws = Workspace("w", str(tmp_path), "w", "worktree", "b", None, str(tmp_path), None, "t", 0.0)
+    agent = Agent("a", ws.id, "supervisor", provider, parent, "interactive", "running", "", None, 0)
+    p = profiles.Profile(name="supervisor", description="", provider=provider, prompt="", env={"ROUTE": "profile"})
+    assert agents._with_default_model(p, ws, agent, None).model == BUILTIN_ALIASES.get(fallback, fallback)
+
+
+@pytest.mark.parametrize("checkout", [
+    pytest.param(False, marks=pytest.mark.variant("no checkout yet: the page reads routing_default_model")),
+    pytest.param(True, marks=pytest.mark.variant("the session's checkout: workspace_models resolves it as a root launches")),
+])
+def test_the_agents_page_shows_the_model_an_unpinned_supervisor_launches(tmp_path, monkeypatch, checkout):
+    from types import SimpleNamespace
+    from brindle import agents, keystore, provider_health, providers
+    from brindle.db import Workspace
+    from brindle.model_catalog import default_model
+    from brindle.service.routing import RoutingPolicy
+
+    monkeypatch.setattr(providers, "claude_launch_model", lambda alias, *a, **k: alias)
+    monkeypatch.setattr(providers, "claude_config_dir", lambda: str(tmp_path))
+    monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+    monkeypatch.setattr(agents, "_version_upgrade", lambda *a, **k: str)
+    monkeypatch.setattr(agents, "_effective_window_env", lambda *a, **k: {})
+    monkeypatch.setattr(keystore, "prompts_allowed", lambda: True)
+    monkeypatch.setattr(provider_health, "check", lambda *a, **k: SimpleNamespace(ok=True))
+    ws = Workspace("w", str(tmp_path), "w", "root", "", None, str(tmp_path), None, "", 0) if checkout else None
+    policy = RoutingPolicy.load(str(tmp_path), workspace=ws)
+    assert policy.shows("supervisor")[1] == default_model("claude", supervisor=True)
+    # Worker routing judges what a worker on it runs: the everyday model.
+    assert policy.runs("supervisor")[1] == default_model("claude")
+    assert policy.runs("developer")[1] == default_model("claude")

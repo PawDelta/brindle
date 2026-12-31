@@ -4716,8 +4716,7 @@ def on_stop(db: DB, agent: Agent, payload: dict) -> dict | None:
     ws = db.get_workspace(agent.workspace_id)
     cfg = load_repo_config(ws.repo_root) if ws else RepoConfig()
     ms = db.milestones(agent.id)
-    all_passed = bool(ms) and all(m.status == "passed" for m in ms)
-    if all_passed and audit_due(ap, cfg, _commit(ws, tracked_only=True)) is None:
+    if ms and all(m.status == "passed" for m in ms) and audit_due(ap, cfg, _commit(ws, tracked_only=True)) is None:
         db.update_autopilot(agent.id, state="done")
         return None
 
@@ -4757,13 +4756,6 @@ def on_stop(db: DB, agent: Agent, payload: dict) -> dict | None:
     if (db.outstanding(agent.id, NUDGE_HEAD) or db.outstanding(agent.id, WAIT_ENDED_HEAD)
             or db.outstanding(agent.id, QUESTION_REMINDER_HEAD)):
         return None  # (#209) the last reminder is still queued or unread: never pile up another
-    # Codex already has a wake for this batch. Don't spend a generic nudge
-    # while it is unread, but keep worker and completion-audit instructions.
-    # Only while that wake is still queued: once the unread reminder is spent
-    # for its interval, the nudge (itself rate-limited) is what wakes it.
-    if (agent.provider == "codex" and not working and not stalled and not all_passed
-            and db.unread_count(agent.id) and db.pending_count(agent.id)):
-        return None
     if not claim_nudge(db, ap, time.time()):
         return None
     return {"decision": "block", "reason": nudge(db, ap, cfg, working, stalled)}

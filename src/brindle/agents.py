@@ -749,7 +749,7 @@ def _check_launch_definition(repo, name, profile, packs=None):
         if (event.get("kind") == "agent_definition_review" and event.get("agent") == agent_revision
                 and event.get("organization") == access.org_id and event.get("org_policy") == access.policy_version
                 and event.get("verdict") == "pass" and event.get("action") == "approved"
-                and event.get("fingerprint") == fingerprint):
+                and fingerprint in (event.get("fingerprint"), event.get("root_fingerprint"))):
             return
     raise AgentError("Organization policy requires a passing review for this agent definition and route")
 
@@ -757,19 +757,32 @@ def _check_launch_definition(repo, name, profile, packs=None):
 def _review_inputs(repo, name, model, policy, routing):
     from brindle import provider_homes
 
+    root = None
     source = profiles.compose_sources(name, model, repo) if model else profiles.load_sources(name, repo)
     profile = profiles.launch_profile(source, repo)
     if (routing.access.require_definition_review and get_provider(profile.provider).launches_process
             and not _access_problem(repo, profile, policy, routing)):
         ws = Workspace("preflight", repo, "preflight", "root", "", None, repo, None, "", 0)
         home = provider_homes.decide(profile.provider)
-        candidate = Agent("preflight", ws.id, profile.name, profile.provider, None, "assign", "starting", "", None, 0,
-                          config_home=home, agent=name if model else None)
-        with provider_homes.using(profile.provider, home), reading_launch_environment():
-            profile = _resolved_launch_route(profile, ws, candidate, routing.managed, config.load_repo_config(repo))
+        cfg = config.load_repo_config(repo)
+
+        def routed(mode):
+            candidate = Agent("preflight", ws.id, profile.name, profile.provider, None, mode, "starting", "", None, 0,
+                              config_home=home, agent=name if model else None)
+            candidate.__dict__["_review_route"] = True
+            with provider_homes.using(profile.provider, home), reading_launch_environment():
+                return _resolved_launch_route(profile, ws, candidate, routing.managed, cfg)
+        # A session's root can launch it too, and an unpinned root may take the heavy model
+        # (_with_default_model): its route is reviewed alongside, so either launch passes.
+        root = routed("interactive")
+        profile = routed("assign")
     packs = profiles.load_rule_packs(profile, repo)
     fingerprint = _definition_fingerprint(profile, packs, routing.access.policy_version, policy)
-    return profile, profiles.rules_prompt(packs), fingerprint
+    as_root = None
+    if root is not None and root.model != profile.model:
+        as_root = _definition_fingerprint(root, profiles.load_rule_packs(root, repo),
+                                          routing.access.policy_version, policy)
+    return profile, profiles.rules_prompt(packs), fingerprint, as_root
 
 
 def _record_review(repo, ent, name, source, policy, org_version, fingerprint, verdict, finding, action, **details):
@@ -842,13 +855,14 @@ def save_definition(repo: str, draft: Definition, *, expected_version: str | Non
         routing = RoutingPolicy.load(repo)
         policy = resolved or ReviewPolicy(str(routing.access.policy_version), None)
         with profiles.reading(draft=(draft.name, text)):
-            profile, mandatory, fingerprint = _review_inputs(repo, draft.name, model_profile, policy, routing)
+            profile, mandatory, fingerprint, as_root = _review_inputs(repo, draft.name, model_profile, policy, routing)
             avoided = _avoided(repo, _role(repo, draft.name),
                                _definition_model(profiles._parse(text, draft.name).model))
 
         def record_review(verdict, finding, action):
             return _record_review(repo, ent, draft.name, source, policy, routing.access.policy_version,
                                   fingerprint, verdict, finding, action, revision=revision(text),
+                                  **({"root_fingerprint": as_root} if as_root else {}),
                                   recommendations=[dict(field=d.field, category=d.category, disposition=d.choice)
                                                    for d in dispositions])
 
@@ -2302,9 +2316,27 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
         if why := native_supervisor.route_refusal(profile, ws.repo_root, m):
             raise AgentError(why)
     else:
-        profile = _resolved_launch_route(profile, ws, agent, m, cfg)
+        base = profile
+        profile = _resolved_launch_route(base, ws, agent, m, cfg)
     routed = native_supervisor._on_route(definition, {**native_supervisor._route_fields(profile), "provider": agent.provider})
-    _check_launch_definition(ws.repo_root, agent.agent or agent.profile, routed, packs)
+    try:
+        _check_launch_definition(ws.repo_root, agent.agent or agent.profile, routed, packs)
+    except AgentError:
+        # An unpinned root on the heavy fallback whose review never saw that route (made
+        # before it existed): the everyday model it was reviewed on, if that one passes.
+        if recorded or not _heavy_root(agent):
+            raise
+        agent.__dict__["_everyday"] = True
+        try:
+            everyday = _resolved_launch_route(base, ws, agent, m, cfg)
+        finally:
+            agent.__dict__.pop("_everyday", None)
+        if everyday.model == profile.model:
+            raise
+        profile = everyday
+        routed = native_supervisor._on_route(definition, {**native_supervisor._route_fields(profile),
+                                                          "provider": agent.provider})
+        _check_launch_definition(ws.repo_root, agent.agent or agent.profile, routed, packs)
     return profile
 
 
@@ -2800,11 +2832,19 @@ def routing_model(profile, repo_root: str, *, cwd: str | None = None,
 
 
 def routing_default_model(profile, repo_root: str, *, cwd: str | None = None,
-                          env: dict[str, str] | None = None) -> str | None:
-    """``routing_model`` for a profile that leaves its model unset."""
+                          env: dict[str, str] | None = None, root: bool = False,
+                          library: str | None = _UNREAD) -> str | None:
+    """``routing_model`` for a profile that leaves its model unset. ``root``: for a session's
+    root (_heavy_root), which takes the heavy fallback where it can run, as its launch does."""
     ws = _preview_workspace(repo_root, cwd)
+    heavy = None
+    if root:
+        candidate = Agent("preview", ws.id, profile.name, profile.provider, None, "interactive", "starting", "",
+                          None, 0)
+        route = env if env is not None else {**os.environ, **profile.env}
+        heavy = _heavy_can_run(profile, ws, candidate, route, library=library)
     return providers.default_launch_model(profile, ws.path, env=env, repo_root=ws.repo_root,
-                                          upgrade=_version_upgrade(profile, ws, effective=env))
+                                          upgrade=_version_upgrade(profile, ws, effective=env), heavy=heavy)
 
 
 def _claude_launch_model(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
@@ -2824,10 +2864,47 @@ def _with_default_model(profile, ws: Workspace, agent: Agent, m=_UNREAD):
     profile = replace(profile, provider=agent.provider)
     with _launch_step("profile_env_s"):
         effective = _effective_window_env(agent, ws, m)
+    supervisor = _heavy_root(agent) and not agent.__dict__.get("_everyday")
     model = providers.default_launch_model(
         profile, ws.path, env=effective, repo_root=ws.repo_root,
-        upgrade=_version_upgrade(profile, ws, agent=agent, m=m, effective=effective))
+        upgrade=_version_upgrade(profile, ws, agent=agent, m=m, effective=effective),
+        heavy=_heavy_can_run(profile, ws, agent, effective) if supervisor else None)
     return replace(profile, model=model)
+
+
+def _heavy_root(agent: Agent) -> bool:
+    """Whether ``agent`` is a session's root, which an unset model sends to the heavy fallback."""
+    return agent.parent_id is None and agent.mode == "interactive"
+
+
+def _heavy_can_run(profile, ws: Workspace, agent: Agent, env: dict[str, str], *,
+                   library: str | None = _UNREAD) -> Callable[[str], bool]:
+    """Whether a supervisor's heavy fallback (providers.default_launch_model) can run: the org's
+    policy allows the model and it isn't at a limit on the route the pane will take (``env``, its
+    resolved environment, and the launch's own CLI home and credential). Anything unsure keeps the
+    everyday one. ``library``: the repo whose profiles ``profile`` is from (None: the person's
+    own); the launch's repo by default."""
+    repo_root = ws.repo_root
+    library = repo_root if library is _UNREAD else library
+    from brindle import model_access, provider_health
+    from brindle.service.routing import RoutingPolicy
+
+    def can(model: str) -> bool:
+        try:
+            if RoutingPolicy.load(repo_root).policy_refusal(profile, profile.provider, model):
+                return False
+            if agent.__dict__.get("_review_route"):    # a definition review: the route policy allows
+                return True
+            # A recorded refusal of this profile, looked up in the library it came from.
+            if model_access.refused(profile.name, library):
+                return False
+            return provider_health.check(
+                profile.provider, model=model, profile=None, repo_root=repo_root, env=env,
+                auth=profile.auth, installed=False, config_home=agent.config_home,
+                credential=lambda: launch_credential(profile.name, profile.provider, ws, agent=agent)).ok
+        except Exception:  # noqa: BLE001 - an unknown answer is a no: the everyday model is the known one
+            return False
+    return can
 
 
 def workspace_default_model(profile, ws: Workspace, mode: str, parent_id: str | None) -> str | None:
@@ -6197,7 +6274,8 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
     from brindle import identity_lock
 
     server = server_of(agent)
-    confirm = confirm and message_id is not None and get_provider(agent.provider).confirms_enter
+    provider = get_provider(agent.provider)
+    confirm = confirm and message_id is not None and provider.confirms_enter
     state = {"message_id": message_id, "pane": agent.tmux_window, "server": server,
              "provider": agent.provider, "body": text, "lead": lead, "stage": resume,
              **({"typed_at": time.time()} if resume is None else {})}
@@ -6213,12 +6291,13 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
     def authorize(write=True):
         entering = confirm and write and state["stage"] == "body"
         before = state.get("entered")    # an earlier attempt's Enter, which may yet go in
+        body_before = state.get("body_writing")
         # The body's writes (load-buffer, paste-buffer): noted before them, so
         # a process that ends after the paste but before progress("body") leaves
         # a draft that may be whole, and perhaps sent by hand, never "lead only".
         body_next = (write and message_id is not None
                      and (state["stage"] == "lead" or (state["stage"] is None and not state["lead"])))
-        if body_next and not state.get("body_writing"):
+        if body_next and not body_before:
             record(body_writing=True)
         if entering:
             # Before the key itself: a process that ends right after it must
@@ -6228,7 +6307,9 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
             record(entered=True)
         try:
             _authorize(write)
-        except _PasteBlocked:
+        except BaseException:
+            # Authorization runs before tmux writes, including when the
+            # identity check raises. Retire only the key intent we just added.
             if entering:     # stopped before this key: what was known before it stands
                 try:
                     record(entered=bool(before))
@@ -6236,20 +6317,21 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
                     pass
             if body_next:    # stopped before the body's paste: it never went in
                 try:
-                    record(body_writing=False)
+                    record(body_writing=bool(body_before))
                 except _PasteBlocked:
                     pass
             raise
 
     def _authorize(write):
         fresh = current()
-        if write and state["stage"] in ("lead", "body") and (message_id is not None or confirm):
-            # Right before the body and before Enter, in either mode, and first,
+        if write and state["stage"] in ("lead", "body") and message_id is not None and provider.confirms_enter:
+            # Right before the body's paste and before Codex's Enter, and first,
             # so the input and ownership checks below sample the pane after
             # this capture: a dialog the CLI raised since the lead or body went
-            # in (an approval mid-turn) would take the paste or the key.
+            # in (an approval mid-turn) would take the paste or the key. The
+            # parser tells a draft quoting an approval's words from a live menu.
             screen = tmux.capture(fresh.tmux_window, lines=200, escapes=True, server=server_of(fresh))
-            if _live_dialog(get_provider(fresh.provider), screen, _typed_text(state)):
+            if provider.paste_blocked(screen, False) == "approval":
                 raise _PasteBlocked
             fresh = current()   # the capture can itself block across a pane or sign-in change
         if message_id is not None and fresh.mode == "interactive":
@@ -6371,11 +6453,14 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
         tmux.paste(agent.tmux_window, text, lead=lead, server=server,
                    authorize=authorize, **options)
         if confirm and state.get("entered"):
-            end = time.monotonic() + ENTER_TAKEN_WITHIN
+            # Give Codex time to redraw before releasing the processing claim.
+            redraw = processes.Deadline(time.monotonic() + ENTER_TAKEN_WITHIN)
             while not _taken_in(db, agent, state, lambda: (
                     drawn[0] and baseline[0] is not _INPUT_UNREAD and _pane_input(agent) == baseline[0])):
-                if time.monotonic() >= end:
+                remaining = redraw.left()
+                if remaining <= 0:
                     raise _PasteBlocked
+                redraw.wait(min(remaining, 0.05))
             state["stage"] = "submitted"
             record()
     except _PasteBlocked:
@@ -6387,35 +6472,8 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
         db.set_mark(agent.id, "pane-delivery", None)
 
 
-# How long a CLI may take to take in a message after Enter (Provider.confirms_enter)
-# before it is left to a later flush to look at again.
+# The redraw grace preserves the claim until Codex has had time to take Enter.
 ENTER_TAKEN_WITHIN = 2.0
-
-
-def _live_dialog(provider, screen: str, typed: str) -> bool:
-    """Whether ``screen`` shows a dialog (an approval) waiting for a key.
-    Judged on the screen as it is, unless the composer holds ``typed`` (what
-    brindle typed so far), which may quote a dialog's words: then without it.
-    A live dialog's selected choice can look like a composer; it never holds ``typed``."""
-    from brindle import prompt_answer
-
-    def waiting(screen):   # either detector: one joins a heading wrapped across rows
-        return bool(provider.paste_blocked(screen, False)) or provider.screen_state(screen) == "waiting"
-
-    if not waiting(screen):
-        return False
-    draft = provider.composer_text(screen)
-    shown, mine = _squeezed(draft or ""), _squeezed(typed)
-    if not shown or not (mine.startswith(shown) or shown.startswith(mine)):
-        return True
-    plain, styled = prompt_answer.plain(screen).splitlines(), screen.splitlines()
-    start, end = provider._draft_bounds(screen, plain)
-    if len(plain) == len(styled) and 0 <= start < end <= len(styled):
-        # The draft's words blanked in place, its prompt mark and the layout
-        # kept: what it quotes isn't on screen as a menu.
-        rows = [*styled[:start], "› ", *([""] * (end - start - 1)), *styled[end:]]
-        screen = "\n".join(rows) + ("\n" if screen.endswith("\n") else "")
-    return waiting(screen)
 
 
 def _typed_text(state: dict) -> str:
@@ -6484,9 +6542,14 @@ def _recorded_input(db: DB, agent: Agent, state: dict) -> bool | None:
     if path is None or since is None:
         return None
     typed = " ".join(_typed_text(state).split())
+    body = " ".join(state["body"].split())
+    # Filter on one word in SQL so a spacing variation cannot hide a twin.
+    word = max(body.split(), key=len, default="")
     others, twins = set(), []   # brindle's other messages with its body; when those that read the same were sent
     for r in db.conn.execute("SELECT sender_id, body, created_at, delivered_at, held FROM inbox WHERE agent_id=? "
-                             "AND id<>? AND instr(body, ?)>0", (agent.id, state["message_id"], state["body"])):
+                             "AND id<>? AND instr(body, ?)>0", (agent.id, state["message_id"], word)):
+        if body not in " ".join(r["body"].split()):
+            continue
         text = " ".join(_typed_text({"lead": message_lead(db, agent, r["sender_id"]), "body": r["body"]}).split())
         others.add(text)
         if text == typed and (r["held"] == 2 or (r["delivered_at"] is not None and r["held"] != 1)):
@@ -6524,7 +6587,9 @@ def _partial_composer(agent: Agent, state: dict, stage: str, untouched: bool = F
     """
     provider = get_provider(agent.provider)
     screen = tmux.capture(agent.tmux_window, lines=200, escapes=True, server=server_of(agent))
-    if _live_dialog(provider, screen, _typed_text(state)):   # a draft quoting one is no dialog
+    # Codex's parser tells a draft quoting an approval from a live one; its
+    # screen_state would stall such a draft behind every later flush.
+    if provider.paste_blocked(screen, False) or (provider.name != "codex" and provider.screen_state(screen) == "waiting"):
         return False
     draft = provider.composer_text(screen)
     expected = _typed_text(state if stage == "body" else {**state, "body": ""}).rstrip()
@@ -6614,7 +6679,8 @@ def _draft_is_whole(agent: Agent, state: dict) -> bool:
     for text in (lead, lead + state["body"]):
         shown = text.rstrip()
         if "\n" not in text and (draft == shown or _wrapped_length(draft, shown) == len(shown)):
-            return at == (len(rows[last].rstrip()) + len(text) - len(shown), last)
+            line = rows[last].rstrip() + text[len(shown):]
+            return at == (tmux.display_width(line), last)
     return False
 
 
@@ -11086,7 +11152,7 @@ def turn_succeeded(db: DB, agent: Agent, upstream: str | None = None) -> None:
         # the turn began (a permission prompt in between moves it later, past
         # the model calls that resumed the turn).
         quota.note_success(agent.provider, began_at=agent.status_since,
-                           model=limit_report.model_of(agent, ws) or None,
+                           model=limit_report.model_of(agent, ws, db) or None,
                            repo_root=repo_root, env=profile.env or None, auth=profile.auth)
     except Exception:  # noqa: BLE001 - a hook never fails over lifting a limit
         log.exception("brindle: couldn't check %s's turn against a recorded limit", agent.id)
@@ -11546,7 +11612,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
                          until=payload.get("limited_until") or quota.parse_limit_reset(raw_err),
                          repo_root=ws.repo_root if ws else None,
                          env=profile.env or None if profile else None, auth=profile.auth if profile else None,
-                         model=limit_report.model_of(agent, ws) or None)
+                         model=limit_report.model_of(agent, ws, db) or None)
             try:
                 provider_switch.sweep(db, time.time())
             except Exception:  # noqa: BLE001 - a hook never fails over a switch sweep

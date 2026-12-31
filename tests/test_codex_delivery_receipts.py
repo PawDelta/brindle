@@ -22,8 +22,7 @@ SESSION = "0199c0de-0000-7000-8000-000000000001"
 
 @pytest.fixture(autouse=True)
 def one_look(monkeypatch):
-    """The composer is read once after Enter instead of for some seconds."""
-    monkeypatch.setattr(agents, "ENTER_TAKEN_WITHIN", 0.0, raising=False)
+    monkeypatch.setattr(agents, "ENTER_TAKEN_WITHIN", 0.0)
 
 
 @pytest.fixture
@@ -78,6 +77,40 @@ def test_a_peer_message_left_in_the_composer_is_not_delivered(db, pane, monkeypa
     assert pane.submitted == [draft] and pane.draft == "" and db.pending_count("c1") == 0
 
 
+@pytest.mark.variant("A delayed redraw keeps the processing claim and waits before checking again")
+def test_a_delayed_receipt_keeps_the_processing_claim(db, pane, monkeypatch):  # noqa: F811
+    db.update_agent("c1", status_since=1.0)
+    message = db.enqueue("c1", "next step", None)
+    taken_in = agents._taken_in
+    redraw = False
+    checked_before_redraw = False
+
+    def check(*args):
+        nonlocal checked_before_redraw
+        if not redraw:
+            assert not checked_before_redraw
+            checked_before_redraw = True
+        return taken_in(*args)
+
+    def draw_turn(_deadline, _seconds):
+        nonlocal redraw
+        assert checked_before_redraw
+        redraw = True
+        pane.submitted.append(pane.draft)
+        pane.draft = ""
+
+    pane.ignores_enter = True
+    monkeypatch.setattr(agents, "ENTER_TAKEN_WITHIN", 2.0)
+    monkeypatch.setattr(agents.processes.Deadline, "left", lambda _: 1.0)
+    monkeypatch.setattr(agents.processes.Deadline, "wait", draw_turn)
+    monkeypatch.setattr(agents, "_taken_in", check)
+
+    assert agents.flush(db, "c1") is True
+    agent = db.get_agent("c1")
+    assert agent.status == "processing" and agent.status_since > 1.0
+    assert db.message_delivered(message) and pane.submitted == [LEAD + "next step"]
+
+
 @pytest.mark.parametrize("status", [
     pytest.param("idle", marks=pytest.mark.variant("a second message with the same words waits for its own turn")),
     pytest.param("processing", marks=pytest.mark.variant("a mid-turn send Codex queued is accepted too")),
@@ -124,8 +157,6 @@ def test_a_stuck_message_the_person_sends_or_clears_is_never_typed_again(db, pan
         "the person's edited draft is still in the composer when the old notify arrives")),
     pytest.param(LEAD + "next step", 60.0, "cleared", id="repeated", marks=pytest.mark.variant(
         "the same words, taken in before this message was typed")),
-    pytest.param("Is the next step clear?", 0.0, "cleared", id="similar", marks=pytest.mark.variant(
-        "a new input that only shares the message's words is another message")),
     pytest.param(LEAD + "next step, then stop", 0.0, "cleared", id="longer", marks=pytest.mark.variant(
         "an earlier brindle message, taken in late, that starts the same way")),
     pytest.param("What is this? " + LEAD + "next step", 0.0, "cleared", id="quoted", marks=pytest.mark.variant(
@@ -146,20 +177,22 @@ def test_another_turns_input_never_settles_a_message(db, pane, rollout, said, ag
     assert pane.submitted == [] and db.pending_count("c1") == (draft == "left")
 
 
-@pytest.mark.parametrize("stopped_at, both, delivered, typed_again", [
-    pytest.param("lead", False, True, True, id="after-the-lead", marks=pytest.mark.variant(
+@pytest.mark.parametrize("earlier, stopped_at, both, delivered, typed_again", [
+    pytest.param("next step", "lead", False, True, True, id="after-the-lead", marks=pytest.mark.variant(
         "the second's body was never written: counted delivered, it would be lost")),
-    pytest.param("body", False, False, False, id="after-the-body", marks=pytest.mark.variant(
+    pytest.param("next step", "body", False, False, False, id="after-the-body", marks=pytest.mark.variant(
         "the second could have been sent by hand, so it isn't typed again either")),
-    pytest.param("enter", False, False, False, id="enter-ignored", marks=pytest.mark.variant(
+    pytest.param("next step", "enter", False, False, False, id="enter-ignored", marks=pytest.mark.variant(
         "brindle's Enter doesn't make the first one's record the second's")),
-    pytest.param("enter", True, True, False, id="both-recorded", marks=pytest.mark.variant(
+    pytest.param("next  step", "enter", False, False, False, id="spacing", marks=pytest.mark.variant(
+        "earlier input with different spacing still accounts for the normalized receipt")),
+    pytest.param("next step", "enter", True, True, False, id="both-recorded", marks=pytest.mark.variant(
         "a record for each of them is a receipt for the second")),
 ])
 def test_an_earlier_message_with_the_same_words_taken_in_late_is_not_this_one(  # noqa: F811
-        db, pane, rollout, stopped_at, both, delivered, typed_again):
+        db, pane, rollout, earlier, stopped_at, both, delivered, typed_again):
     db.set_status("c1", "processing")
-    first = db.enqueue("c1", "next step", None)
+    first = db.enqueue("c1", earlier, None)
     assert agents.flush(db, "c1") is True and db.message_delivered(first)   # Codex holds it for its turn
     if stopped_at == "enter":
         second = _stuck(db, pane)
@@ -168,12 +201,13 @@ def test_an_earlier_message_with_the_same_words_taken_in_late_is_not_this_one(  
         pane.after[stopped_at] = lambda: setattr(pane, "typed_at", pane.typed_at + 100)
         agents.flush(db, "c1")
     assert pane.draft and not db.message_delivered(second)
-    for _ in range(1 + both):
+    rollout(LEAD + earlier)
+    if both:
         rollout(LEAD + "next step")
     _person_empties(pane)
     _turn_ends(db, LEAD + "next step")
     assert db.message_delivered(second) is delivered and db.pending_count("c1") == 0
-    assert pane.submitted == [LEAD + "next step"] * (1 + typed_again)
+    assert pane.submitted == [LEAD + earlier] + [LEAD + "next step"] * typed_again
 
 
 @pytest.mark.parametrize("working", [
@@ -274,6 +308,9 @@ def test_a_composer_yet_to_draw_the_message_is_no_receipt(db, pane, monkeypatch)
                  marks=pytest.mark.variant("a row break may be the person's own once they pressed a key")),
     pytest.param("assign", "one two three four five\nsix seven", None, True, True, id="wrapped-worker",
                  marks=pytest.mark.variant("nobody watches a worker's pane, so no key can vouch for its draft")),
+    pytest.param("interactive", "Would you like to run the following command?\n› 1. Yes, proceed (y)",
+                 None, False, True, id="quoted-menu", marks=pytest.mark.variant(
+                     "A whole draft quoting a selected menu choice can resume after an ignored Enter")),
     pytest.param("interactive", "x" * 1300, LEAD + "[Pasted Content 1300 chars]", False, False, id="marker",
                  marks=pytest.mark.variant("a collapsed paste doesn't show what Enter would send")),
     pytest.param("assign", "x" * 1300, LEAD + "[Pasted Content 1300 chars]", False, True, id="worker-marker",

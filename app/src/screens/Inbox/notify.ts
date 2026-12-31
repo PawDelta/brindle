@@ -28,10 +28,8 @@ const STOPPED_WORK = new Set([
   "local_model_running",
 ]);
 
-// service/inbox._visual_items signals a choice in the reason. A ready visual can
-// become a choice under the same key, so only remember it once it asks.
-const needsAttention = (item: InboxItemDTO) => STOPPED_WORK.has(item.kind) || isPlan(item)
-  || (item.kind === "visual" && item.reason === "asks you to choose");
+// A visual notifies once, when it first arrives (its key is the visual, not its revision).
+const needsAttention = (item: InboxItemDTO) => STOPPED_WORK.has(item.kind) || isPlan(item) || item.kind === "visual";
 
 /* One message of one membership: after leaving and rejoining, it may be said again. */
 const toldKey = (org: string, conv: string, membership: number | undefined, seq: number) => `${org}/${conv}/${membership ?? 0}/${seq}`;
@@ -53,6 +51,9 @@ type Delivery = { title: string; body: string; link?: string; session?: string; 
 
 export const READY_TITLE = "Ready for a pull request";
 const PR_FAILURE_HISTORY_KEY = "brindle.inbox.pr-failure-history";
+// Visuals already announced, kept across launches, the newest last and at most VISUALS_TOLD_MOST.
+const VISUALS_TOLD_KEY = "brindle.inbox.visuals-told";
+const VISUALS_TOLD_MOST = 500;
 
 function savedPrDecisions(): Set<string> {
   const decisions = loadPrHistory(PR_FAILURE_HISTORY_KEY);
@@ -115,6 +116,10 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
   // Seconds: an @here sent before the app started is history.
   const startedAt = Math.floor(Date.now() / 1000);
   let seen: Set<string> | null = null;
+  // Visuals already announced: reading one drops it from the feed, and its next revision must not alert again.
+  const toldVisuals = loadPrHistory(VISUALS_TOLD_KEY);
+  // Choices announced and still open: once answered, a new choice on the same visual alerts again.
+  const openChoices = new Set<string>();
   let seenChat = false;
   let pendingMissed = false;
   // An actual delivery error leaves the old mark for the next launch; denial is handled.
@@ -263,6 +268,8 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
       const since = account ? recordChatRead(account.org, account.sub, !seenChat, false) : null;
       const active = new Set([...activeRows(inbox, "wait", null, prefs), ...activeRows(inbox, "team", null, prefs)].flatMap((row) => row.items));
       let decisionsChanged = false;
+      const shownChoices = new Set<string>();
+      let visualsChanged = false;
       for (const item of inbox) {
         const failed = item.kind === "pr_failed";
         const ready = item.kind === "pr_ready";
@@ -279,7 +286,19 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
         // A legacy announcement covers the daemon's initial failure only.
         const alreadyAnnounced = hadLegacyFailure && token?.endsWith(":1");
         const decision = failed || ready ? (token ? `decision:${item.kind}:${token}` : legacyFailure) : null;
-        const isNew = decision ? !seenDecisions.has(decision) : !seen?.has(itemKey(item));
+        // A visual alerts once, whatever it first asked, and again for each choice it later asks you to make.
+        const visual = item.kind === "visual" && item.visual_id && !isPlan(item) ? item.visual_id : null;
+        const choice = !!visual && (item.visual_has_choice ?? item.reason === "asks you to choose");
+        const isNew = decision ? !seenDecisions.has(decision)
+          : visual ? (choice ? !openChoices.has(visual) : !toldVisuals.has(visual)) : !seen?.has(itemKey(item));
+        if (visual && !toldVisuals.has(visual)) {
+          toldVisuals.add(visual);
+          visualsChanged = true;
+        }
+        if (choice && visual) {
+          openChoices.add(visual);
+          shownChoices.add(visual);
+        }
         if (since !== null && item.chat && (item.kind === "chat_mention" || item.kind === "chat_direct")
           && (item.created_at ?? 0) > since && !item.read && active.has(item) && !prefs.muted?.has(item.chat.conv)
           && allowed(item, prefs)) {
@@ -295,6 +314,12 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
         }
       }
       if (decisionsChanged) savePrHistory(PR_FAILURE_HISTORY_KEY, [...seenDecisions]);
+      // A choice answered (gone from the feed, or back to ready) is forgotten: a new choice alerts again.
+      for (const id of openChoices) if (!shownChoices.has(id)) openChoices.delete(id);
+      if (visualsChanged) {
+        for (const id of [...toldVisuals].slice(0, Math.max(0, toldVisuals.size - VISUALS_TOLD_MOST))) toldVisuals.delete(id);
+        savePrHistory(VISUALS_TOLD_KEY, [...toldVisuals]);
+      }
       seen = keys;
       // The first owned read establishes which chat keys were already waiting.
       seenChat = state.chatInboxSynced;
