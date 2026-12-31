@@ -376,6 +376,13 @@ def test_managed_gateway_blocks_server_offers(asked, monkeypatch):
     server = local_models.check_server(SERVER)
     assert (server.blocked_by_org, server.models) == (True, ())
 
+    endpoint = "https://gateway.example/v1"
+    managed = managed_models.Managed("org", team_policy.ProviderConfig(
+        "openai-compatible", endpoint=endpoint, model_ids=("b",)), False)
+    access = team_policy.Access(org_id="org", managed=managed, allowed_models=("a", "b"))
+    server = local_models.check_server(endpoint, confirmed=True)
+    assert (server.blocked_by_org, server.models) == (False, ("b",))
+
 
 @pytest.mark.parametrize("failure, reachable", [
     pytest.param("http", True, marks=pytest.mark.variant(
