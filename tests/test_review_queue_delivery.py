@@ -46,8 +46,6 @@ def _save_sign_in(backend, *, away: float = 0):
 def _quiet_watch(monkeypatch):
     for quiet in ("_purge_typed_words", "_cull_sweep", "_provider_switch_sweep"):
         monkeypatch.setattr(lifecycle, quiet, lambda: None)
-    # It checks the machine's real CLIs, so a pending update would announce the Inbox.
-    monkeypatch.setattr(lifecycle, "_provider_update_sweep", lambda refresh_policy: None)
     monkeypatch.setattr(lifecycle, "_keep_codex_hook", lambda settle=0.0: None)
     monkeypatch.setattr(ReadinessWatch, "sweep_safely", lambda self: None)
 
