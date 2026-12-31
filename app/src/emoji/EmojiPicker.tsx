@@ -177,7 +177,13 @@ export function EmojiPicker({ anchor, boundary, onPick, onDismiss }: EmojiPicker
       return;
     }
     const offset = { ArrowDown: columns, ArrowUp: -columns, ArrowRight: 1, ArrowLeft: -1 }[event.key];
-    if (offset === undefined || (event.currentTarget.value && Math.abs(offset) === 1)) return;
+    if (offset === undefined) return;
+    const { selectionStart, selectionEnd, value } = event.currentTarget;
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      const edge = event.key === "ArrowLeft" ? 0 : value.length;
+      if (selectionStart !== edge || selectionEnd !== edge || event.shiftKey ||
+        event.metaKey || event.ctrlKey || event.altKey) return;
+    }
     event.preventDefault();
     const next = Math.max(0, Math.min(options.length - 1, active + offset));
     setActive(next);
@@ -221,18 +227,15 @@ export function EmojiPicker({ anchor, boundary, onPick, onDismiss }: EmojiPicker
         onKeyDown={navigate}
       />
       <div className="brindle-emoji-controls">
-        <div className="brindle-emoji-groups" aria-label="Emoji groups" role="group">
-          {[{ id: -1, name: "Recent", icon: "🕒" }, ...GROUPS].map(({ id, icon, name }) => (
-            <button
-              key={id}
-              type="button"
-              title={name}
-              aria-label={name}
-              aria-pressed={!searching && id === group}
-              onClick={() => { setGroup(id); setQuery(""); resetGrid(); input.current?.focus(); }}
-            ><Emoji emoji={icon} size={17} /></button>
-          ))}
-        </div>
+        <select
+          aria-label="Emoji group"
+          value={searching ? "" : group}
+          onChange={(event) => { setGroup(Number(event.target.value)); setQuery(""); resetGrid(); input.current?.focus(); }}
+        >
+          {searching && <option value="" disabled>Search results</option>}
+          <option value={-1}>Recent</option>
+          {GROUPS.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+        </select>
         <select
           aria-label="Skin tone"
           value={tone}

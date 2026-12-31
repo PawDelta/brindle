@@ -10,6 +10,7 @@ interface EmojiProps {
 
 export const Emoji = memo(function Emoji({ emoji, size = "1em" }: EmojiProps) {
   const [, refresh] = useState(false);
+  const [failedEmoji, setFailedEmoji] = useState<string>();
   const art = emojiArt(emoji);
   const listed = isListedEmoji(emoji);
   useEffect(() => {
@@ -18,12 +19,12 @@ export const Emoji = memo(function Emoji({ emoji, size = "1em" }: EmojiProps) {
     void loadEmojiArt(emoji).then(() => {
       if (active) refresh((value) => !value);
     }, () => {
-      // Keep the selectable character when artwork is unavailable.
+      if (active) setFailedEmoji(emoji);
     });
     return () => { active = false; };
   }, [emoji, art, listed]);
 
-  if (listed === false) return <span style={{ fontSize: size }}>{emoji}</span>;
+  if (listed === false || (!art && failedEmoji === emoji)) return <span style={{ fontSize: size }}>{emoji}</span>;
   return (
     <span className="brindle-emoji" role="img" aria-label={emoji} style={{ width: size, height: size }}>
       <span className="brindle-emoji-copy" aria-hidden="true">{emoji}</span>

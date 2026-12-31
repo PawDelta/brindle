@@ -31,14 +31,20 @@ it("searches tags, picks a tone with the keyboard and recalls the chosen charact
   render(<EmojiPicker anchor={document.body} onDismiss={() => {}} onPick={(emoji) => picked.push(emoji)} />);
   const search = screen.getByRole("combobox", { name: "Search emoji" });
   const list = screen.getByRole("listbox");
+  fireEvent.change(search, { target: { value: "thumbs" } });
+  expect(await within(list).findAllByRole("option")).toHaveLength(2);
+  fireEvent.keyDown(search, { key: "ArrowRight" });
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(picked).toEqual(["👎"]);
+
   fireEvent.change(search, { target: { value: "+1" } });
   const option = await within(list).findByRole("option");
   expect(within(list).getAllByRole("option")).toEqual([option]);
   fireEvent.change(screen.getByRole("combobox", { name: "Skin tone" }), { target: { value: "🏽" } });
   fireEvent.keyDown(search, { key: "Enter" });
-  expect(picked).toEqual(["👍🏽"]);
-  fireEvent.click(screen.getByRole("button", { name: "Recent" }));
+  expect(picked).toEqual(["👎", "👍🏽"]);
+  fireEvent.change(screen.getByRole("combobox", { name: "Emoji group" }), { target: { value: "-1" } });
   fireEvent.change(screen.getByRole("combobox", { name: "Skin tone" }), { target: { value: "🏻" } });
-  fireEvent.click(within(list).getByRole("option"));
-  expect(picked).toEqual(["👍🏽", "👍🏽"]);
+  fireEvent.click(within(list).getAllByRole("option")[0]);
+  expect(picked).toEqual(["👎", "👍🏽", "👍🏽"]);
 });
