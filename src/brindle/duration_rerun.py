@@ -11,8 +11,9 @@ exactly the over-limit node IDs: the conftest then runs only those, with xdist
 off. The limit never moves. The check passes only if every one of those tests
 runs, passes and finishes within it, on the same commit.
 
-Nothing here is set outside brindle's own check runs, so GitHub CI and a plain
-``pytest`` behave as before. Node IDs travel in files, never in the command."""
+GitHub CI's POSIX shards use the same reports and test selection through
+``scripts.ci_pytest``. Plain ``pytest`` needs no report. Node IDs travel in files,
+never in the command."""
 from __future__ import annotations
 
 import json

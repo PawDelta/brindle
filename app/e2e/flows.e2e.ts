@@ -101,6 +101,7 @@ test("sidebar foot pill stays compact, and the header reads the session's usage,
     expect(await foot.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await page.getByRole("complementary", { name: "Sidebar" }).evaluate((el) => { el.style.width = ""; });
     await usage.click();
+    await page.getByTestId("usage-details").click();
     await expect(page.getByRole("tab", { name: "Usage", exact: true })).toHaveAttribute("aria-selected", "true");
   }
 });
