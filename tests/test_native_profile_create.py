@@ -52,10 +52,10 @@ def test_native_profile_create_rejects_unusable_endpoint(repo, monkeypatch, endp
     assert not (config.user_profiles_dir() / "my-server.md").exists()
 
 
-@pytest.mark.variant("an allowed explicit endpoint must survive serialization and resolve at launch")
 @pytest.mark.parametrize("endpoint, model, completion_url", [
-    ("http://localhost:11434/v1", "qwen3-coder:30b",
-     "http://localhost:11434/v1/chat/completions"),
+    pytest.param("http://localhost:11434/v1", "qwen3-coder:30b",
+                 "http://localhost:11434/v1/chat/completions", id="openai",
+                 marks=pytest.mark.variant("an authorized OpenAI-compatible endpoint with an explicit port survives creation and constructs its completion URL")),
     pytest.param("https://example.openai.azure.com/openai?api-version=2024-10-21", "azure/gpt-4o",
                  "https://example.openai.azure.com/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21",
                  id="azure", marks=pytest.mark.variant("Azure resolves its API from the catalog and preserves its query")),

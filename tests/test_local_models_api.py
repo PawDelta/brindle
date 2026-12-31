@@ -291,7 +291,8 @@ def test_managed_gateway_blocks_server_offers(asked, monkeypatch):
 
 
 @pytest.mark.parametrize("failure, reachable", [
-    ("http", True),
+    pytest.param("http", True, marks=pytest.mark.variant(
+        "HTTP errors carry the complete request URL and take the reachable-server diagnostic path")),
     pytest.param("url", False, marks=pytest.mark.variant(
         "transport errors may embed a credential-bearing URL in their reason")),
     pytest.param("connection", False, marks=pytest.mark.variant(
@@ -1317,8 +1318,10 @@ def test_unsupported_runtime_does_not_identify_or_look_up_a_file(repo, monkeypat
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
 @pytest.mark.parametrize("cancel_before_commit", [
-    pytest.param(False, id="commit", marks=pytest.mark.variant("a finished identify job must publish the file's id")),
-    pytest.param(True, id="cancel"),
+    pytest.param(False, id="commit", marks=pytest.mark.variant(
+        "a finished identify job must publish the path and file ID together in the model response")),
+    pytest.param(True, id="cancel", marks=pytest.mark.variant(
+        "cancellation before committing identification must leave the model without a file ID")),
 ])
 def test_the_identify_job_returns_the_own_files_id_and_the_row_shows_it(repo, machine, cancel_before_commit):
     from brindle.daemon.routes_local_models import runtime_models
