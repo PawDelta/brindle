@@ -262,6 +262,8 @@ def test_daemon_tool_test_refuses_unsaved_model_outside_gateway(repo, monkeypatc
     access = team_policy.Access(org_id="org", managed=managed, allowed_providers=("ollama",))
     monkeypatch.setattr(team_policy, "access", lambda root: access)
     monkeypatch.setattr(routes_actions, "_spawn", lambda work: work())
+    events = []
+    monkeypatch.setattr(routes_actions.bus, "publish", lambda db, kind, **fields: events.append((kind, fields)))
     calls = []
 
     def complete(self, *args):
@@ -270,10 +272,11 @@ def test_daemon_tool_test_refuses_unsaved_model_outside_gateway(repo, monkeypatc
 
     monkeypatch.setattr(client.Client, "complete", complete)
 
-    status, out = _send("POST", "/v1/local-models/servers/tool-test",
-                        {"url": SERVER, "model": "unsaved", "repo": str(repo)})
-    assert (status, calls) == (403, [])
-    assert out["error"]["code"] == "policy"
+    status, _ = _send("POST", "/v1/local-models/servers/tool-test",
+                      {"url": SERVER, "model": "unsaved", "repo": str(repo)})
+    assert status == 202
+    [(kind, fields)] = events
+    assert (kind, fields.get("error", {}).get("code"), calls) == ("job.failed", "policy", [])
 
 
 def test_managed_gateway_blocks_server_offers(asked, monkeypatch):

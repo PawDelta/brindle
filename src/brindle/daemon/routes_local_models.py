@@ -70,7 +70,6 @@ def check_server(db: DB, params: dict, body: dict) -> Any:
 def tool_test(db: DB, params: dict, body: dict) -> Any:
     url, model, confirmed = _text(body, "url"), _text(body, "model"), _confirmed(body)
     root = _repo(body)
-    local_models.preflight_tool_call(url, model, confirmed=confirmed, repo_root=root)
     return start_job("local_models.tool_test", lambda db, job: _out(
         dto.LocalToolTestDTO, local_models.try_tool_call(url, model, confirmed=confirmed, repo_root=root)))
 

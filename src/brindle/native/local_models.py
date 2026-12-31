@@ -212,15 +212,6 @@ _ADD = client.ToolSpec("add_numbers", "Add two whole numbers and return the sum.
     "type": "object", "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}}, "required": ["a", "b"]})
 
 
-def preflight_tool_call(url: str, model: str, *, confirmed: bool, repo_root: str | None) -> None:
-    """Reject a managed endpoint mismatch before scheduling a tool test."""
-    access = team_policy.access(repo_root or "")
-    if access.managed is not None:
-        base, _ = _server_url(url, confirmed)
-        if why := _server_refusal(access, base, model):
-            raise ServiceError("policy", why, 403)
-
-
 def try_tool_call(url: str, model: str, *, confirmed: bool = False, repo_root: str | None = None) -> ToolTest:
     """Whether ``model`` calls a tool when asked to, through the client a worker
     uses. Without that it can't do a task."""
