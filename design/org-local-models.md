@@ -241,9 +241,22 @@ So identifying is a step of its own:
 - `local-server`: the union of model ids from Ollama on 11434 and every saved
   server (`local_models.saved_servers`), sorted, through the same id filter
   and 64-id cap as today. Never a URL, host or key.
-- `ollama` is still sent as now, for websites that don't know `local-server`.
+- Reports that fit still include `ollama`, for websites that don't know
+  `local-server`.
 - Inconclusive is None, as today: a server that couldn't be listed leaves the
   previous report alone unless something else was found.
+
+The engine caps the URL-encoded entitlement query at 2,000 bytes, including
+`org_id` and `providers`. If a report exceeds the budget, the engine first drops
+`ollama` when `local-server` already contains all its ids. If the report still
+exceeds the budget, each provider gets one turn per round to add a whole id,
+with `brindle-local` and `local-server` going before CLI catalogs. The engine
+omits the report if no id fits. A trimmed report may leave models off the
+website's list. An admin can still type a model id.
+
+If a gateway refuses a request carrying the report with HTTP 413, 414, or a 403
+without an API JSON error, the engine sends the same entitlement request once
+without the report.
 
 The website must: add `brindle-local` and `local-server` to
 `MODEL_REPORT_PROVIDERS`; show `ollama` and `local-server` reports as one
