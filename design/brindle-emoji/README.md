@@ -37,4 +37,5 @@ Chosen on 2026-12-30 over the recoloured art and a set of dog faces. Common emoj
 - Eyes always have one small light in them. Without it a face looks dead.
 - Each must read at 20px, in light and dark, as the standard emoji it stands for.
 - What was rejected, and why: stitched lips (horror), a curved lavender zip (looked like something in the mouth), coral-edged teeth with blush (clown), droopy uneven eyes (drunk), small outlined stars for eyes, a blank stare with a flat mouth, a tiny party hat.
+- Keep it simple: two eyes and one mouth say it. Add brows, sweat, blush or props only where the standard emoji has them. Extra detail was rejected on the grimace four times.
 - Never trace or adapt another set's drawing.
