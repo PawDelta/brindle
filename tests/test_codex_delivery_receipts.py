@@ -145,20 +145,22 @@ def test_another_turns_input_never_settles_a_message(db, pane, rollout, said, ag
     assert pane.submitted == [] and db.pending_count("c1") == (draft == "left")
 
 
-@pytest.mark.parametrize("stopped_at, both, delivered, typed_again", [
-    pytest.param("lead", False, True, True, id="after-the-lead", marks=pytest.mark.variant(
+@pytest.mark.parametrize("earlier, stopped_at, both, delivered, typed_again", [
+    pytest.param("next step", "lead", False, True, True, id="after-the-lead", marks=pytest.mark.variant(
         "the second's body was never written: counted delivered, it would be lost")),
-    pytest.param("body", False, False, False, id="after-the-body", marks=pytest.mark.variant(
+    pytest.param("next step", "body", False, False, False, id="after-the-body", marks=pytest.mark.variant(
         "the second could have been sent by hand, so it isn't typed again either")),
-    pytest.param("enter", False, False, False, id="enter-ignored", marks=pytest.mark.variant(
+    pytest.param("next step", "enter", False, False, False, id="enter-ignored", marks=pytest.mark.variant(
         "brindle's Enter doesn't make the first one's record the second's")),
-    pytest.param("enter", True, True, False, id="both-recorded", marks=pytest.mark.variant(
+    pytest.param("next  step", "enter", False, False, False, id="spacing", marks=pytest.mark.variant(
+        "earlier input with different spacing still accounts for the normalized receipt")),
+    pytest.param("next step", "enter", True, True, False, id="both-recorded", marks=pytest.mark.variant(
         "a record for each of them is a receipt for the second")),
 ])
 def test_an_earlier_message_with_the_same_words_taken_in_late_is_not_this_one(  # noqa: F811
-        db, pane, rollout, stopped_at, both, delivered, typed_again):
+        db, pane, rollout, earlier, stopped_at, both, delivered, typed_again):
     db.set_status("c1", "processing")
-    first = db.enqueue("c1", "next step", None)
+    first = db.enqueue("c1", earlier, None)
     assert agents.flush(db, "c1") is True and db.message_delivered(first)   # Codex holds it for its turn
     if stopped_at == "enter":
         second = _stuck(db, pane)
@@ -167,12 +169,13 @@ def test_an_earlier_message_with_the_same_words_taken_in_late_is_not_this_one(  
         pane.after[stopped_at] = lambda: setattr(pane, "typed_at", pane.typed_at + 100)
         agents.flush(db, "c1")
     assert pane.draft and not db.message_delivered(second)
-    for _ in range(1 + both):
+    rollout(LEAD + earlier)
+    if both:
         rollout(LEAD + "next step")
     _person_empties(pane)
     _turn_ends(db, LEAD + "next step")
     assert db.message_delivered(second) is delivered and db.pending_count("c1") == 0
-    assert pane.submitted == [LEAD + "next step"] * (1 + typed_again)
+    assert pane.submitted == [LEAD + earlier] + [LEAD + "next step"] * typed_again
 
 
 @pytest.mark.parametrize("working", [

@@ -6468,6 +6468,8 @@ def _live_dialog(provider, screen: str) -> bool:
     plain, styled = prompt_answer.plain(screen).splitlines(), screen.splitlines()
     start, end = provider._draft_bounds(screen, plain)
     if len(plain) == len(styled) and 0 <= start < end <= len(styled):
+        if isinstance(provider, providers.Codex) and provider.MENU_CHOICE.match(plain[start]):
+            return provider.screen_state(screen) == "waiting"
         # The draft's words blanked in place, its prompt mark and the layout
         # kept: what it quotes isn't on screen as a menu.
         rows = [*styled[:start], "› ", *([""] * (end - start - 1)), *styled[end:]]
@@ -6541,9 +6543,14 @@ def _recorded_input(db: DB, agent: Agent, state: dict) -> bool | None:
     if path is None or since is None:
         return None
     typed = " ".join(_typed_text(state).split())
+    body = " ".join(state["body"].split())
+    # Filter on one word in SQL so a spacing variation cannot hide a twin.
+    word = max(body.split(), key=len, default="")
     others, twins = set(), []   # brindle's other messages with its body; when those that read the same were sent
     for r in db.conn.execute("SELECT sender_id, body, created_at, delivered_at, held FROM inbox WHERE agent_id=? "
-                             "AND id<>? AND instr(body, ?)>0", (agent.id, state["message_id"], state["body"])):
+                             "AND id<>? AND instr(body, ?)>0", (agent.id, state["message_id"], word)):
+        if body not in " ".join(r["body"].split()):
+            continue
         text = " ".join(_typed_text({"lead": message_lead(db, agent, r["sender_id"]), "body": r["body"]}).split())
         others.add(text)
         if text == typed and (r["held"] == 2 or (r["delivered_at"] is not None and r["held"] != 1)):

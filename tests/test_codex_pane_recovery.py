@@ -277,6 +277,8 @@ def test_a_lead_left_with_the_cursor_moved_is_not_resumed(db, pane, monkeypatch)
 
 @pytest.mark.parametrize("when", [
     pytest.param("body", marks=pytest.mark.variant("an approval raised once the body is in must not take Enter")),
+    pytest.param("body-with-footer", marks=pytest.mark.variant(
+        "a numbered approval with a shortcuts footer must still hold Enter")),
     pytest.param("receipt", marks=pytest.mark.variant(
         "an approval raised while the Enter receipt write waits must not take the key either")),
 ])
@@ -284,8 +286,9 @@ def test_an_approval_raised_before_enter_takes_no_key(db, pane, monkeypatch, whe
     pane.transcript = ANSWERED
     db.set_status("c1", "processing")
     message = db.enqueue("c1", "next step", None)
-    if when == "body":
-        pane.after["body"] = lambda: setattr(pane, "dialog", APPROVAL)
+    if when.startswith("body"):
+        dialog = APPROVAL + ("  ? for shortcuts\n" if when == "body-with-footer" else "")
+        pane.after["body"] = lambda: setattr(pane, "dialog", dialog)
     else:
         record = db.record_pane_delivery
 

@@ -3530,6 +3530,7 @@ class Codex(Provider):
                           r"|grant these permissions|send input to (?:the existing )?terminal)")
     ANSI_SGR = re.compile(r"\x1b\[([0-9;]*)m")
     INPUT_LINE = re.compile(r"^[ \t]*›(.*)$")
+    MENU_CHOICE = re.compile(r"^[ \t]*›[ \t]*\d+[.)][ \t]")
     FOOTER = re.compile(r"^[ \t]*(?:(?:← for agents · )?\? for shortcuts|\d+% context left)")
     MODEL_PATH = re.compile(r"^[ \t]*[^·\n]+ · (?:~/|/|[A-Za-z]:[\\/])")
     WARNING_ROW = re.compile(r"^\s*⚠\s+\d+ warnings? · f2 to view\s*$")
@@ -3587,7 +3588,7 @@ class Codex(Provider):
         approval, even if a shortcuts footer is visible below it."""
         rows = self.ANSI_SGR.sub("", screen).splitlines()
         start, end = self._composer_bounds(rows, screen.splitlines())
-        composer = start >= 0 and end < len(rows) and not re.match(r"^[ \t]*›[ \t]*\d+[.)][ \t]", rows[start])
+        composer = start >= 0 and end < len(rows) and not self.MENU_CHOICE.match(rows[start])
         return rows[start:] if composer else rows
 
     def paste_blocked(self, screen: str, interactive: bool) -> str | None:
