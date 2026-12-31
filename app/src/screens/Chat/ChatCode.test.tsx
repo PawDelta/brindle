@@ -79,6 +79,12 @@ it("edits an attached draft and sends the replacement as a normal file", async (
   expect(reopenedLanguage.disabled).toBe(true);
   const code = within(reopened).getByRole("textbox", { name: "Code" });
   expect(code.textContent).toBe('print("before")');
+  // A changed name is work too: closing asks first.
+  const reopenedName = within(reopened).getByRole<HTMLInputElement>("textbox", { name: "File name" });
+  fireEvent.change(reopenedName, { target: { value: "other.py" } });
+  fireEvent.keyDown(reopenedName, { key: "Escape" });
+  fireEvent.click(within(reopened).getByRole("button", { name: "Keep editing" }));
+  fireEvent.change(reopenedName, { target: { value: "cafe.py" } });
   replace(code, 'print("café")');
   await act(async () => { fireEvent.click(within(reopened).getByRole("button", { name: "Attach" })); });
   const send = await screen.findByRole("button", { name: "Send" });

@@ -10,7 +10,7 @@ export function chatPreview(source: string) {
   const marker = String.fromCodePoint(point);
   const held = new RegExp(`${marker}(\\d+)${marker}`, "g");   // a block between two stray backticks
   const protect = (text: string) => `${marker}${code.push(text.replace(held, (_, n) => code[Number(n)])) - 1}${marker}`;
-  const lines = source.split(/(?<=\n)/);
+  const lines = source.split(/(?<=\n|\r(?!\n))/);
   // A search snippet can begin inside a block, after a "…". A first fence that names no language may then be
   // that block's end or another's start, so the snippet stays as it was written.
   const first = source.startsWith("…") ? lines.find((line) => FENCE.test(line)) : undefined;
@@ -22,7 +22,7 @@ export function chatPreview(source: string) {
       protectedSource += lines[i];
       continue;
     }
-    protectedSource += `\n${protect(lines.slice(i + 1, end).join(""))}${lines[end]?.endsWith("\n") ? "\n" : ""}`;
+    protectedSource += `\n${protect(lines.slice(i + 1, end).join(""))}${/[\r\n]$/.test(lines[end] ?? "") ? "\n" : ""}`;
     i = end;
   }
   const parts = chatPlainText(protectedSource, protect).split(marker)

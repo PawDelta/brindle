@@ -56,6 +56,7 @@ it.each([
   ["see\n~~~\n**kept** @ana", "**kept** @ana"],
   ["type ` first\n```\n**kept**\n```\nthen ` again", "**kept**"],
   ["```python example\n**kept** @ana\n````\n_after_", "**kept** @ana"],
+  ["~~~\r**kept**\r~~~\r_after_", "**kept**"],
 ])("keeps the code of a preview that ends inside it, or has stray backticks around it (%j)", (source, code) => {
   const preview = chatPreview(source);
   expect(preview.text).toContain(code);

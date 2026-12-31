@@ -42,6 +42,8 @@ export default function CodeEditor({ initial, onAttach, onClose }: {
   const inferred = terraform(typedName) ? "Terraform" : filenameLanguage(typedName)?.name;
   const language = inferred ?? selected;
   const outgoingName = codeFileName(name, language);
+  const attachedAs = `${outgoingName}\n${language}`;
+  const [openedAs] = useState(attachedAs);
   const [search, setSearch] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -108,7 +110,8 @@ export default function CodeEditor({ initial, onAttach, onClose }: {
 
   const close = () => {
     if (saving) return;
-    if ((editor.current?.state.doc.toString() ?? "") !== (initial?.text ?? "")) setConfirm(true);
+    const renamed = hasCode && attachedAs !== openedAs;
+    if (renamed || (editor.current?.state.doc.toString() ?? "") !== (initial?.text ?? "")) setConfirm(true);
     else onClose();
   };
   const save = async () => {
