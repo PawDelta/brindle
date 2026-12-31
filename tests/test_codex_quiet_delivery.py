@@ -58,3 +58,30 @@ def test_codex_arrival_and_turn_end_share_one_notice(db, repo, monkeypatch):
     turn_end()
     assert len(pasted) == 5
     assert [m.id for m in db.read_held("boss")] == [lost]
+
+
+def test_a_goal_session_left_with_unread_mail_is_still_woken(db, repo, monkeypatch):
+    from brindle import autopilot
+
+    ws = workspaces.adopt_root(db, str(repo))
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "codex", None, "interactive", "idle", "@0", None, now))
+    db.add_autopilot("boss")
+    autopilot.set_goal(db, "boss", "Ship it", [("First", None, None)])
+    monkeypatch.setattr(agents, "pulls_messages", REAL_PULLS)
+    monkeypatch.setattr(agents, "is_alive", lambda *a, **k: True)
+    monkeypatch.setattr(quota, "refresh_codex", lambda: False)
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: "")
+    pasted = []
+    monkeypatch.setattr(tmux, "paste", lambda target, body, **k: pasted.append(body))
+
+    def turn_end():
+        agents.handle_hook(db, "boss", "codex-notify", {"type": "agent-turn-complete"})
+
+    agents.send_message(db, "boss", "Report", sender_id="worker")
+    turn_end()      # the arrival notice went unread: the turn-end reminder
+    turn_end()      # again within its interval: no reminder, so the goal's nudge wakes it
+    # Typed in, or queued for the composer: either way, something will wake it.
+    assert db.unread_count("boss")
+    assert db.outstanding("boss", autopilot.NUDGE_HEAD) or any(autopilot.NUDGE_HEAD in b for b in pasted)
