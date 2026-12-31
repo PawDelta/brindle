@@ -273,3 +273,26 @@ def test_a_lead_left_with_the_cursor_moved_is_not_resumed(db, pane, monkeypatch)
     assert pane.draft == LEAD and pane.submitted == [] and not db.message_delivered(message)
     pane.back = 0
     _delivers(db, pane, message)
+
+
+@pytest.mark.parametrize("when", [
+    pytest.param("body", marks=pytest.mark.variant("an approval raised once the body is in must not take Enter")),
+    pytest.param("receipt", marks=pytest.mark.variant(
+        "an approval raised while the Enter receipt write waits must not take the key either")),
+])
+def test_an_approval_raised_before_enter_takes_no_key(db, pane, monkeypatch, when):
+    pane.transcript = ANSWERED
+    db.set_status("c1", "processing")
+    message = db.enqueue("c1", "next step", None)
+    if when == "body":
+        pane.after["body"] = lambda: setattr(pane, "dialog", APPROVAL)
+    else:
+        record = db.record_pane_delivery
+
+        def slow_record(message_id, agent_id, state, **kwargs):
+            if json.loads(state).get("entered"):
+                pane.dialog = APPROVAL
+            return record(message_id, agent_id, state, **kwargs)
+        monkeypatch.setattr(db, "record_pane_delivery", slow_record)
+    agents.flush(db, "c1")
+    assert pane.submitted == [] and pane.dialog and not db.message_delivered(message)

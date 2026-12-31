@@ -6270,6 +6270,12 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
             # The pane or sign-in can change while the chat transaction waits for its locks.
             with dispatch():
                 current()
+        if write and state["stage"] == "body" and (message_id is not None or confirm):
+            # Last, right before Enter, in either mode: a dialog the CLI raised
+            # since the body went in (an approval mid-turn) would take the key.
+            screen = tmux.capture(fresh.tmux_window, lines=200, escapes=True, server=server_of(fresh))
+            if get_provider(fresh.provider).screen_state(screen) == "waiting":
+                raise _PasteBlocked
 
     def record(**fields):
         # Merged into the mark as hooks left it (db.record_pane_delivery), and
