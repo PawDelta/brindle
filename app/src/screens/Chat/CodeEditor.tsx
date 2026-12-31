@@ -24,6 +24,7 @@ const highlighting = StateField.define<DecorationSet>({
 });
 const editorTheme = EditorView.theme({
   "&": { fontFamily: "var(--mono)", fontSize: "13px", color: "var(--ink)" },
+  "&.cm-focused": { outline: "1px solid var(--ink-3)" },
   ".cm-content, .cm-gutter": { minHeight: "8rem" },
   ".cm-scroller": { maxHeight: "26vh", overflow: "auto", fontFamily: "inherit" },
   ".cm-gutters": { backgroundColor: "var(--surface-2)", color: "var(--ink-3)", borderColor: "var(--line)" },
