@@ -14,7 +14,7 @@ export const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|!\[([^\]]*)\]\(([^)\s]*)[^)]*\)
 
 const CHAT_INLINE = new RegExp(INLINE.source.replace(
   String.raw`\[([^\]]+)\]\(([^)\s]*)[^)]*\)`,
-  String.raw`\[([^\]\n]+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)`,
+  String.raw`\[((?:[^[\]\n]|\[[^[\]\n]*\])+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)`,
 )
   + String.raw`|<u>(?<underline>[\s\S]+?)</u>|(?<html><\/?[a-z][\w-]*(?:[ \t][^<>\n]*?)?[ \t]*\/?>)|(?<bare>(?<![\w@])(?:[a-z][a-z0-9+.-]*:\/\/|mailto:|www\.)[^\s<>"\x60]+)`, "gi");
 

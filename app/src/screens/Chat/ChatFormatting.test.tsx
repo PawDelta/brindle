@@ -82,6 +82,21 @@ it("consumes the link shortcut in the field with the toolbar closed", () => {
   }
 });
 
+it.each([
+  ["see [draft]", "see [draft]"],
+  ["two\nlines", "two lines"],
+  ["1] first", "1) first"],
+])("links %j so that it shows as a link", (picked, shown) => {
+  render(<Draft initial={picked} />);
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+  box.setSelectionRange(0, picked.length);
+  fireEvent.keyDown(box, { key: "k", ctrlKey: true });
+  render(<ChatProse text={box.value.replace("https://", "https://example.com")} />);
+  expect(screen.getByRole("link").textContent).toBe(shown);
+  fireEvent.keyDown(box, { key: "k", ctrlKey: true });
+  expect(box.value).toBe(shown);
+});
+
 it("continues a numbered list and exits on an empty item", () => {
   render(<Draft initial="3. third" />);
   const box = screen.getByRole<HTMLTextAreaElement>("textbox");
