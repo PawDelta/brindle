@@ -54,12 +54,21 @@ it.each([
 it.each([
   ["see\n~~~\n**kept** @ana", "**kept** @ana"],
   ["type ` first\n```\n**kept**\n```\nthen ` again", "**kept**"],
+  ["```python example\n**kept** @ana\n````\n_after_", "**kept** @ana"],
 ])("keeps the code of a preview that ends inside it, or has stray backticks around it (%j)", (source, code) => {
   const preview = chatPreview(source);
   expect(preview.text).toContain(code);
   expect(preview.text).not.toMatch(/[\u{F0000}-\u{FFFFD}]/u);
   const { container } = render(<>{preview.render((text, inCode) => inCode ? <code>{text}</code> : text)}</>);
   expect(container.querySelector("code")?.textContent).toContain(code);
+  expect(preview.text).not.toContain("_after_");   // prose again once the block has ended
+});
+
+it("shows a line that has its own closing backticks as text", () => {
+  const { container } = render(<ChatProse text={"```npm test``` fails\non main"} />);
+  expect(container.textContent).toContain("fails");
+  expect(container.textContent).toContain("on main");
+  expect(container.querySelector("pre")).toBeNull();
 });
 
 it("renders sent emoji art beside mentions and links and leaves code as Unicode", async () => {

@@ -1,7 +1,7 @@
 import { ALargeSmall, Bold, Italic, Link, List, ListOrdered, Maximize2, Minimize2, Underline } from "lucide-react";
 import { Fragment, type KeyboardEvent } from "react";
 import { shortcut } from "../../lib/platform";
-import { FENCE, linkLabel } from "../Knowledge/Markdown";
+import { fenceEnd, linkLabel } from "../Knowledge/Markdown";
 
 const BUTTONS = [
   { command: "bold", label: "Bold", key: "b", Icon: Bold },
@@ -72,12 +72,13 @@ const lineEnd = (text: string, at: number) => {
 
 /* Whether the line that starts at `start` is inside a fenced block. */
 function inFence(text: string, start: number): boolean {
-  let fence: string | undefined;
-  for (const line of text.slice(0, start).split("\n")) {
-    if (!fence) fence = FENCE.exec(line)?.[1];
-    else if (line.trim().startsWith(fence)) fence = undefined;
+  const lines = text.slice(0, start).split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const end = fenceEnd(lines, i);
+    if (end === lines.length) return true;
+    i = end ?? i;
   }
-  return !!fence;
+  return false;
 }
 
 export function continueList(text: string, from: number, to: number): ChatFormatEdit | undefined {

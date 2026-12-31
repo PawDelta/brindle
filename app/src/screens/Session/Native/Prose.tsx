@@ -3,7 +3,7 @@
    React elements only. Chat opts into underline and links opened outside the app. */
 
 import { Fragment, type ReactNode } from "react";
-import { BULLET, FENCE, HEADING, NUMBERED, RULE, inline } from "../../Knowledge/Markdown";
+import { BULLET, FENCE, HEADING, NUMBERED, RULE, fenceEnd, inline } from "../../Knowledge/Markdown";
 
 /* Inline code sits with 15px prose at 13px, on a 4px radius. */
 export const code = "rounded-[4px] bg-[color-mix(in_srgb,var(--surface-2)_80%,transparent)] px-1 py-px font-mono text-[13px] text-ink";
@@ -33,13 +33,12 @@ export function Prose({ text, tail, renderText, renderCode, compact = false, ope
       i++;
       continue;
     }
-    const fence = FENCE.exec(line);
-    if (fence) {
-      const body: string[] = [];
-      for (i++; i < lines.length && !lines[i].trim().startsWith(fence[1]); i++) body.push(lines[i]);
-      i++;
+    const closes = fenceEnd(lines, i);
+    if (closes !== undefined) {
+      const body = lines.slice(i + 1, closes);
+      i = closes + 1;
       blocks.push(
-        renderCode?.(body.join("\n"), line.slice(fence[0].length).trim().split(/\s+/)[0], key()) ??
+        renderCode?.(body.join("\n"), line.trim().slice(3).trim().split(/\s+/)[0], key()) ??
         <pre key={key()} className="overflow-x-auto rounded-ctl bg-field px-3 py-2 font-mono text-[12.5px] leading-[20px] text-ink">
           {body.join("\n")}
         </pre>,

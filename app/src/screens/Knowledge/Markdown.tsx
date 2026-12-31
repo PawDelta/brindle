@@ -135,7 +135,17 @@ const cells = (row: string) =>
 
 /* The block grammar, shared with the design doc's own renderer (Session/Visuals/DocText.tsx). */
 export const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
-export const FENCE = /^\s*(```|~~~)/;
+// Backticks later in the line make it inline code: ```npm test``` fails.
+export const FENCE = /^\s*(```(?!.*[^`].*`)|~~~)/;
+
+/* Where the code block that line `i` opens closes: that line, or the end when nothing closes it. None: it opens none. */
+export function fenceEnd(lines: string[], i: number): number | undefined {
+  const fence = FENCE.exec(lines[i])?.[1];
+  if (!fence) return;
+  let end = i + 1;
+  while (end < lines.length && !lines[end].trim().startsWith(fence)) end++;
+  return end;
+}
 export const BULLET = /^\s*[-*+]\s+(.*)$/;
 export const NUMBERED = /^\s*\d+[.)]\s+(.*)$/;
 export const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
