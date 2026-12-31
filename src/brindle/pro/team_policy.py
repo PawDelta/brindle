@@ -1358,7 +1358,7 @@ def native_kind(api: str | None, base_url: str | None, managed_endpoint: str | N
     """Which of NATIVE_KINDS a native profile with ``api`` and ``base_url`` is, as
     launched (after managed_models.apply_profile). ``managed_endpoint``: the
     endpoint the org's managed routing gives native profiles, which is hosted."""
-    from brindle.native import cloud, serve
+    from brindle.native import catalog, cloud, serve
     from brindle.worker_models import OPENROUTER_URL
 
     if not base_url or (managed_endpoint and base_url.rstrip("/") == managed_endpoint.rstrip("/")):
@@ -1367,7 +1367,8 @@ def native_kind(api: str | None, base_url: str | None, managed_endpoint: str | N
         return HOSTED_API
     if serve.is_llama(base_url):
         return LOCAL_RUNTIME
-    if urlsplit(base_url).hostname in (urlsplit(OPENROUTER_URL).hostname, "api.openai.com", "api.anthropic.com"):
+    host = urlsplit(base_url).hostname
+    if host in {urlsplit(url).hostname for url in (*catalog.DEFAULT_BASE_URLS.values(), OPENROUTER_URL)}:
         return HOSTED_API
     return OWN_SERVER
 

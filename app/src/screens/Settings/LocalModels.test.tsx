@@ -439,26 +439,37 @@ it("starts an own model file even before the engine is installed", async () => {
   await waitFor(() => expect(item.getByRole("button", { name: "Stop" })).toBeTruthy());
 });
 
-it("identifies the own file and shows its model file id with a copy button", async () => {
+it("chooses and identifies an own file when policy allows only its digest", async () => {
+  let path: string | null = null;
   let fileId: string | null = null;
+  let running = false;
+  const refusal = { code: "policy", reason: "Not allowed" };
   const writeText = vi.fn(async () => undefined);
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   const client = {
-    localRuntime: async () => ({ offer: { id: "offer", model: "custom-gguf", custom: true, size: 1024 }, refusal: null, engine: true, installed: true, running: false, routing: {}, job: null }),
-    localRuntimeModels: async () => ({ models: [{ name: "custom-gguf", size: 1024, min_memory_gb: 0, fits: true, installed: true, on_disk: 1024, in_use: false, sizes: ["light"], assigned: [], running: false, file_id: fileId }] }),
-    localRuntimeSettings: async () => ({ model_path: "/models/own.gguf" }),
+    localRuntime: async () => ({ offer: fileId ? { id: "offer", model: "custom-gguf", custom: true, size: 1024 } : null, refusal: fileId ? null : refusal, engine: false, running: false, routing: {}, job: null }),
+    localRuntimeModels: async () => ({ models: path ? [{ name: "custom-gguf", size: 1024, min_memory_gb: 0, fits: true, installed: false, on_disk: 1024, in_use: false, sizes: ["light"], assigned: [], running, file_id: fileId, refused: fileId ? null : refusal.reason }] : [] }),
+    localRuntimeSettings: async () => ({ model_path: path }),
+    saveLocalRuntimeSettings: async (value: { model_path: string }) => { path = value.model_path; return value; },
     localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
     startLocalIdentify: async () => { fileId = "gguf-abc"; return { id: "identify", kind: "identify", model: "custom-gguf", phase: "verify", state: "done", file_id: fileId }; },
+    startLocalSetup: async () => { running = true; return { state: "done" }; },
   } as unknown as DaemonClient;
   render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
-  fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
-  const item = within(document.querySelector('[data-model="custom-gguf"]') as HTMLElement);
+  fireEvent.click(await screen.findByRole("button", { name: "Set up" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Choose file…" }));
+  const identify = await screen.findByRole("button", { name: "Identify file" });
+  const item = within(identify.closest('[data-model="custom-gguf"]') as HTMLElement);
+  expect(item.queryByRole("button", { name: "Start" })).toBeNull();
+  expect(item.queryByRole("checkbox", { name: "light" })).toBeNull();
   expect(item.queryByRole("button", { name: "Copy" })).toBeNull();
-  fireEvent.click(await item.findByRole("button", { name: "Identify file" }));
+  fireEvent.click(identify);
   await waitFor(() => expect(document.querySelector('[data-file-id="gguf-abc"]')).toBeTruthy());
   expect(item.queryByRole("button", { name: "Identify file" })).toBeNull();
   fireEvent.click(item.getByRole("button", { name: "Copy" }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("gguf-abc"));
+  fireEvent.click(await item.findByRole("button", { name: "Start" }));
+  await waitFor(() => expect((item.getByRole("checkbox", { name: "light" }) as HTMLInputElement).disabled).toBe(false));
 });
 
 // The whole runtime refused by policy, or its settings broken (which leaves them configurable) while the file is refused.

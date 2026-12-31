@@ -1146,6 +1146,19 @@ def test_removal_deletes_only_the_confirmed_files(machine, monkeypatch):
     assert not path.exists() and not local_models.runtime_status().removable
 
 
+def test_unsupported_runtime_does_not_identify_or_look_up_a_file(repo, monkeypatch):
+    weights = repo / "mine.gguf"
+    weights.write_bytes(b"weights")
+    config.set_user("local_runtime_model_path", str(weights))
+    monkeypatch.setattr(runtime, "supported", lambda: False)
+    monkeypatch.setattr(runtime, "_root", lambda: pytest.fail("accessed runtime records"))
+    assert runtime.model_file_id(weights) is None
+    assert refused(local_models.start_identify) == "unsupported"
+    with pytest.raises(RuntimeError):
+        runtime.register_model_file(weights)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
 @pytest.mark.parametrize("cancel_before_commit", [False, True], ids=["commit", "cancel"])
 def test_the_identify_job_returns_the_own_files_id_and_the_row_shows_it(repo, machine, cancel_before_commit):
     weights, adapter = repo / "mine.gguf", repo / "adapter.gguf"
