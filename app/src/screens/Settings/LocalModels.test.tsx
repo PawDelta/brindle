@@ -192,20 +192,18 @@ it("downloads, starts and assigns a model through the runtime panel", async () =
   render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo="/project" /></StoreContext.Provider>);
   fireEvent.click(await screen.findByRole("button", { name: "Set up" }));
   const item = () => within(document.querySelector('[data-model="example"]') as HTMLElement);
-  fireEvent.click(item().getByRole("button", { name: "Download" }));
-  fireEvent.click(item().getByRole("button", { name: "Confirm download" }));
-  await waitFor(() => expect(item().getByRole("button", { name: "Start" })).toBeTruthy());
-  fireEvent.click(item().getByRole("button", { name: "Start" }));
-  await waitFor(() => expect(item().getByRole("button", { name: "Stop" })).toBeTruthy());
+  fireEvent.click(await item().findByRole("button", { name: "Download" }));
+  // Flush the action's reads and the offer effect before using the next control.
+  await act(async () => { fireEvent.click(item().getByRole("button", { name: "Confirm download" })); });
+  await act(async () => { fireEvent.click(item().getByRole("button", { name: "Start" })); });
+  expect(item().getByRole("button", { name: "Stop" })).toBeTruthy();
   expect(item().queryByRole("status")).toBeNull();
   const light = () => item().getByLabelText("light") as HTMLInputElement;
-  await waitFor(() => expect(light().disabled).toBe(false));
-  fireEvent.click(light());
-  await waitFor(() => expect(light().checked).toBe(true));
+  await act(async () => { fireEvent.click(light()); });
+  expect(light().checked).toBe(true);
   expect(assigned).toEqual(["light"]);
-  await waitFor(() => expect(light().disabled).toBe(false));
-  fireEvent.click(light());
-  await waitFor(() => expect(assigned).toEqual([]));
+  await act(async () => { fireEvent.click(light()); });
+  expect(assigned).toEqual([]);
 });
 
 it("keeps newer job progress when the initial job read returns late", async () => {
