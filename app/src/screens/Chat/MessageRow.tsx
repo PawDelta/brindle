@@ -27,6 +27,7 @@ import { SourcesLink } from "./Sources";
 import { WorkRequestCard } from "./WorkRequest";
 import { RuleSuggestion } from "./RuleSuggestion";   // r2
 import { ProposalCard } from "../Library/ProposalCard";   // UC-84
+import { useMessageReactions } from "./Reactions";
 
 export interface MessageRowProps {
   message: ChatPostDTO;
@@ -246,10 +247,12 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
   }
 
   const reply = onReply && !message.root && !message.replies ? onReply : undefined;
+  const { quickActions, reactionFooter } = useMessageReactions(message, me);
   const edit = mine && onEdit && SAID.has(kind);
   const remove = mine && onDelete;
-  const actions = !message.deleted && editing === null && (reply || edit || remove) && (
+  const actions = !message.deleted && editing === null && (quickActions || reply || edit || remove) && (
     <div className={`absolute right-0 -top-3.5 z-10 flex max-w-full flex-wrap items-center gap-1 rounded-ctl border border-line-strong bg-surface p-[3px] text-xs shadow-md ${confirming ? "" : "pointer-events-none opacity-0 group-hover/message:pointer-events-auto group-hover/message:opacity-100 group-focus-within/message:pointer-events-auto group-focus-within/message:opacity-100"}`}>
+      {quickActions}
       {reply && <button type="button" data-thread-trigger className={`${quiet} min-h-5 px-1.5 py-0.5 text-xs`} onClick={(e) => reply(e.currentTarget)}>Reply</button>}
       {edit && <button type="button" className={`${quiet} min-h-5 px-1.5 py-0.5 text-xs`} onClick={(e) => {
         const text = message.text ?? "";
@@ -314,6 +317,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
         {passed}
         {announced}
         {notices}
+        {reactionFooter}
         {footer}
       </div>
       {actions}
