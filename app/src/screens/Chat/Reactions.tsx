@@ -101,7 +101,7 @@ export function ChatReactions({ client, conv, children }: { client: DaemonClient
             reactions: answer.reactions ?? [], emoji, sub: account.sub, on: intent.on });
         } catch (error) {
           saved = undefined;
-          if (writes.intents.get(id)?.on === intent.on) {
+          if (writes.intents.get(id) === intent) {   // no click since
             if (current()) setNotice({ key, text: error instanceof DaemonError && error.code === "reaction_limit"
               ? "This message has reached its reaction limit." : "Couldn’t update the reaction." });
             break;

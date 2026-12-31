@@ -148,6 +148,18 @@ it.each(["leaving the channel", "a lost reply"])("sends an undo clicked during t
   expect((await read()).reactions).toEqual([thumbs]);
 });
 
+it("sends the last of three clicks when the write of the first never arrived", async () => {
+  const { client, read } = await setup();
+  let fail!: () => void;
+  vi.spyOn(client, "chatReact").mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject(new Error("offline")); }));
+  fireEvent.click(quick());
+  fireEvent.click(chip("👍"));
+  fireEvent.click(chip("👍"));
+  await act(async () => { fail(); });
+  await act(async () => {});
+  expect((await read()).reactions?.[0]).toMatchObject({ count: 2, me: true });
+});
+
 it("shows an archived channel's reactions without letting them change", async () => {
   await setup({ archived: true });
   expect((chip("👍") as HTMLButtonElement).disabled).toBe(true);
