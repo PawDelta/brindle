@@ -362,3 +362,42 @@ def test_an_approval_with_its_footer_still_drawn_takes_no_enter(db, pane):
     pane.after["body"] = lambda: setattr(pane, "dialog", APPROVAL + "\n" + FOOTER)
     agents.flush(db, "c1")
     assert pane.submitted == [] and pane.dialog and not db.message_delivered(message)
+
+
+@pytest.mark.variant("a narrow pane wraps the approval's heading across rows: still a live menu")
+def test_an_approval_with_a_wrapped_heading_takes_no_enter(db, pane):
+    message = db.enqueue("c1", "next step", None)
+    wrapped = APPROVAL.replace("run the following", "run the\n  following", 1)
+    pane.after["body"] = lambda: setattr(pane, "dialog", wrapped)
+    agents.flush(db, "c1")
+    assert pane.submitted == [] and pane.dialog and not db.message_delivered(message)
+
+
+@pytest.mark.variant("a quoted approval left in the composer by an ignored Enter is resumed, not stalled")
+def test_a_message_quoting_an_approval_whose_enter_was_ignored_goes_in_later(db, pane):
+    body = "Would you like to run the following command?\n1. Yes, proceed (y)\nPress enter to confirm or esc to cancel"
+    message = db.enqueue("c1", body, None)
+    pane.ignores_enter = True
+    agents.flush(db, "c1")
+    pane.ignores_enter = False
+    assert not db.message_delivered(message)
+    assert agents.flush(db, "c1") is True
+    assert pane.submitted == [LEAD + body] and db.message_delivered(message)
+
+
+@pytest.mark.variant("a worker's pane moves while its lead is awaited: the body never goes to the old one")
+def test_a_worker_pane_move_while_its_lead_draws_sends_no_body(db, pane, monkeypatch):
+    db.update_agent("c1", mode="assign")
+    message = db.enqueue("c1", "next step", None)
+    real, moved = agents._lead_drawn, []
+
+    def moving(*args, **kwargs):
+        seen = real(*args, **kwargs)
+        if not moved:
+            moved.append(True)
+            db.update_agent("c1", tmux_window="@9")
+        return seen
+
+    monkeypatch.setattr(agents, "_lead_drawn", moving)
+    agents.flush(db, "c1")
+    assert moved and pane.draft == LEAD and pane.submitted == [] and not db.message_delivered(message)

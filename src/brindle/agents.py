@@ -6281,6 +6281,12 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
                 baseline[0] = _pane_input(fresh)
             elif state["stage"] == "lead" and resume is None:
                 drawn[0] = _lead_drawn(fresh, state)
+                fresh = current()   # that wait and capture can span a pane or sign-in change
+            elif state["stage"] == "body" and drawn[0]:
+                # Before Enter: an empty composer after it proves the message
+                # went in only if all of it was seen there, not the lead alone.
+                drawn[0] = _partial_composer(fresh, state, "body", untouched=True)
+                fresh = current()
         if resume is not None and state["stage"] == resume:
             if not _partial_composer(fresh, state, resume):
                 raise _PasteBlocked
@@ -6393,7 +6399,10 @@ def _live_dialog(provider, screen: str, typed: str) -> bool:
     A live dialog's selected choice can look like a composer; it never holds ``typed``."""
     from brindle import prompt_answer
 
-    if provider.screen_state(screen) != "waiting":
+    def waiting(screen):   # either detector: one joins a heading wrapped across rows
+        return bool(provider.paste_blocked(screen, False)) or provider.screen_state(screen) == "waiting"
+
+    if not waiting(screen):
         return False
     draft = provider.composer_text(screen)
     shown, mine = _squeezed(draft or ""), _squeezed(typed)
@@ -6406,7 +6415,7 @@ def _live_dialog(provider, screen: str, typed: str) -> bool:
         # kept: what it quotes isn't on screen as a menu.
         rows = [*styled[:start], "› ", *([""] * (end - start - 1)), *styled[end:]]
         screen = "\n".join(rows) + ("\n" if screen.endswith("\n") else "")
-    return provider.screen_state(screen) == "waiting"
+    return waiting(screen)
 
 
 def _typed_text(state: dict) -> str:
@@ -6515,7 +6524,7 @@ def _partial_composer(agent: Agent, state: dict, stage: str, untouched: bool = F
     """
     provider = get_provider(agent.provider)
     screen = tmux.capture(agent.tmux_window, lines=200, escapes=True, server=server_of(agent))
-    if provider.paste_blocked(screen, False) or provider.screen_state(screen) == "waiting":
+    if _live_dialog(provider, screen, _typed_text(state)):   # a draft quoting one is no dialog
         return False
     draft = provider.composer_text(screen)
     expected = _typed_text(state if stage == "body" else {**state, "body": ""}).rstrip()

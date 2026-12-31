@@ -413,3 +413,12 @@ def test_typing_during_a_resumed_drafts_capture_withholds_enter(db, pane, monkey
     monkeypatch.setattr(agents, "_partial_composer", typed_during)
     agents.flush(db, "c1")
     assert typed and pane.submitted == [] and not db.message_delivered(message)
+
+
+@pytest.mark.variant("a worker's body not drawn yet when Enter goes: an empty composer after it is no receipt")
+def test_a_worker_composer_seen_with_only_the_lead_is_no_receipt(db, pane):  # noqa: F811
+    db.update_agent("c1", mode="assign")
+    message = db.enqueue("c1", "next step", None)
+    pane.after["body"] = lambda: setattr(pane, "draft", LEAD)   # the paste not drawn yet
+    agents.flush(db, "c1")
+    assert not db.message_delivered(message)
