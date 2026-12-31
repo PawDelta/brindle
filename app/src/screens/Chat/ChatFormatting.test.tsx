@@ -35,10 +35,32 @@ it("opens an address with characters the desktop's open_url refuses in their enc
   expect(openExternal).toHaveBeenLastCalledWith("https://example.com/search?q=%7Bname%7D%7Call", undefined);
 });
 
+it.each([
+  ["[https://example.com]", "https://example.com/"],
+  ["[https://example.com/path].", "https://example.com/path"],
+  ["([http://[::1]:8080/a[1]])", "http://[::1]:8080/a[1]"],
+])("links the address alone in %j", (text, href) => {
+  const { container } = render(<ChatProse text={text} />);
+  expect(screen.getByRole("link").getAttribute("href")).toBe(href);
+  expect(container.textContent).toBe(text);
+});
+
 it("reduces live and clipped preview formatting to visible text", () => {
   expect(chatPlainText("…notes](https://example.com) <u>and [the agenda](https://example.com)</u> and [the debrief](https://exa…"))
     .toBe("…notes and the agenda and the debrief…");
+  expect(chatPlainText("__init__.py and __this__.")).toBe("__init__.py and this.");
   expect(chatPlainText("handlers[name](event) [spec](docs/spec.md)")).toBe("handlers[name](event) [spec](docs/spec.md)");
+});
+
+it("leaves a Mac's own Ctrl+K to the text field", () => {
+  const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  render(<Draft initial="words" />);
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+  fireEvent.keyDown(box, { key: "k", ctrlKey: true });
+  expect(box.value).toBe("words");
+  fireEvent.keyDown(box, { key: "k", metaKey: true });
+  expect(box.value).not.toBe("words");
+  platform.mockRestore();
 });
 
 function Draft({ initial = "" }: { initial?: string }) {
@@ -85,7 +107,7 @@ it("consumes the link shortcut in the field with the toolbar closed", () => {
 it.each([
   ["see [draft]", "see [draft]"],
   ["two\nlines", "two lines"],
-  ["1] first", "1) first"],
+  ["1] first", "1] first"],
 ])("links %j so that it shows as a link", (picked, shown) => {
   render(<Draft initial={picked} />);
   const box = screen.getByRole<HTMLTextAreaElement>("textbox");
@@ -95,6 +117,18 @@ it.each([
   expect(screen.getByRole("link").textContent).toBe(shown);
   fireEvent.keyDown(box, { key: "k", ctrlKey: true });
   expect(box.value).toBe(shown);
+});
+
+it("adds bold around italic so that both show, and takes the bold off again", () => {
+  render(<Draft initial="*snake_case*" />);
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+  box.setSelectionRange(0, box.value.length);
+  fireEvent.keyDown(box, { key: "b", ctrlKey: true });
+  const { container } = render(<ChatProse text={box.value} />);
+  expect(container.querySelector("strong em")?.textContent).toBe("snake_case");
+  expect(container.textContent).toBe("snake_case");
+  fireEvent.keyDown(box, { key: "b", ctrlKey: true });
+  expect(box.value).toBe("*snake_case*");
 });
 
 it("continues a numbered list and exits on an empty item", () => {

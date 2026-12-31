@@ -3,7 +3,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 // @ts-expect-error jsdom ships no types in this project.
 import { JSDOM } from "jsdom";
-import { darkOutlines, familyPeople, flagAliases, hair, handColours, keepColours, ownColours, sark } from "./emoji-exceptions.mjs";
+import { darkOutlines, familyPeople, flagAliases, hair, handColours, keepColours, sark } from "./emoji-exceptions.mjs";
+import { key, originalArt, tones } from "./emoji-original.mjs";
 import { paint } from "./emoji-palette.mjs";
 
 /** @typedef {{ emoji: string, label: string }} ListedEmoji */
@@ -11,8 +12,6 @@ import { paint } from "./emoji-palette.mjs";
 /** @typedef {import("@iconify/types").IconifyJSON & { chars: Record<string, string> }} Source */
 /** @typedef {{ body: string, w: number, h: number }} Tile */
 
-/** @type {{ EMOJI: [string, string, string][] }} */
-const { EMOJI } = await import(new URL("../../design/brindle-emoji/emoji.mjs", import.meta.url).href);
 /** @param {string} path */
 const read = (path) => JSON.parse(readFileSync(new URL("../node_modules/" + path, import.meta.url), "utf8"));
 /** @type {Entry[]} */
@@ -29,13 +28,9 @@ const fluent = source("fluent-emoji-flat", "MIT");
 const noto = source("noto", "Apache-2.0");
 const flags = source("flag", "MIT");
 /** @param {string} emoji */
-const key = (emoji) => emoji.replaceAll("\ufe0f", "");
-/** @param {string} emoji */
 const hex = (emoji) => [...emoji].map((c) => c.codePointAt(0)?.toString(16)).join("-");
-const own = new Map(EMOJI.map(([emoji, , body]) => [key(emoji), body]));
 /** @param {string} body @returns {Tile} */
 const tile = (body, w = 48, h = w) => ({ body, w, h });
-const tones = /[🏻🏼🏽🏾🏿]/gu;
 
 /** @param {Source} set @param {string} emoji */
 function find(set, emoji) {
@@ -95,26 +90,13 @@ function family(members) {
 
 /** @param {string} emoji @param {number} group @param {boolean} isSkin */
 function artwork(emoji, group, isSkin) {
+  const original = originalArt(emoji);
+  if (original) return tile(original);
   const normalized = key(emoji);
   const code = country(normalized);
   if (code) return flag(code);
-  const drawing = own.get(normalized);
-  if (drawing) {
-    let body = drawing;
-    for (const [original, updated] of Object.entries(ownColours.get(normalized) ?? {})) {
-      body = body.replaceAll(original, updated);
-    }
-    return tile(body);
-  }
   const members = normalized === "👪" ? ["👨", "👩", "🧒"] : normalized.split("\u200d");
   if (members.length > 1 && members.every((member) => familyPeople.has(member))) return family(members);
-  const base = own.get(normalized.replace(tones, ""));
-  const toneCode = normalized.match(tones)?.[0]?.codePointAt(0);
-  if (isSkin && base && toneCode !== undefined) {
-    const tone = toneCode - 0x1f3fb;
-    const [light, shade] = handColours[tone];
-    return tile(base.replaceAll("#f7c46c", light).replaceAll("#eda94e", shade));
-  }
   const cp = normalized.codePointAt(0) ?? 0;
   if (normalized.length === 2 && cp >= 0x1f1e6 && cp <= 0x1f1ff) {
     return letterTile(String.fromCharCode(cp - 0x1f1e6 + 65));
@@ -188,6 +170,8 @@ const groups = {};
 const index = {};
 /** @type {Record<string, Record<string, string>>} */
 const variants = {};
+/** @type {{ emoji: string, label: string, art: string, group: number }[]} */
+const originals = [];
 for (const entry of data) {
   const group = entry.group ?? 2;
   for (const item of [entry, ...(entry.skins ?? [])]) {
@@ -197,6 +181,9 @@ for (const entry of data) {
     groups[chunk] ??= {};
     try {
       groups[chunk][normalized] = svg(artwork(item.emoji, group, item !== entry));
+      if (process.argv.includes("--original-sheet") && originalArt(item.emoji)) {
+        originals.push({ ...item, art: groups[chunk][normalized], group });
+      }
     } catch (error) {
       throw new Error(`${item.emoji} (${item.label}): ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
@@ -248,6 +235,60 @@ for (const [name, value] of Object.entries(files)) {
   console.log(`${name}: ${size} bytes, ${gzip} gzip`);
 }
 console.log(`${Object.keys(index).length} emoji: ${bytes} bytes, ${gzipBytes} gzip`);
+
+if (process.argv.includes("--original-sheet")) {
+  /** @param {string} text */
+  const escape = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+  const sheetLabels = new Map([["😪", "drowsy face"], ["😴", "dozing face"]]);
+  const sections = [...new Set(originals.map(item => item.group))].map(group => {
+    const label = ["Smileys", "Hands and gestures", "", "Animals and nature", "Food and drink",
+      "Travel and places", "Activities", "Objects", "Symbols"][group];
+    const cells = originals.filter(item => item.group === group).map(({ emoji, label, art }) => {
+      const caption = escape(sheetLabels.get(emoji) ?? label);
+      return `<figure title="${caption}"><div class="light"><i>${art}</i><i>${art}</i></div><div class="dark"><i>${art}</i><i>${art}</i></div><figcaption>${escape(emoji)} ${caption}</figcaption></figure>`;
+    });
+    return `<section><h2>${label}</h2><div class="grid">\n${cells.join("\n")}\n</div></section>`;
+  });
+  writeFileSync(new URL("../../design/brindle-emoji/sheet-original.html", import.meta.url), `<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Brindle original emoji</title>
+<style>
+body{margin:24px;background:#f4f6f6;color:#25211d;font:14px system-ui}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(164px,1fr));gap:8px}
+figure{margin:0;background:#fff;border-radius:8px;overflow:hidden}
+figure div{display:inline-flex;width:50%;height:50px;align-items:center;justify-content:center;gap:4px}
+.light{background:#f4f6f6}.dark{background:#0b110e}
+i{display:block;width:44px;height:44px}i+i{width:20px;height:20px}
+svg{display:block;width:100%;height:100%}figcaption{padding:4px 8px;font-size:12px}
+</style>
+<h1>Brindle original emoji</h1>
+<p>Each drawing appears at 44px and 20px in light and dark.</p>
+${sections.join("\n")}
+</html>\n`);
+
+  // Rasterize these grids with an SVG renderer for inspection without a browser.
+  const preview = new URL("../node_modules/.cache/brindle-emoji/", import.meta.url);
+  mkdirSync(preview, { recursive: true });
+  const columns = 8;
+  const pageSize = 64;
+  for (let start = 0; start < originals.length; start += pageSize) {
+    const page = originals.slice(start, start + pageSize);
+    const cells = page.map(({ art }, i) => {
+      const x = i % columns * 144;
+      const y = Math.floor(i / columns) * 50;
+      return ["#f4f6f6", "#0b110e"].map((color, theme) => {
+        const left = x + theme * 72;
+        return `<rect x="${left}" y="${y}" width="72" height="50" fill="${color}"/>` +
+          art.replace("<svg ", `<svg x="${left+2}" y="${y+3}" width="44" height="44" `) +
+          art.replace("<svg ", `<svg x="${left+49}" y="${y+15}" width="20" height="20" `);
+      }).join("");
+    });
+    const width = columns * 144;
+    const height = Math.ceil(page.length / columns) * 50;
+    writeFileSync(new URL(`original-${start / pageSize}.svg`, preview),
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${cells.join("")}</svg>`);
+  }
+}
 
 if (process.argv.includes("--sheets")) {
   const sheets = new URL("../node_modules/.cache/brindle-emoji/", import.meta.url);

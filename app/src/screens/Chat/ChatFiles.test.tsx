@@ -75,12 +75,43 @@ it("shows a preview that could not load while offline once chat is back", async 
   expect(chatFileBytes).toHaveBeenCalledTimes(2);   // a preview that is showing is not read again
 });
 
+it("reads an image as its message comes near and lets it go as it leaves, unless it is open", async () => {
+  let near: IntersectionObserverCallback = noop;
+  const revoked = vi.fn();
+  const moves = (isIntersecting: boolean) => act(async () => near([{ isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver));
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(callback: IntersectionObserverCallback) { near = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL() { return "blob:preview"; }
+    static revokeObjectURL = revoked;
+  });
+  const chatFileBytes = vi.fn(async () => new Blob(["bytes"]));
+  await act(async () => { render(<StoreContext.Provider value={accountStore()}>
+    <MessageRow message={{ ...post, files: [{ file: "png", name: "shot.png", type: "image/png" }] }}
+      me="me" client={{ chatFileBytes } as unknown as DaemonClient} navigate={noop} />
+  </StoreContext.Provider>); });
+  expect(chatFileBytes).not.toHaveBeenCalled();
+  await moves(true);
+  fireEvent.click(screen.getByRole("button", { name: "Open shot.png" }));
+  await moves(false);
+  expect(revoked).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" }); });
+  expect(revoked).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("img", { name: "shot.png" })).toBeNull();
+  await moves(true);
+  expect(screen.getByRole("img", { name: "shot.png" })).toBeTruthy();
+});
+
 it("posts the staged names for a file-only draft and hides the duplicate body with a masking note", async () => {
   const store = accountStore();
   const files = [{ file: "one", name: "screen_shot.png" }, { file: "two", name: "notes.txt" }];
   let posted!: ChatPostDTO;
+  let uploads = 0;
   const client = {
-    chatUpload: async (_conv: string, file: { name: string }) => file.name.endsWith(".png") ? files[0] : files[1],
+    chatUpload: async (_conv: string, file: { name: string }) => { uploads++; return file.name.endsWith(".png") ? files[0] : files[1]; },
     chatPost: async (_conv: string, body: { text: string; files: string[]; client_id: string }) => {
       if (!body.text.trim()) throw new Error("Missing message body");
       posted = { ...post, text: body.text + "\n\n(notes.txt: secrets were masked before upload)",
@@ -93,6 +124,10 @@ it("posts the staged names for a file-only draft and hides the duplicate body wi
   });
   const empty = { text: "", files: [], mentions: [], here: false };
   await expect(result.current(empty)).rejects.toThrow();
+  const tooMany = Array.from({ length: 103 }, (_, i) => ({ name: `${i}`.padEnd(160, "x"), data_base64: "YQ==" }));
+  await expect(result.current({ ...empty, files: tooMany })).rejects.toThrow();
+  expect(uploads).toBe(0);
+  await act(async () => { await result.current({ ...empty, files: [{ name: " ", data_base64: "YQ==" }] }); });   // stored as "attachment"
   await act(async () => {
     await result.current({ ...empty, files: ["screen shot.png", "notes.txt"].map((name) => ({ name, data_base64: "YQ==" })) });
   });
@@ -144,6 +179,27 @@ it("drops files onto a channel, thread and DM and sends them from the respective
     { conv: "c", root: 1, files: ["thread.txt"] },
     { conv: "dm", files: ["direct.txt"] },
   ]);
+});
+
+it("holds a message while its screenshot is still shrinking, and keeps the screenshot in that draft", async () => {
+  let decoded: (image: unknown) => void = noop;
+  vi.stubGlobal("createImageBitmap", () => new Promise((done) => { decoded = done; }));
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: noop } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done, type) => done(new Blob(["fit"], { type })));
+  const send = vi.fn();
+  const box = (key: string) => <Composer compact="message" teamChatFiles value="look" onText={noop} onSend={send} placeholder="Message" draftKey={key} />;
+  const { rerender } = render(box("slow"));
+  const screenshot = new File([new Uint8Array(8 * 1024 * 1024 + 1)], "screenshot.jpg", { type: "image/jpeg" });
+  await act(async () => { fireEvent.paste(screen.getByRole("textbox"), { clipboardData: { getData: () => "", files: [screenshot] } }); });
+  await act(async () => { fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" }); });
+  expect(send).not.toHaveBeenCalled();
+  rerender(box("elsewhere"));
+  await act(async () => { decoded({ width: 3000, height: 2000, close: noop }); });
+  expect(screen.queryByTestId("attachment-chip")).toBeNull();
+  rerender(box("slow"));
+  await screen.findByTestId("attachment-chip");
+  await act(async () => { fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" }); });
+  expect(send.mock.calls[0][0].files).toHaveLength(1);
 });
 
 it("fits an oversized screenshot, preserves a small image's bytes, and keeps both when another file is refused", async () => {

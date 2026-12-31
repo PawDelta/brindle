@@ -161,7 +161,7 @@ describe("Chat", () => {
     const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
     try {
       const store = createAppStore();
-      const { client } = fakeChat([message(1, "last message")]);
+      const { client } = fakeChat([message(1, "last message\n\n" + "line\n".repeat(20) + "last line")]);
       store.dispatch({ type: "chat_state", state: await client.chatState() });
       render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
       await screen.findByText("last message");
@@ -175,7 +175,8 @@ describe("Chat", () => {
       const resize = () => act(() => {
         for (const [el, callback] of observed) if (log.contains(el)) callback();
       });
-      // The scroll event from pinning the list can arrive after the card grows again.
+      // The scroll event from pinning the list can arrive after a message expands.
+      fireEvent.click(within(log).getByRole("button", { name: "Show more", expanded: false }));
       height = 500;
       fireEvent.scroll(log);
       expect(mark()).toBe("unread");
@@ -716,7 +717,7 @@ describe("Chat draft_isolation", () => {
 
   it.each([
     ["Message #general", "\ud800"],
-    ["Reply", "a".repeat(16385)],
+    ["Reply", "😀".repeat(4096) + "a"],
   ])("rejects invalid text before staging a file in %s", async (placeholder, draft) => {
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: as("usr_a") });
@@ -735,7 +736,7 @@ describe("Chat draft_isolation", () => {
     expect(input.value).toBe(draft);
     expect(screen.getByTestId("attachment-chip")).toBeTruthy();
 
-    fireEvent.change(input, { target: { value: "😀".repeat(16384) } });
+    fireEvent.change(input, { target: { value: "😀".repeat(4096) } });
     await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
     expect(chatUpload).toHaveBeenCalledTimes(1);
     expect(chatPost).toHaveBeenCalledTimes(1);
@@ -2059,22 +2060,25 @@ describe("Chat screens", () => {
     expect(screen.queryByTestId("library-linked")).toBeNull();        // the next message links nothing
   });
 
-  it("Enter saves an edited message; Shift+Enter and an input method's Enter do not", async () => {
+  it.each([
+    { before: "before", after: "after", shiftKey: false },
+    { before: "before\n\nsecond", after: "after\n\nsecond", shiftKey: true },
+  ])("uses the matching send key when editing $before", async ({ before, after, shiftKey }) => {
     const onEdit = vi.fn(async () => undefined);
-    render(<MessageRow message={{ seq: 2, at: Date.now() / 1000, by: { kind: "person", sub: "u_me", handle: "me2" }, text: "before", kind: "message" }}
+    render(<MessageRow message={{ seq: 2, at: Date.now() / 1000, by: { kind: "person", sub: "u_me", handle: "me2" }, text: before, kind: "message" }}
       me="u_me" onEdit={onEdit} client={{} as DaemonClient} navigate={vi.fn()} />);
     const row = screen.getByTestId("message-row");
     fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
     const box = within(row).getByLabelText<HTMLTextAreaElement>("Edit message");
-    expect(box.selectionStart).toBe("before".length);     // typing goes on from the end
-    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
-    fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+    expect(box.selectionStart).toBe(before.length);
+    expect(fireEvent.keyDown(box, { key: "Enter", shiftKey: !shiftKey })).toBe(true);
+    expect(fireEvent.keyDown(box, { key: "Enter", shiftKey, isComposing: true })).toBe(true);
     fireEvent.change(box, { target: { value: "  " } });
-    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.keyDown(box, { key: "Enter", shiftKey });
     expect(onEdit).not.toHaveBeenCalled();
-    fireEvent.change(box, { target: { value: "after" } });
-    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.change(box, { target: { value: after } });
+    fireEvent.keyDown(box, { key: "Enter", shiftKey });
     await waitFor(() => expect(row.querySelector('[data-state="editing"]')).toBeNull());
-    expect(onEdit.mock.calls).toEqual([["after"]]);
+    expect(onEdit.mock.calls).toEqual([[after]]);
   });
 });

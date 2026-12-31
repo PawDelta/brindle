@@ -12,11 +12,16 @@ import { mono } from "../../components/ui";
 /* `code`, ![alt](src), [text](href), **strong**, *em* or _em_, in that order of precedence. */
 export const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|!\[([^\]]*)\]\(([^)\s]*)[^)]*\)|\[([^\]]+)\]\(([^)\s]*)[^)]*\)|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|\*([^*\s][^*]*?)\*|\b_([^_\s][^_]*?)_\b/g;
 
-const CHAT_INLINE = new RegExp(INLINE.source.replace(
+/* In chat ***both*** is bold around italic, `__init__.py` is a file's name, and a label may hold paired brackets, or any after a \\. */
+const CHAT_INLINE = new RegExp(INLINE.source.replace("__([\\s\\S]+?)__", String.raw`(?<!\w)(?!__\w+__\.\w)__([\s\S]+?)__`).replace(
   String.raw`\[([^\]]+)\]\(([^)\s]*)[^)]*\)`,
-  String.raw`\[((?:[^[\]\n]|\[[^[\]\n]*\])+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)`,
+  String.raw`\[((?:\\[[\]]|[^[\]\\\n]|\\(?![[\]])|\[[^[\]\n]*\])+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)`,
 )
+  .replace(String.raw`\*\*([\s\S]+?)\*\*`, String.raw`\*\*([\s\S]+?)\*\*(?!\*)`)
   + String.raw`|<u>(?<underline>[\s\S]+?)</u>|(?<html><\/?[a-z][\w-]*(?:[ \t][^<>\n]*?)?[ \t]*\/?>)|(?<bare>(?<![\w@])(?:[a-z][a-z0-9+.-]*:\/\/|mailto:|www\.)[^\s<>"\x60]+)`, "gi");
+
+/* A link's label as it reads: a bracket with no pair is written \\[ or \\]. */
+export const linkLabel = (raw: string) => raw.replace(/\\([[\]])/g, "$1");
 
 function chatHref(address: string): string | undefined {
   if (!/^(?:https?:\/\/|www\.|mailto:)/i.test(address) || /[\s<>"\\\x00-\x1f\x7f]/.test(address)) return;
@@ -31,8 +36,9 @@ function chatHref(address: string): string | undefined {
 
 function bareAddress(text: string): string {
   let address = text.replace(/[.,!?;:]+$/, "");
-  let excessClosers = address.split(")").length - address.split("(").length;
-  while (address.endsWith(")") && excessClosers-- > 0) {
+  const unpaired = (open: string, close: string) =>
+    address.endsWith(close) && address.split(close).length > address.split(open).length;
+  while (unpaired("(", ")") || unpaired("[", "]")) {
     address = address.slice(0, -1).replace(/[.,!?;:]+$/, "");
   }
   return address;
@@ -43,7 +49,7 @@ export function chatPlainText(text: string, omitBareUrls = false): string {
   let last = 0;
   for (const m of text.matchAll(CHAT_INLINE)) {
     plain += text.slice(last, m.index);
-    const inner = m[3] ?? m[5] ?? m[7] ?? m[8] ?? m[9] ?? m[10] ?? m.groups?.underline;
+    const inner = m[3] ?? (m[5] === undefined ? undefined : linkLabel(m[5])) ?? m[7] ?? m[8] ?? m[9] ?? m[10] ?? m.groups?.underline;
     if (m[6] !== undefined && !chatHref(m[6])) {
       plain += omitBareUrls ? "[" + m[5] + "] " : m[0];
     } else {
@@ -100,7 +106,7 @@ export function inline(text: string, key = "i", codeClass = `${mono} rounded bg-
     } else if (m.groups?.underline !== undefined) {
       out.push(<u key={k}>{nested(m.groups.underline)}</u>);
     } else if (href) {
-      out.push(link(href, nested(m[5], false, true)));
+      out.push(link(href, nested(linkLabel(m[5]), false, true)));
     } else if (m[6] !== undefined && openChatLink) {
       out.push(renderText("[" + m[5], k), m[0].slice(m[5].length + 1));
     } else if (m[6] !== undefined) {

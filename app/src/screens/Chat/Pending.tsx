@@ -11,6 +11,8 @@ import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { draftIdentity, type ComposerSend } from "../Session/Chat/Composer";
 import { ChatProse } from "./ChatProse";
+import { storedName } from "./chatFiles";
+import { chatBudgetLabel, chatBytesLeft } from "./chatText";
 import { personName, useChatPeople } from "./people";
 
 /* A send's idempotency key: the daemon's outbox sends it once, and its message carries it back. */
@@ -87,17 +89,17 @@ export async function postChat(store: ReturnType<typeof useStore>, client: Daemo
     clientId?: string; posting?: (client_id: string) => void;
   }, { text: draftText, mentions: resolved, here, files = [] }: ComposerSend): Promise<{ client_id: string; state?: string }> {
     const fileOnly = !draftText.trim() && files.length > 0;
-    // ChatSendDTO counts Unicode code points in the full body, including expanded pastes.
+    // Validate the full body, including expanded pastes.
     const validate = (body: string) => {
       if (!body.trim()) throw new Error("Add a message before sending.");
-      let length = 0;
+      const remaining = chatBytesLeft(body);
+      if (remaining < 0) throw new Error(chatBudgetLabel(remaining));
       for (const character of body) {
-        if (++length > 16384) throw new Error("Shorten your message to 16,384 characters or fewer.");
         if (/^[\uD800-\uDFFF]$/u.test(character)) throw new Error("Remove invalid Unicode characters before sending.");
       }
     };
-    // Validate typed text before staging files. For a file-only message the daemon supplies the names.
-    if (!fileOnly) validate(draftText);
+    // Validate before staging files: for a file-only message the names the daemon will give them.
+    validate(fileOnly ? files.map((f) => storedName(f.name)).join("\n") : draftText);
     // Before the post nothing was sent: refuse, so the composer keeps the draft (it stays under the
     // account it was typed under) instead of clearing text that went nowhere.
     const changed = () => new Error("The account changed before this was sent.");

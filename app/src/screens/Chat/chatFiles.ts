@@ -1,6 +1,9 @@
 import { resizePicture } from "../../media/composer/fit";
 
 const FILE_MAX = 8 * 1024 * 1024; // daemon routes_chat.FILE_MAX
+/* The name the daemon keeps a file under (src/brindle/attachments.py safe_name). */
+export const storedName = (name: string) => name.replace(/\\/g, "/").split("/").pop()!.replace(/[^A-Za-z0-9._-]/gu, "_")
+  .replace(/^[._]+|[._]+$/g, "").slice(0, 160) || "attachment";
 export const isChatImage = (type?: string) => type === "image/png" || type === "image/jpeg"
   || type === "image/gif" || type === "image/webp";
 

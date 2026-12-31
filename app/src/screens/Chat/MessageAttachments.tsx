@@ -48,12 +48,33 @@ function ImagePreview({ file, type, name, client }: { file: string; type: string
   const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
   const [url, setUrl] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  // Held only while the row is near or the image is open: a channel's messages can hold far more than fits in memory.
+  const [near, setNear] = useState(typeof IntersectionObserver === "undefined");
+  const [waiting, setWaiting] = useState(true);
+  const shown = waiting || !!url;
+  const wanted = near || open;
+  // The space it takes, kept while it is let go, so that the messages below don't move.
+  const [size, setSize] = useState<{ width: number; height: number }>();
+  const space = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = space.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver((entries) => {
+      const isNear = entries[entries.length - 1].isIntersecting;
+      if (!isNear) setSize({ width: el.offsetWidth, height: el.offsetHeight });
+      setNear(isNear);
+    }, { root: el.closest('[role="log"]'), rootMargin: "800px 0px" });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [shown]);
   const trigger = useRef<HTMLButtonElement>(null);
   const fail = useRef<() => void>(undefined);
   useLayoutEffect(() => {
     setUrl(null);
     setOpen(false);
-    if (!store || !account || !chatAccountFresh(store.getState().chat, account)) return;
+    const allowed = !!store && !!account && chatAccountFresh(store.getState().chat, account);
+    setWaiting(allowed);
+    if (!wanted || !allowed) return;
     const controller = new AbortController();
     const fresh = () => !controller.signal.aborted && chatAccountFresh(store.getState().chat, account);
     let objectUrl: string | undefined;
@@ -65,6 +86,7 @@ function ImagePreview({ file, type, name, client }: { file: string; type: string
     };
     const hide = () => {
       dispose();
+      setWaiting(false);
       setUrl(null);
       setOpen(false);
     };
@@ -90,28 +112,31 @@ function ImagePreview({ file, type, name, client }: { file: string; type: string
         if (!fresh()) return;
         // Not here yet: read it again when chat is back, which may have been while this read failed.
         if (asked !== "live" && link === "live") void load();
-        else missing = true;
+        else {
+          missing = true;
+          setWaiting(false);
+        }
       }
     };
     void load();
     return dispose;
-  }, [account, client, file, store, type]);
-  if (!url) return null;
+  }, [account, client, file, store, type, wanted]);
+  if (!shown) return null;
   const close = () => {
     setOpen(false);
     trigger.current?.focus();
   };
   return (
-    <>
-      <button ref={trigger} type="button" aria-label={`Open ${name}`} aria-haspopup="dialog" onClick={() => setOpen(true)}
-        className="mb-1 block max-w-full cursor-zoom-in overflow-hidden rounded-md border border-line focus-visible:outline-2 focus-visible:outline-ink">
+    <div ref={space} className={`mb-1 max-w-full ${url ? "w-fit" : "h-60 w-96 rounded-md border border-line bg-surface-2"}`} style={url ? undefined : size}>
+      {url && <button ref={trigger} type="button" aria-label={`Open ${name}`} aria-haspopup="dialog" onClick={() => setOpen(true)}
+        className="block max-w-full cursor-zoom-in overflow-hidden rounded-md border border-line focus-visible:outline-2 focus-visible:outline-ink">
         <img src={url} alt={name} className="max-h-60 w-auto max-w-full object-contain" onError={() => fail.current?.()} />
-      </button>
-      {open && createPortal(
+      </button>}
+      {url && open && createPortal(
         <Sheet label={name} title={<span className="[overflow-wrap:anywhere]">{name}</span>} fixed wide onClose={close}>
           <img src={url} alt={name} className="m-auto max-h-full max-w-full object-contain" onError={() => fail.current?.()} />
         </Sheet>, document.body)}
-    </>
+    </div>
   );
 }
 
