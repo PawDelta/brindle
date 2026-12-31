@@ -2,8 +2,11 @@ import { Fragment, type ReactNode } from "react";
 import { EmojiText } from "../../emoji/Emoji";
 import { chatPlainText } from "../Knowledge/Markdown";
 
-// Snippets can begin or end mid-block. Only a complete pair can establish a fence.
-const previewFence = /^[ \t]*(`{3,}|~{3,})[ \t]*[^\s`~]*[ \t]*\r?\n([\s\S]*?)^[ \t]*\1[ \t]*\r?$/gm;
+const fenced = (end: string) => new RegExp(String.raw`^[ \t]*(\x60{3,}|~{3,})[ \t]*[^\s\x60~]*[ \t]*\r?\n([\s\S]*?)(?:^[ \t]*\1[ \t]*\r?$${end})`, "gm");
+const closedFence = fenced("");
+// As in the message, a fence with no end holds the rest. A search snippet can begin mid-block, after a "…":
+// its lone fence may be a block's end, so only a pair counts there.
+const openFence = fenced(String.raw`|$(?![\s\S])`);
 
 export function chatPreview(source: string) {
   const code: string[] = [];
@@ -11,8 +14,9 @@ export function chatPreview(source: string) {
   let point = 0xF0000;
   while (source.includes(String.fromCodePoint(point))) point++;
   const marker = String.fromCodePoint(point);
-  const protect = (text: string) => `${marker}${code.push(text) - 1}${marker}`;
-  const protectedSource = source.replace(previewFence, (_, _fence, body: string) => `\n${protect(body)}`);
+  const held = new RegExp(`${marker}(\\d+)${marker}`, "g");   // a block between two stray backticks
+  const protect = (text: string) => `${marker}${code.push(text.replace(held, (_, n) => code[Number(n)])) - 1}${marker}`;
+  const protectedSource = source.replace(source.startsWith("…") ? closedFence : openFence, (_, _fence, body: string) => `\n${protect(body)}`);
   const parts = chatPlainText(protectedSource, protect).split(marker)
     .map((part, index) => index % 2 ? { text: code[Number(part)], code: true } : { text: part, code: false });
   const text = parts.map((part) => part.text).join("");

@@ -113,7 +113,8 @@ def test_reactions_an_older_version_applied_are_read_again_once_after_the_upgrad
     chat_cache.apply_events(db, "org", CONV, [post, {"t": "reaction", "seq": 2, "target": 1, "by": post["by"]}])
     # The older version moved `have` past the event and owed no read.
     db.conn.execute("DELETE FROM chat_rereads")
-    db.conn.execute("ALTER TABLE chat_convs DROP COLUMN rereads_reactions")
+    if any(r["name"] == "rereads_reactions" for r in db.conn.execute("PRAGMA table_info(chat_convs)")):
+        db.conn.execute("ALTER TABLE chat_convs DROP COLUMN rereads_reactions")
     db.conn.commit()
     db.conn.close()
     db = DB(path)

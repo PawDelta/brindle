@@ -46,9 +46,20 @@ it("preserves emoji sequences and literal code when rendering a highlighted prev
 
 it.each([
   ["```npm test``` fails on main", "npm test fails on main"],
-  ["```\n**fixed** [notes](https://example.com)", "```\nfixed notes"],
+  ["…npm test\n```\n**fixed** [notes](https://example.com)", "…npm test\n```\nfixed notes"],
 ])("preserves preview text when a triple-backtick line is not an opening fence (%j)", (source, expected) => {
   expect(chatPreview(source).text).toBe(expected);
+});
+
+it.each([
+  ["see\n~~~\n**kept** @ana", "**kept** @ana"],
+  ["type ` first\n```\n**kept**\n```\nthen ` again", "**kept**"],
+])("keeps the code of a preview that ends inside it, or has stray backticks around it (%j)", (source, code) => {
+  const preview = chatPreview(source);
+  expect(preview.text).toContain(code);
+  expect(preview.text).not.toMatch(/[\u{F0000}-\u{FFFFD}]/u);
+  const { container } = render(<>{preview.render((text, inCode) => inCode ? <code>{text}</code> : text)}</>);
+  expect(container.querySelector("code")?.textContent).toContain(code);
 });
 
 it("renders sent emoji art beside mentions and links and leaves code as Unicode", async () => {
