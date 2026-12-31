@@ -6,6 +6,7 @@ against a composer that draws what Codex draws: only tmux itself is faked.
 """
 import json
 import os
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -395,3 +396,20 @@ def test_a_first_brief_left_in_the_composer_is_not_delivered(db, pane, monkeypat
     assert not db.message_delivered(message) and any("--verify" in argv for argv in verified)
     assert agents.flush(db, "c1") is True    # its Enter goes in on a later look
     assert db.message_delivered(message)
+
+
+@pytest.mark.variant("a key pressed while a resumed draft is captured right before Enter: the screen seen may be old")
+def test_typing_during_a_resumed_drafts_capture_withholds_enter(db, pane, monkeypatch):  # noqa: F811
+    message = _stuck(db, pane)
+    real, typed = agents._partial_composer, []
+
+    def typed_during(*args, **kwargs):
+        seen = real(*args, **kwargs)
+        if sys._getframe(1).f_locals.get("write") and not typed:   # the look right before Enter
+            typed.append(True)
+            pane.draft, pane.typed_at = pane.draft + "?", pane.typed_at + 100   # reached tmux as it was read
+        return seen
+
+    monkeypatch.setattr(agents, "_partial_composer", typed_during)
+    agents.flush(db, "c1")
+    assert typed and pane.submitted == [] and not db.message_delivered(message)

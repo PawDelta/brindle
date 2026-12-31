@@ -6243,14 +6243,13 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
 
     def _authorize(write):
         fresh = current()
-        if write and state["stage"] == "body" and (message_id is not None or confirm):
-            # Right before Enter, in either mode, and first, so the input and
-            # ownership checks below sample the pane after this capture: a
-            # dialog the CLI raised since the body went in (an approval
-            # mid-turn) would take the key. Judged outside the draft, which
-            # may quote an approval's words.
+        if write and state["stage"] in ("lead", "body") and (message_id is not None or confirm):
+            # Right before the body and before Enter, in either mode, and first,
+            # so the input and ownership checks below sample the pane after
+            # this capture: a dialog the CLI raised since the lead or body went
+            # in (an approval mid-turn) would take the paste or the key.
             screen = tmux.capture(fresh.tmux_window, lines=200, escapes=True, server=server_of(fresh))
-            if _live_dialog(get_provider(fresh.provider), screen):
+            if _live_dialog(get_provider(fresh.provider), screen, _typed_text(state)):
                 raise _PasteBlocked
             fresh = current()   # the capture can itself block across a pane or sign-in change
         if message_id is not None and fresh.mode == "interactive":
@@ -6286,6 +6285,13 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
             if not _partial_composer(fresh, state, resume):
                 raise _PasteBlocked
             current()  # the composer capture can itself block across an identity or pane change
+            if message_id is not None and fresh.mode == "interactive" and _typed_lately(fresh, since=baseline[0]):
+                # A key that reached the pane during that capture: the draft seen may be gone.
+                try:
+                    record(stopped=True)
+                except _PasteBlocked:
+                    pass
+                raise _PasteBlocked
         if recheck is not None and not recheck():
             raise _PasteBlocked
         if dispatch is not None:
@@ -6380,11 +6386,19 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
 ENTER_TAKEN_WITHIN = 2.0
 
 
-def _live_dialog(provider, screen: str) -> bool:
-    """Whether ``screen`` shows a dialog (an approval) waiting for a key, its
-    composer's draft left out: text the person or brindle typed can quote one."""
+def _live_dialog(provider, screen: str, typed: str) -> bool:
+    """Whether ``screen`` shows a dialog (an approval) waiting for a key.
+    Judged on the screen as it is, unless the composer holds ``typed`` (what
+    brindle typed so far), which may quote a dialog's words: then without it.
+    A live dialog's selected choice can look like a composer; it never holds ``typed``."""
     from brindle import prompt_answer
 
+    if provider.screen_state(screen) != "waiting":
+        return False
+    draft = provider.composer_text(screen)
+    shown, mine = _squeezed(draft or ""), _squeezed(typed)
+    if not shown or not (mine.startswith(shown) or shown.startswith(mine)):
+        return True
     plain, styled = prompt_answer.plain(screen).splitlines(), screen.splitlines()
     start, end = provider._draft_bounds(screen, plain)
     if len(plain) == len(styled) and 0 <= start < end <= len(styled):

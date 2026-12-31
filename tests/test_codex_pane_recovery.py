@@ -142,8 +142,12 @@ def test_an_answered_approval_above_the_composer_holds_nothing_back(db, pane, st
     assert pane.draft == "" and db.message_delivered(message)
 
 
-@pytest.mark.variant("an approval drawn after the lead must hold the body until it is answered")
-def test_a_live_approval_after_the_lead_takes_no_keys(db, pane):
+@pytest.mark.parametrize("mode", [
+    pytest.param("interactive", marks=pytest.mark.variant("an approval drawn after the lead must hold the body")),
+    pytest.param("assign", marks=pytest.mark.variant("a worker's pane too: its body never goes into the approval")),
+])
+def test_a_live_approval_after_the_lead_takes_no_keys(db, pane, mode):
+    db.update_agent("c1", mode=mode)
     pane.transcript = ANSWERED
     message = db.enqueue("c1", "next step", None)
     pane.after["lead"] = lambda: setattr(pane, "dialog", APPROVAL)
@@ -275,25 +279,19 @@ def test_a_lead_left_with_the_cursor_moved_is_not_resumed(db, pane, monkeypatch)
     _delivers(db, pane, message)
 
 
-@pytest.mark.parametrize("when", [
-    pytest.param("body", marks=pytest.mark.variant("an approval raised once the body is in must not take Enter")),
-    pytest.param("receipt", marks=pytest.mark.variant(
-        "an approval raised while the Enter receipt write waits must not take the key either")),
-])
-def test_an_approval_raised_before_enter_takes_no_key(db, pane, monkeypatch, when):
+@pytest.mark.variant("an approval raised while the Enter receipt write waits must not take the key")
+def test_an_approval_raised_during_the_receipt_write_takes_no_key(db, pane, monkeypatch):
     pane.transcript = ANSWERED
     db.set_status("c1", "processing")
     message = db.enqueue("c1", "next step", None)
-    if when == "body":
-        pane.after["body"] = lambda: setattr(pane, "dialog", APPROVAL)
-    else:
-        record = db.record_pane_delivery
+    record = db.record_pane_delivery
 
-        def slow_record(message_id, agent_id, state, **kwargs):
-            if json.loads(state).get("entered"):
-                pane.dialog = APPROVAL
-            return record(message_id, agent_id, state, **kwargs)
-        monkeypatch.setattr(db, "record_pane_delivery", slow_record)
+    def slow_record(message_id, agent_id, state, **kwargs):
+        if json.loads(state).get("entered"):
+            pane.dialog = APPROVAL
+        return record(message_id, agent_id, state, **kwargs)
+
+    monkeypatch.setattr(db, "record_pane_delivery", slow_record)
     agents.flush(db, "c1")
     assert pane.submitted == [] and pane.dialog and not db.message_delivered(message)
 
@@ -356,3 +354,11 @@ def test_an_approval_raised_mid_delivery_is_left_to_be_answered_then_the_message
     assert agents.flush(db, "c1") is True
     agents.flush(db, "c1")
     assert pane.submitted == [LEAD + "next step"] and db.message_delivered(message)
+
+
+@pytest.mark.variant("an approval whose footer stays below its choices: its selected row is no composer")
+def test_an_approval_with_its_footer_still_drawn_takes_no_enter(db, pane):
+    message = db.enqueue("c1", "next step", None)
+    pane.after["body"] = lambda: setattr(pane, "dialog", APPROVAL + "\n" + FOOTER)
+    agents.flush(db, "c1")
+    assert pane.submitted == [] and pane.dialog and not db.message_delivered(message)
