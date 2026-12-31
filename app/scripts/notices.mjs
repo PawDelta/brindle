@@ -27,12 +27,9 @@ const LICENSE_FILE = /^(licen[cs]e|copying|notice|copyright)/i;
 // The Iconify packages link to the upstream licenses in info.json. Their
 // tarballs contain no license files, so keep the upstream notices with the app.
 const EMOJI_ART = {
-  "@iconify-json/fluent-emoji-flat": ["MIT", "Copyright (c) Microsoft Corporation."],
-  "@iconify-json/flag": ["MIT", "Copyright (c) 2013 Panayiotis Lipiridis"],
-  "@iconify-json/noto": [
-    "Apache-2.0",
-    "Copyright 2013 Google, Inc. All Rights Reserved.\nBrindle modified the Noto Emoji SVG artwork by recolouring and repackaging it.",
-  ],
+  "@iconify-json/fluent-emoji-flat": { license: "MIT", files: ["fluentui-emoji-MIT.txt"] },
+  "@iconify-json/flag": { license: "MIT", files: ["flag-icons-MIT.txt"] },
+  "@iconify-json/noto": { license: "Apache-2.0", files: ["noto-emoji-Apache-2.0.txt", "noto-emoji-svg-NOTICE.txt"] },
 };
 
 /** @typedef {{ kind: string, name: string, version: string, license: string, texts: string[] }} Entry */
@@ -65,10 +62,14 @@ function npmEntries(app) {
       if (!art && (pkg.dev || pkg.devOptional)) return [];
       const texts = licenseTexts(join(app, path));
       if (art) {
-        const [license, copyright] = art;
+        const { license, files } = art;
         if (pkg.license !== license) throw new Error(`Emoji artwork licence changed for ${name}`);
-        const text = readFileSync(join(app, "scripts/emoji-licenses", license + ".txt"), "utf8").trim();
-        texts.push(`${copyright}\n\n${text}`);
+        for (const file of files) {
+          texts.push(readFileSync(join(app, "../design/brindle-emoji/licenses", file), "utf8").trim());
+        }
+        if (name === "@iconify-json/noto") {
+          texts.push("Brindle modified the Noto Emoji SVG artwork by recolouring and repackaging it.");
+        }
       }
       return [{ kind: "npm", name, version: pkg.version ?? "", license: pkg.license ?? "unknown", texts }];
     });

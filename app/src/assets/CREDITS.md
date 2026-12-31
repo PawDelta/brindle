@@ -18,7 +18,7 @@ bundle includes the corresponding notices.
 - Flag Icons, copyright Panayiotis Lipiridis, under the MIT licence.
   [Upstream licence](https://github.com/lipis/flag-icons/blob/main/LICENSE)
 - Google Noto Emoji SVGs, copyright Google, Inc., under the Apache License, Version 2.0.
-  Brindle recoloured and repackaged these SVGs. [SVG licence](https://github.com/googlefonts/noto-emoji/blob/main/svg/LICENSE)
+  Brindle recoloured and repackaged these SVGs. [SVG licence](https://github.com/googlefonts/noto-emoji/blob/main/2D/svg/LICENSE)
 
 The generated set uses the Noto SVG artwork and draws country and subdivision
 flags from Flag Icons or brindle's own drawing. It contains no Noto font or
