@@ -6212,6 +6212,7 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
 
     def authorize(write=True):
         entering = confirm and write and state["stage"] == "body"
+        before = state.get("entered")    # an earlier attempt's Enter, which may yet go in
         if entering:
             # Before the key itself: a process that ends right after it must
             # not leave a message that may have gone in to be typed again.
@@ -6221,9 +6222,9 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
         try:
             _authorize(write)
         except _PasteBlocked:
-            if entering:     # stopped before the key: it certainly never went in
+            if entering:     # stopped before this key: what was known before it stands
                 try:
-                    record(entered=False)
+                    record(entered=bool(before))
                 except _PasteBlocked:
                     pass
             raise
@@ -10731,15 +10732,25 @@ def _codex_input(entry: dict) -> str | None:
 
 def _codex_inputs_since(path: Path, since: float) -> list[tuple[float, str]] | None:
     """Every input the rollout at ``path`` says Codex took in at or after
-    ``since``, and when, newest first; None if nothing in it can be read."""
-    texts = None
+    ``since``, and when, newest first; None if nothing in it can be read, or
+    if the part read (its last _ABSORBED_READ_MAX bytes) ends before reaching
+    ``since``: an input older than that window would be missed, so no answer."""
+    texts, reached = None, False
     for entry in _entries_newest_first(path):
         texts = texts or []
         at = _transcript_time(entry.get("timestamp"))
         if at is not None and at < since:
+            reached = True
             break
         if at is not None and (text := _codex_input(entry)) is not None:
             texts.append((at, text))
+    if texts is not None and not reached:
+        try:
+            clipped = os.path.getsize(path) > _ABSORBED_READ_MAX
+        except OSError:
+            return None
+        if clipped:
+            return None
     return texts
 
 

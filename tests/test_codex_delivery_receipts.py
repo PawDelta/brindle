@@ -287,3 +287,46 @@ def test_enter_is_pressed_again_only_on_a_draft_proven_whole(db, pane, mode, bod
     pane.typed_at += 300 if touched else 0
     assert agents.flush(db, "c1") is pressed
     assert len(pane.submitted) == pressed and db.message_delivered(message) is pressed
+
+
+@pytest.mark.variant("the person's Return pushed out of the rollout's read window by later output: unknown, never resent")
+def test_a_send_older_than_the_rollout_window_is_not_typed_again(db, pane, rollout, monkeypatch):  # noqa: F811
+    db.enqueue("c1", "next step", None)
+
+    def person_types():   # after the body: brindle withholds its Enter
+        pane.draft, pane.typed_at = pane.draft + "?", pane.typed_at + 100
+
+    pane.after["body"] = person_types
+    agents.flush(db, "c1")
+    assert pane.submitted == []
+    rollout(pane.draft)                      # then they pressed Return: Codex took it in
+    [path] = Path(os.environ["CODEX_HOME"]).rglob("rollout-*")
+    with path.open("a") as f:                # the turn's own output after it
+        for _ in range(40):
+            f.write(json.dumps({"timestamp": datetime.now(timezone.utc).isoformat(), "type": "event_msg",
+                                "payload": {"type": "agent_message", "message": "x" * 200}}) + "\n")
+    monkeypatch.setattr(agents, "_ABSORBED_READ_MAX", 2000)   # their input is now outside the part read
+    _person_empties(pane)
+    agents.flush(db, "c1")
+    assert pane.submitted == []
+
+
+@pytest.mark.variant("Codex takes the first Enter while the second is being authorized: its evidence must stand")
+def test_a_first_enter_taken_during_the_second_keeps_its_record(db, pane, rollout, monkeypatch):  # noqa: F811
+    _stuck(db, pane)                         # its Enter recorded, not yet taken in
+    record, taken = db.record_pane_delivery, []
+
+    def first_taken(message_id, agent_id, state, **kwargs):
+        merged = record(message_id, agent_id, state, **kwargs)
+        if json.loads(state).get("entered") and not taken:   # the second attempt's receipt write
+            taken.append(pane.draft)
+            pane.submitted.append(pane.draft)                  # Codex takes the first Enter now
+            pane.draft = ""
+        return merged
+
+    monkeypatch.setattr(db, "record_pane_delivery", first_taken)
+    agents.flush(db, "c1")
+    assert taken and json.loads(db.mark("c1", "pane-delivery"))["entered"]
+    monkeypatch.setattr(db, "record_pane_delivery", record)
+    agents.flush(db, "c1")
+    assert pane.submitted == taken           # never typed a second time
