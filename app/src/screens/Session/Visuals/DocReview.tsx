@@ -9,6 +9,7 @@
    The column collapses to a slim strip at the window's edge that keeps the two counts (open
    comments, decisions still to take) and opens it again. */
 
+import { dateTimeTitle, useTimeFormat } from "../../../lib/timeFormat";
 import { useContext, useState, type FormEvent, type ReactNode } from "react";
 import { useReplyDraft, type ReplyDraft } from "./planDrafts";
 import type { Plan, PlanAnchor } from "../../../api/client";
@@ -148,6 +149,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
   judge?: string;
   supervisorReplying: boolean;
 }) {
+  useTimeFormat();
   const { draft, text, picked, setText, clearDraft } = useReplyDraft(t.id);
   const [replying, setReplying] = useState(!!text);
   const open = t.status === "open";
@@ -174,7 +176,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
           {open && t.anchor.state === "detached" && " · that text has since changed"}
         </span>
         <span className="flex-1" />
-        <time className="whitespace-nowrap" dateTime={new Date(t.at * 1000).toISOString()} title={new Date(t.at * 1000).toLocaleString()}>{ago(t.at)}</time>
+        <time className="whitespace-nowrap" dateTime={new Date(t.at * 1000).toISOString()} title={dateTimeTitle(new Date(t.at * 1000))}>{ago(t.at)}</time>
       </button>
       <Who who={t.author_name ?? (t.author.startsWith("teammate:") ? "A teammate" : t.author)} author={t.author} supervisor={isBrindleAuthor(t)} />
       {suggestion && <NoteText id={t.id}><Change before={t.before ?? ""} after={t.after ?? ""} /></NoteText>}

@@ -38,6 +38,29 @@ test("c2 a channel mention stays out of the Inbox, counts on Chat, opens the cha
   expect(reads).toEqual([{ conv: "c_general", seq: 4 }]);
 });
 
+test("the list stays at the newest message while the message box grows", async ({ page }) => {
+  await page.goto("/shots/preview.html?scene=chat&theme=light&renderer=dom");
+  await page.waitForSelector("html[data-ready]");
+  await page.evaluate(() => {
+    const { chat } = (window as unknown as { fake: { data: { chat: { messages: Record<string, { seq: number }[]>; state: { conversations: { conv: string }[] } } } } }).fake.data;
+    const [first] = chat.messages.c_general;
+    chat.messages.c_dev = Array.from({ length: 40 }, (_, i) => ({ ...first, id: `x${i}`, seq: i + 1 }));
+    Object.assign(chat.state.conversations.find((c) => c.conv === "c_dev")!, { head: 40, read_seq: 40 });
+  });
+  await page.locator('[data-place="chat"]').click();
+  await page.locator('button[data-conv="c_dev"]').click();
+  const channel = page.getByRole("region", { name: "#dev" });
+  const left = () => channel.getByTestId("message-list").evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+  await expect.poll(left).toBe(0);
+  const box = channel.getByRole("textbox").first();
+  await box.click();
+  for (const line of ["one", "two", "three"]) {
+    await box.pressSequentially(line);
+    await box.press("Shift+Enter");
+  }
+  await expect.poll(left).toBe(0);
+});
+
 // z1 appends the cases of the cards built after c2 that have a screen in this scene. l2's Library card, r2's
 // board order and team rules, and a3's work requests are drawn by their own component tests (e2e-report.md).
 

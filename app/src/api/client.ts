@@ -36,6 +36,7 @@ import type {
   ChatMemberDTO,
   ChatPageDTO,
   ChatPendingDTO,
+  ChatPostDTO,
   ChatPostResult,
   ChatPrincipalDTO,
   ChatRepoDTO,
@@ -48,6 +49,7 @@ import type { ChatSessionDTO } from "../store/chat";   // s3
 import type { ChatFileDTO, ChatLibraryLinkDTO } from "../store/chat";            // l2
 import type { ChatAttachmentDTO, ChatLibraryReviewDTO } from "./schema";           // l2
 import type { ChatChannelOpenPlanDTO, ChatChannelPlanTitleDTO, ChatChannelTeamDTO } from "./schema";
+import type { ChatReactDTO } from "./schema";
 import type { ChatOrderDTO, ChatProposalDTO } from "../store/chat";                // r2
 
 export interface ChatChannelPlansResponse {
@@ -2674,6 +2676,10 @@ export class DaemonClient {
 
   chatEdit(conv: string, seq: number, text: string, root?: number, account?: ChatAccount) {
     return this.patch<ChatPendingDTO>(`${chatConvPath(conv)}/messages/${seq}`, { text, ...(root ? { root } : {}) }, expectedAccount(account));
+  }
+
+  chatReact(conv: string, seq: number, reaction: ChatReactDTO, account?: ChatAccount) {
+    return this.put<{ message: ChatPostDTO }>(`${chatConvPath(conv)}/messages/${seq}/reactions`, reaction, expectedAccount(account));
   }
 
   chatDelete(conv: string, seq: number, root?: number, account?: ChatAccount) {

@@ -60,18 +60,20 @@ describe("answerProviderSwitch", () => {
 
 describe("ProviderSwitchCard", () => {
   it("always shows the post-switch notice with switch-back and dismiss actions", async () => {
+    const reset = new Date(new Date().setHours(9, 0, 0, 0));
     function Notice() {
       const [visible, setVisible] = useState(true);
       const [provider, setProvider] = useState("codex");
       return <>
         <output aria-label="Current provider">{provider}</output>
         {visible && <ProviderSwitchCard variant="notice"
-          offer={{ ...offerOf(item("provider_switch", "claude → codex")), limitedUntil: new Date().setHours(9, 0, 0, 0) / 1000 }}
+          offer={{ ...offerOf(item("provider_switch", "claude → codex")), limitedUntil: reset.getTime() / 1000 }}
           onAnswer={async (accept) => { if (accept) setProvider("claude"); else setVisible(false); }} />}
       </>;
     }
     render(<Notice />);
-    expect(screen.getByText("Switched to Codex · Claude’s limit resets at 9:00am")).toBeTruthy();
+    const time = reset.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }).replace(/\s/g, "").toLowerCase();
+    expect(screen.getByText(`Switched to Codex · Claude’s limit resets at ${time}`)).toBeTruthy();
     expect(screen.queryByRole("checkbox")).toBeNull();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Switch back now" })));
     expect(screen.getByLabelText("Current provider").textContent).toBe("claude");

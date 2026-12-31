@@ -24,6 +24,7 @@
    or deleted, with undo. Activity: what changed, from the policy's own
    timestamps and this screen's changes. */
 
+import { useTimeFormat } from "../../lib/timeFormat";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DaemonClient, PermissionReport, PermissionDecision, PermissionKind, PermissionLife, PermissionMatchType, PermissionPreset, PermissionRulePut, PermissionUnmatched, SavedActionKind, SavedActionPut } from "../../api/client";
 import {
@@ -88,6 +89,7 @@ interface Activity {
   kind: string;
   what: string;
   detail: string;
+  saved?: SavedActionDTO;
   at: number;
 }
 
@@ -128,6 +130,7 @@ export interface PermissionsProps {
 }
 
 export function Permissions({ client, rule: openId, ask }: PermissionsProps) {
+  useTimeFormat();
   const [policy, setPolicy] = useState<PermissionPolicyDTO | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [view, setView] = useState<View>("groups");
@@ -184,7 +187,8 @@ export function Permissions({ client, rule: openId, ask }: PermissionsProps) {
     setReveal(false);
   }, [reveal, policy, view]);
 
-  const record = (kind: string, what: string, detail: string) => setLog((l) => [{ kind, what, detail, at: Date.now() / 1000 }, ...l]);
+  const record = (kind: string, what: string, detail: string, saved?: SavedActionDTO) =>
+    setLog((l) => [{ kind, what, detail, saved, at: Date.now() / 1000 }, ...l]);
 
   /* One change on the engine, then the policy read again; what it did (or why not) as the feedback line. */
   const run = async (change: () => Promise<unknown>, done: Feedback) => {
@@ -301,7 +305,7 @@ export function Permissions({ client, rule: openId, ask }: PermissionsProps) {
           }}
           onSaved={(s) => {
             setSavedEditing(null);
-            record(s.decision === "deny" ? "Deny" : "Approval", "Saved action changed", `${kindLabel(s.kind)} · ${s.decision} · ${s.pattern} · ${savedLasts(s)}`);
+            record(s.decision === "deny" ? "Deny" : "Approval", "Saved action changed", `${kindLabel(s.kind)} · ${s.decision} · ${s.pattern}`, s);
             setFeedback({ text: `${kindLabel(s.kind)} updated. Takes effect on the next matching request.` });
             void load();
           }}
@@ -1227,14 +1231,14 @@ function SavedEditor({ client, saved: s, onClose, onDelete, onSaved }: { client:
 }
 
 function ActivityTab({ policy, log }: { policy: PermissionPolicyDTO; log: Activity[] }) {
-  const entries = [
+  const entries: Activity[] = [
     ...log,
     ...policy.rules
       .filter((r) => (r.source === "user" || r.source === "learned") && (r.created ?? 0) > 0)
       .map((r) => ({ kind: "Policy", what: r.source === "learned" ? "Rule learned from your approvals" : "Rule added", detail: `${ruleAction(r)} · ${r.label || r.describe} · ${ruleSummary(r)}`, at: r.created ?? 0 })),
     ...policy.saved
       .filter((s) => (s.created ?? 0) > 0)
-      .map((s) => ({ kind: s.decision === "deny" ? "Deny" : "Approval", what: s.decision === "deny" ? "Denial saved" : "Approval saved", detail: `${kindLabel(s.kind)} · ${s.pattern} · ${savedLasts(s)}`, at: s.created ?? 0 })),
+      .map((s) => ({ kind: s.decision === "deny" ? "Deny" : "Approval", what: s.decision === "deny" ? "Denial saved" : "Approval saved", detail: `${kindLabel(s.kind)} · ${s.pattern}`, saved: s, at: s.created ?? 0 })),
   ].sort((a, b) => b.at - a.at);
   return (
     <div className={`${card} flex flex-col p-s2`} data-testid="activity">
@@ -1247,7 +1251,7 @@ function ActivityTab({ policy, log }: { policy: PermissionPolicyDTO; log: Activi
           <div className="min-w-0">
             <strong className="block text-sm font-medium">{a.what}</strong>
             <p className="break-all text-xs text-ink-3">
-              {a.detail} · {when(a.at)}
+              {a.detail}{a.saved && ` · ${savedLasts(a.saved)}`} · {when(a.at)}
             </p>
           </div>
         </div>

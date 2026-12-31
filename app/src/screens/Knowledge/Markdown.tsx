@@ -12,21 +12,84 @@ import { mono } from "../../components/ui";
 /* `code`, ![alt](src), [text](href), **strong**, *em* or _em_, in that order of precedence. */
 export const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|!\[([^\]]*)\]\(([^)\s]*)[^)]*\)|\[([^\]]+)\]\(([^)\s]*)[^)]*\)|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|\*([^*\s][^*]*?)\*|\b_([^_\s][^_]*?)_\b/g;
 
+/* In chat ***both*** is bold around italic, `__init__.py` is a file's name, and a label may hold paired brackets, or any after a \\. */
+const CHAT_INLINE = new RegExp(INLINE.source.replace("__([\\s\\S]+?)__", String.raw`(?<!\w)(?!__\w+__\.\w)__([\s\S]+?)__`).replace(
+  String.raw`\[([^\]]+)\]\(([^)\s]*)[^)]*\)`,
+  String.raw`\[((?:\\[[\]]|[^[\]\\\n]|\\(?![[\]])|\[[^[\]\n]*\])+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)`,
+)
+  .replace(String.raw`\*\*([\s\S]+?)\*\*`, String.raw`\*\*([\s\S]+?)\*\*(?!\*)`)
+  + String.raw`|<u>(?<underline>[\s\S]+?)</u>|(?<html><\/?[a-z][\w-]*(?:[ \t][^<>\n]*?)?[ \t]*\/?>)|(?<bare>(?<![\w@])(?:[a-z][a-z0-9+.-]*:\/\/|mailto:|www\.)[^\s<>"\x60]+)`, "gi");
+
+/* A link's label as it reads: a bracket with no pair is written \\[ or \\]. */
+export const linkLabel = (raw: string) => raw.replace(/\\([[\]])/g, "$1");
+
+function chatHref(address: string): string | undefined {
+  if (!/^(?:https?:\/\/|www\.|mailto:)/i.test(address) || /[\s<>"\\\x00-\x1f\x7f]/.test(address)) return;
+  try {
+    const url = new URL(/^www\./i.test(address) ? `https://${address}` : address);
+    if (url.protocol !== "mailto:" || url.pathname) {
+      // Only the characters the desktop's open_url takes (src-tauri/src/lib.rs): URL leaves a few others, {} among them.
+      return url.href.replace(/[^\w\-.~:/?#[\]@!$&'()*+,;=%]/g, encodeURIComponent);
+    }
+  } catch { /* An invalid address stays text. */ }
+}
+
+function bareAddress(text: string): string {
+  let address = text.replace(/[.,!?;:]+$/, "");
+  const unpaired = (open: string, close: string) =>
+    address.endsWith(close) && address.split(close).length > address.split(open).length;
+  while (unpaired("(", ")") || unpaired("[", "]")) {
+    address = address.slice(0, -1).replace(/[.,!?;:]+$/, "");
+  }
+  return address;
+}
+
+export function chatPlainText(text: string, omitBareUrls = false, codeText = (text: string) => text): string {
+  let plain = "";
+  let last = 0;
+  for (const m of text.matchAll(CHAT_INLINE)) {
+    plain += text.slice(last, m.index);
+    const inner = m[3] ?? (m[5] === undefined ? undefined : linkLabel(m[5])) ?? m[7] ?? m[8] ?? m[9] ?? m[10] ?? m.groups?.underline;
+    if (m[6] !== undefined && !chatHref(m[6])) {
+      plain += omitBareUrls ? "[" + m[5] + "] " : m[0];
+    } else {
+      plain += omitBareUrls && m.groups?.bare ? " " : m[2] !== undefined ? codeText(m[2]) :
+        inner === undefined ? m[0] : chatPlainText(inner, omitBareUrls, codeText);
+    }
+    last = m.index + m[0].length;
+  }
+  // Excerpts may cut off the start of a label or the end of its address.
+  return (plain + text.slice(last)).replace(/<\/?u>/gi, "")
+    .replace(/^…([^\[\]\n]*)\]\((?:[^\s()]|\([^\s()]*\))+\)/, "…$1")
+    .replace(/\[([^\]\n]+)\]\([^\s)]*…$/, "$1…");
+}
+
 // A live reply can end inside an inline span, even before its first content arrives.
 const OPEN_INLINE = /(?<![\\`])`+(?!`)(?<code>[\s\S]*)$|(?<![\\*])\*\*(?!\*)(?<strong>[\s\S]*)$|(?<!\\)\b_(?![_\s])(?<em>[^_]*)$/;
 const PARTIAL_INLINE = new RegExp(`${INLINE.source}|${OPEN_INLINE.source}`, "g");
 
 /* `codeClass`: how `code` looks, for a view with its own (the drawn session view's 13px code beside 15px prose). */
 export function inline(text: string, key = "i", codeClass = `${mono} rounded bg-surface-2 px-1`, partial = false,
-  renderText: (text: string, key: string) => ReactNode = (text) => text): ReactNode[] {
+  renderText: (text: string, key: string) => ReactNode = (text) => text, openChatLink?: (href: string) => void, inLink = false): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   let n = 0;
-  for (const m of text.matchAll(partial ? PARTIAL_INLINE : INLINE)) {
+  for (const m of text.matchAll(openChatLink ? CHAT_INLINE : partial ? PARTIAL_INLINE : INLINE)) {
     if (m.index > last) out.push(renderText(text.slice(last, m.index), `${key}.text${n}`));
     const k = `${key}.${n++}`;
     const code = m[2] ?? m.groups?.code;
     const strong = m[7] ?? m[8] ?? m.groups?.strong;
+    const nested = (value: string, streaming = false, linked = inLink) => inline(value, k, codeClass, streaming, renderText, openChatLink, linked);
+    const bare = m.groups?.bare;
+    const address = bare ? bareAddress(bare) : m[6];
+    const href = openChatLink && !inLink && address && (!bare || !/^mailto:/i.test(bare)) ? chatHref(address) : undefined;
+    const link = (href: string, children: ReactNode) => (
+      <a key={k} className="underline decoration-line-strong" href={href} title={href}
+        onClick={(event) => {
+          event.preventDefault();
+          openChatLink?.(href);
+        }}>{children}</a>
+    );
     if (code !== undefined) {
       if (code) {
         out.push(<code key={k} className={codeClass}>{code}</code>);
@@ -37,16 +100,26 @@ export function inline(text: string, key = "i", codeClass = `${mono} rounded bg-
           [image{m[3] ? `: ${m[3]}` : ""}]
         </span>,
       );
+    } else if (bare) {
+      out.push(href ? link(href, address) : address, bare.slice(address?.length));
+    } else if (m.groups?.html) {
+      out.push(m[0]);
+    } else if (m.groups?.underline !== undefined) {
+      out.push(<u key={k}>{nested(m.groups.underline)}</u>);
+    } else if (href) {
+      out.push(link(href, nested(linkLabel(m[5]), false, true)));
+    } else if (m[6] !== undefined && openChatLink) {
+      out.push(renderText("[" + m[5], k), m[0].slice(m[5].length + 1));
     } else if (m[6] !== undefined) {
       out.push(
         <span key={k} className="underline decoration-line-strong" title={m[6]}>
-          {inline(m[5], k, codeClass, false, renderText)}
+          {nested(m[5])}
         </span>,
       );
     } else if (strong !== undefined) {
-      out.push(<strong key={k}>{inline(strong, k, codeClass, m.groups?.strong !== undefined, renderText)}</strong>);
+      out.push(<strong key={k}>{nested(strong, m.groups?.strong !== undefined)}</strong>);
     } else {
-      out.push(<em key={k}>{inline(m[9] ?? m[10] ?? m.groups?.em, k, codeClass, m.groups?.em !== undefined, renderText)}</em>);
+      out.push(<em key={k}>{nested(m[9] ?? m[10] ?? m.groups?.em, m.groups?.em !== undefined)}</em>);
     }
     last = m.index + m[0].length;
   }

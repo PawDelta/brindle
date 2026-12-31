@@ -6,6 +6,7 @@
    scope covers (scope_matches), and whether two rules may disagree on the
    same requests (the editor's check before a save). */
 
+import { formatTime } from "../lib/timeFormat";
 import type { PermissionLevel } from "./client";
 import type { AskDTO, AskGroupDTO, AskScopeDTO, PermissionLimitsDTO, PermissionRuleDTO, SavedActionDTO } from "./schema";
 
@@ -70,7 +71,7 @@ export function splitMinutes(minutes: number): { value: number; unit: Unit } {
 }
 export const toMinutes = (value: number, unit: Unit) => value * (UNITS.find((u) => u.value === unit)?.factor ?? 1);
 
-export const when = (epochSeconds: number) => new Date(epochSeconds * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+export const when = (epochSeconds: number) => formatTime(new Date(epochSeconds * 1000), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 /* The pill on a rule's row. */
 export function ruleSummary(r: Pick<PermissionRuleDTO, "decision">): string {

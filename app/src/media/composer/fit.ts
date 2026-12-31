@@ -23,7 +23,9 @@ const seeThrough = (paint: CanvasRenderingContext2D, { width, height }: HTMLCanv
 
 /* A copy that fits: a JPEG, or a PNG where parts of a picture are see-through. Null where this window cannot make
    one. */
-async function smaller(file: Blob, heic: boolean): Promise<Blob | null> {
+export async function resizePicture(file: Blob, heic: boolean, {
+  maxBytes = MAX_BYTES, maxSide = MAX_SIDE, keepPng = false,
+} = {}): Promise<Blob | null> {
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
@@ -35,17 +37,17 @@ async function smaller(file: Blob, heic: boolean): Promise<Blob | null> {
     const longest = Math.max(bitmap.width, bitmap.height);
     let png: boolean | undefined;
     // a PNG has no quality to give up, so it only fits by getting smaller
-    for (let side = Math.min(MAX_SIDE, longest); side >= 1; side = Math.floor(side * 0.8)) {
+    for (let side = Math.min(maxSide, longest); side >= 1; side = Math.floor(side * 0.8)) {
       canvas.width = Math.max(1, Math.round((bitmap.width * side) / longest));
       canvas.height = Math.max(1, Math.round((bitmap.height * side) / longest));
       const paint = canvas.getContext("2d");
       if (!paint) return null;
       paint.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      png ??= !heic && file.type !== "image/jpeg" && seeThrough(paint, canvas);
+      png ??= keepPng || (!heic && file.type !== "image/jpeg" && seeThrough(paint, canvas));
       for (const quality of png ? [undefined] : QUALITIES) {
         const blob = await encode(canvas, png ? "image/png" : "image/jpeg", quality);
         if (!blob) return null;
-        if (blob.size < MAX_BYTES) return blob;
+        if (blob.size < maxBytes) return blob;
       }
     }
     return null;
@@ -61,7 +63,7 @@ export async function fitPicture(file: Blob): Promise<Blob> {
   const heic = isHeic(file);
   // a GIF is left alone: a canvas would keep only its first frame
   if (!heic && (!file.type.startsWith("image/") || file.type === "image/gif" || file.size < MAX_BYTES)) return file;
-  const copy = await smaller(file, heic);
+  const copy = await resizePicture(file, heic);
   if (!copy && heic) throw new Error(NO_HEIC);
   return copy ?? file;
 }

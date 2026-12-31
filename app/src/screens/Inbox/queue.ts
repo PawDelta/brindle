@@ -10,6 +10,7 @@
 
 import type { InboxItemDTO } from "../../api/schema";
 import { isNotice } from "../../components/ProviderSwitch/ProviderSwitch";
+import { formatTime } from "../../lib/timeFormat";
 import { OWNERSHIP_KINDS, isShelfOnly, itemKey, prDecision, seenAt } from "./items";
 
 export type Part = "wait" | "team";
@@ -390,7 +391,7 @@ export const signoffSig = (row: Row) => row.items.map((i) => `${i.signoff?.signe
 /* The times Later offers, from now. */
 export function laterTimes(now = Date.now()): { label: string; at: number; time: string }[] {
   const d = new Date(now);
-  const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const clock = (t: number) => formatTime(new Date(t));
   const hour = now + 60 * 60 * 1000;
   const afternoon = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 15).getTime();
   const morning = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 9).getTime();

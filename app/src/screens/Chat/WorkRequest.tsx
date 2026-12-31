@@ -3,6 +3,7 @@
    the sender's words, shown as they wrote them and never as the person's: accepting starts a session
    under the restricted preset, whose first message is brindle's own (spec.md 5.12). */
 
+import { formatTime, useTimeFormat } from "../../lib/timeFormat";
 import { useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
 import { DaemonError, type AnalysisDocDetail, type DaemonClient, type SharedDesign } from "../../api/client";
 import { CHAT_CHANGED } from "../../api/events";
@@ -111,6 +112,7 @@ async function sessionCheckout(client: DaemonClient, session: string): Promise<s
 }
 
 export function WorkRequest({ request, client, repos: loaded, onDone, compact = false, inboxShowsBrindle, inboxTitle, holdInboxRow, navigate, onOpen, openLabel = "Open", onStarted }: WorkRequestProps): ReactElement {
+  useTimeFormat();
   const repos = loaded ?? [];
   const store = useContext(StoreContext);
   const stay = useStay();
@@ -149,7 +151,7 @@ export function WorkRequest({ request, client, repos: loaded, onDone, compact = 
     && personName(from) || senderName(request.from);
   const decision = state === "rejected" ? "rejected" : ["accepted", "working", "completed", "failed"].includes(state) ? "accepted" : null;
   const decidedAt = decision && answered.exchange?.find((e) => e.type === decision)?.at;
-  const at = decidedAt ? ` at ${new Date(decidedAt * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";
+  const at = decidedAt ? ` at ${formatTime(new Date(decidedAt * 1000), { hour: "numeric", minute: "2-digit" })}` : "";
   const no = "Decline";
   const why = "Why are you declining it?";
   const planId = typeof request.about?.plan === "string" && request.about.plan ? request.about.plan : null;
@@ -397,6 +399,7 @@ const clock = (at?: number) => (at ? datedTime(new Date(at * 1000), true) : "–
    it has waited, and where it stands once answered. Without a `session` (an old plan request, whose answer
    starts none) there are no limits to list and no work to follow. */
 function AgentRequest({ request, state, sender, session }: { request: ChatRequestDTO; state: string; sender: string; session: boolean }) {
+  useTimeFormat();
   const write = !!request.allow?.write_files;
   const repo = request.about?.repo;
   const restricted = session && (!request.preset || request.preset === "restricted") && ["submitted", "accepted", "working"].includes(state);

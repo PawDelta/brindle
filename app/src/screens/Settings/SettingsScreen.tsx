@@ -95,6 +95,7 @@ import { ProgressCard } from "../../components/ProgressCard";
 import { ago, ApiKeyPaste, CLOUD_NAME, CloudSetup, KEYS, MethodChoice, MODEL_PROVIDERS, ModelProviderPicker, PROVIDER_KEYS, ReadyNote, RenewLogin, useLock, type Lock, type Method, keyTitle } from "../../components/ProviderConnect";
 import { ProviderSignIn } from "../../components/ProviderSignIn";
 import { ThemeToggle } from "../../components/ThemeToggle";
+import { TimeFormatChoices } from "../../components/TimeFormatChoices";
 import { Toggle } from "../../components/Toggle";
 import { About } from "./About";
 import { authChoices, authName, CodingToolSetup, toolChosen, useCodingTools } from "./CodingToolSetup";
@@ -1576,6 +1577,9 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
       <div className="border-t border-line">
         <Row label="Appearance">
           <ThemeToggle choices />
+        </Row>
+        <Row label="Time format">
+          <TimeFormatChoices />
         </Row>
       </div>
       {config && (

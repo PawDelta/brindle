@@ -14,8 +14,8 @@ import { StoreContext, useAppState, useStore } from "../../store/useStore";
 
 const noSubscribe = () => () => undefined;
 
-/* Whether the server supports a feature ("l1", "brindle", "presence"); false outside the app's store. */
-export function useChatFeature(feature: "l1" | "brindle" | "presence"): boolean {
+/* Whether the server supports a feature; false outside the app's store. */
+export function useChatFeature(feature: "l1" | "brindle" | "presence" | "reactions"): boolean {
   const store = useContext(StoreContext);
   return useSyncExternalStore(store?.subscribe ?? noSubscribe, () => !!store && store.getState().chat.features.includes(feature));
 }
