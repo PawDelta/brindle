@@ -15,6 +15,7 @@ import type { Route } from "../../routes";
 import type { ChatMention, ChatNotice, ChatPostDTO } from "../../store/chat";
 import { ageOf } from "../Inbox/queue";
 import { ChatProse } from "./ChatProse";
+import { chatBudgetLabel, chatBytesLeft } from "./chatText";
 import { hasFileNamesAsBody, MessageAttachments } from "./MessageAttachments";   // l2
 import { clockTime, datedTime } from "./messageTime";
 import { hereCount } from "./Pending";
@@ -137,6 +138,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
   const carded = (by?.kind === "person" && !!by.sub) || (ai && brindle);
   const mine = message.mine || (!!me && message.by?.sub === me);
   const [editing, setEditing] = useState<string | null>(null);
+  const [editExpanded, setEditExpanded] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -177,24 +179,30 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
   if (message.deleted) {
     body = <p className="text-[13.5px] italic text-ink-3" data-state="deleted">Message deleted</p>;
   } else if (editing !== null) {
+    const remaining = chatBytesLeft(editing.trim());
     body = (
       <form className="mt-1 grid gap-2" data-state="editing" onSubmit={(e) => {
         e.preventDefault();
         const text = editing.trim();
-        if (!text || !onEdit) return;
+        if (busy || !text || !onEdit || remaining < 0) return;
         act(() => onEdit(text), () => setEditing(null));
       }}>
-        <textarea className={`${field} min-h-16`} aria-label="Edit message" value={editing} autoFocus ref={cursorAtEnd}
+        <textarea className={`${field} ${editExpanded ? "min-h-[min(170px,48vh)] max-h-[48vh]" : "min-h-16"}`}
+          rows={editExpanded ? Math.max(7, editing.split("\n").length) : undefined}
+          aria-label="Edit message" value={editing} autoFocus ref={cursorAtEnd}
           onChange={(e) => setEditing(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape") { e.stopPropagation(); setEditing(null); return; }
-            // As in the composer: Enter sends, Shift+Enter adds a line, an input method's Enter is its own.
-            if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.shiftKey !== (editExpanded && !e.metaKey && !e.ctrlKey)) return;
             e.preventDefault();
             if (!busy) e.currentTarget.form?.requestSubmit();
           }} />
+        {remaining <= 1024 && <p role={remaining < 0 ? "alert" : undefined} className={`text-xs ${remaining < 0 ? "text-fail" : "text-ink-3"}`}>
+          {chatBudgetLabel(remaining)}
+        </p>}
         <div className="flex gap-2">
-          <button type="submit" className={main} disabled={busy || !editing.trim()}>Save</button>
+          <button type="submit" className={main} disabled={busy || !editing.trim() || remaining < 0}>Save</button>
           <button type="button" className={quiet} onClick={() => setEditing(null)}>Cancel</button>
         </div>
       </form>
@@ -222,7 +230,11 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
   const actions = !message.deleted && editing === null && (reply || edit || remove) && (
     <div className={`absolute right-0 -top-3.5 z-10 flex max-w-full flex-wrap items-center gap-1 rounded-ctl border border-line-strong bg-surface p-[3px] text-xs shadow-md ${confirming ? "" : "pointer-events-none opacity-0 group-hover/message:pointer-events-auto group-hover/message:opacity-100 group-focus-within/message:pointer-events-auto group-focus-within/message:opacity-100"}`}>
       {reply && <button type="button" data-thread-trigger className={`${quiet} min-h-5 px-1.5 py-0.5 text-xs`} onClick={(e) => reply(e.currentTarget)}>Reply</button>}
-      {edit && <button type="button" className={`${quiet} min-h-5 px-1.5 py-0.5 text-xs`} onClick={() => setEditing(message.text ?? "")}>Edit</button>}
+      {edit && <button type="button" className={`${quiet} min-h-5 px-1.5 py-0.5 text-xs`} onClick={() => {
+        const text = message.text ?? "";
+        setEditExpanded(/\n[^\S\n]*\n/.test(text));
+        setEditing(text);
+      }}>Edit</button>}
       {remove && <>
         <span className="inline-flex flex-wrap items-center gap-1" data-state={confirming ? "confirm-delete" : undefined}>
           {confirming && <span className="text-ink-2">Delete this message?</span>}

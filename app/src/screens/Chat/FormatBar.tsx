@@ -1,4 +1,4 @@
-import { ALargeSmall, Bold, Italic, Link, List, ListOrdered, Underline } from "lucide-react";
+import { ALargeSmall, Bold, Italic, Link, List, ListOrdered, Maximize2, Minimize2, Underline } from "lucide-react";
 import { Fragment } from "react";
 import { shortcut } from "../../lib/platform";
 
@@ -23,8 +23,17 @@ export function FormatToggle({ open, disabled, toggle }: { open: boolean; disabl
   </button>;
 }
 
+export function ExpandToggle({ open, disabled, toggle }: { open: boolean; disabled: boolean; toggle(): void }) {
+  const Icon = open ? Minimize2 : Maximize2;
+  const label = open ? "Collapse message" : "Expand message";
+  return <button type="button" aria-label={label} title={label} aria-expanded={open} disabled={disabled}
+    className={buttonClass} onMouseDown={(e) => e.preventDefault()} onClick={toggle}>
+    <Icon {...glyph} />
+  </button>;
+}
+
 export function FormatBar({ disabled, apply }: { disabled: boolean; apply(command: FormatCommand): void }) {
-  return <div role="toolbar" aria-label="Message formatting" className="flex shrink-0 items-center gap-0.5 px-1.5 pt-1.5">
+  return <div role="toolbar" aria-label="Message formatting" className="flex shrink-0 flex-wrap items-center gap-0.5 px-1.5 pt-1.5">
     {BUTTONS.map(({ command, label, Icon, ...options }) => <Fragment key={command}>
       {"divider" in options && <span aria-hidden className="mx-1 h-4 w-px bg-line" />}
       <button type="button" aria-label={label} title={"key" in options ? `${label} (${shortcut(`⌘${options.key.toUpperCase()}`)})` : label}
