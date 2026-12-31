@@ -1,3 +1,4 @@
+import { dateTimeTitle, useTimeFormat } from "../../lib/timeFormat";
 import { useContext, useEffect, useMemo, useState } from "react";
 import type { AnalysisDoc, AnalysisDocDetail, DaemonClient, DocHistoryEntry, SharedDesign } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
@@ -49,6 +50,7 @@ interface PlanDetailProps {
 
 export function PlanDetail({ client, plan, record, source, mine, me, question, wait, actions, held, history, means, nameOf, related,
   building, approved, conversation, onBack, onClose, onOpen, onSelect, onMessage }: PlanDetailProps) {
+  useTimeFormat();
   const id = plan.id;
   const repo = plan.plan_repo;
   const scope = useMemo(() => ({ client, id, repo }), [client, id, repo]);
@@ -195,7 +197,7 @@ export function PlanDetail({ client, plan, record, source, mine, me, question, w
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-ink">{named(thread.author, thread.author_name)}</span>
                 {thread.at > 0 && Number.isFinite(at.getTime()) && <time className="shrink-0 font-mono text-[11px] text-ink-3"
-                  dateTime={at.toISOString()} title={at.toLocaleString()}>{datedTime(at)}</time>}
+                  dateTime={at.toISOString()} title={dateTimeTitle(at)}>{datedTime(at)}</time>}
               </div>
               <p className="whitespace-pre-wrap">{thread.text}</p>
               {!!thread.attachments?.length && <ul aria-label="Attached files" className="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-xs text-ink-3">

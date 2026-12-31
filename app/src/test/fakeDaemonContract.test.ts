@@ -109,6 +109,28 @@ it("waiting and refused edits and deletes return on the page with their original
   expect(await mutations()).toMatchObject([{ operation: "edit", seq: 3 }, { operation: "delete", seq: 3 }]);
 });
 
+it("sets and removes only the signed-in person's reaction on a thread reply", async () => {
+  const daemon = seeded();
+  const client = daemon.client();
+  const conv = "c_general";
+  const root = 1;
+  const emoji = "👍";
+  const account = { org: "o_acme", sub: "u_me" };
+  const chat = daemon.data.chat!;
+  chat.state.features = ["reactions"];
+  chat.threads[threadKey(conv, root)][0].reactions = [{ emoji, count: 1, me: false, subs: ["u_maya"] }];
+  const read = async () => (await client.chatThread(conv, root)).messages?.[0];
+  const unreadBefore = (await client.chatState()).conversations?.find((row) => row.conv === conv)?.unread;
+
+  for (const on of [true, true, false]) {
+    const result = await client.chatReact(conv, 2, { emoji, on, root }, account);
+    const reactions = [{ emoji, count: on ? 2 : 1, me: on, subs: on ? ["u_maya", "u_me"] : ["u_maya"] }];
+    expect(result.message.reactions).toEqual(reactions);
+    expect((await read())?.reactions).toEqual(reactions);
+  }
+  expect((await client.chatState()).conversations?.find((row) => row.conv === conv)?.unread).toBe(unreadBefore);
+});
+
 it("the fake daemon's answers to the Team chat routes", async () => {
   // The fake stamps what it changes with the clock: a fixed one keeps fake.json the same from run to run.
   vi.useFakeTimers({ toFake: ["Date"], now: (AT + 100) * 1000 });

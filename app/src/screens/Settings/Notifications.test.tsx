@@ -113,10 +113,11 @@ describe("stale_notifications", () => {
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: { on: true, org: "o_team", me: original, conversations: [row] } });
     const client = new FakeDaemon().client();
-    client.chatThreads = async () => ({ threads: [{ conv: row.conv, conv_name: "team", root: 7, excerpt: "quiet", replies: 0, last_reply_at: null }] });
+    client.chatThreads = async () => ({ threads: [{ conv: row.conv, conv_name: "team", root: 7, excerpt: "<u>See</u> [notes](https://example.com)", replies: 0, last_reply_at: null }] });
     const unfollow = vi.fn(async () => row);
     client.chatPrefs = unfollow;
     const { container } = await act(async () => render(inTestStore(<Notifications client={client} />, store)));
+    expect(container.querySelector(`[data-key="${row.conv}:7"]`)?.textContent).toContain("See notes");
     await act(async () => { fireEvent.click(container.querySelector(`[data-key="${row.conv}:7"] button`)!); });
     expect(unfollow).toHaveBeenCalledWith(row.conv, { follow: { root: 7, on: false } }, expect.anything());
     expect(container.querySelector(`[data-key="${row.conv}:7"]`)).toBeNull();

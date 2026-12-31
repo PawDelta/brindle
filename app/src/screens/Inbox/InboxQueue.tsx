@@ -30,6 +30,7 @@ import { CheckIcon, ChevronRightIcon, CloseIcon, FileIcon, GearIcon, LockIcon } 
 import { OrgSwitchPrompt } from "../../components/OrgSwitchPrompt";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { StateMark } from "../../components/StateMark";
+import { formatTime } from "../../lib/timeFormat";
 import type { Route } from "../../routes";
 import { libraryChanged } from "../../store/libraryReader";
 import { displayName, teammateSub } from "../Session/Visuals/PlanCards";
@@ -1070,7 +1071,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
             {doneToday.map((d) => (
               <div key={`${d.key}:${d.what}:${d.at}`} className="iq-dl" data-testid="done-entry" data-key={d.key} data-what={d.what}>
                 <CheckIcon /><span className="what"><b>{d.what}</b> {quoted(d) ? `“${d.text}”` : `· ${d.text}`}</span><span>{d.where}</span>
-                <span className="at">{new Date(d.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })}</span>
+                <span className="at">{formatTime(new Date(d.at))}</span>
                 {d.back ? <button type="button" className="back" data-testid="put-back" onClick={() => back(d.key)}>Put back</button> : <span />}
               </div>
             ))}
@@ -1091,7 +1092,7 @@ function LaterRows({ entries, onBack }: { entries: ReturnType<typeof laterRows>;
       return <div className="iq-later-row" key={key} data-key={key}>
         <div>
           <div>{titleOf(row)}</div>
-          <small>{date ? `Back ${date.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "When the last approval arrives"}</small>
+          <small>{date ? `Back ${formatTime(date, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "When the last approval arrives"}</small>
         </div>
         <button type="button" className="btn btn-quiet text-xs" onClick={() => onBack(key)}>Bring back</button>
       </div>;
