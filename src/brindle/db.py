@@ -5846,10 +5846,11 @@ class DB:
                 self._requeue_tx(c, i, agent_id)
         return True
 
-    def settle_pane_delivery(self, agent_id: str, saved: str) -> bool:
+    def settle_pane_delivery(self, agent_id: str, saved: str, *, ambiguous: bool = False) -> bool:
         """Retire a pane delivery whose window is gone, atomically and only
         if its mark is still ``saved``: sent counts as delivered, unknown is
-        kept unresolved (see ``retain_unresolved``), any other row is queued."""
+        kept unresolved (see ``retain_unresolved``), any other row is queued.
+        ``ambiguous``: the caller found a written body nothing settles: unknown too."""
         state = json.loads(saved)
         with self.tx() as c:
             if not c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='pane-delivery' AND value=?",
@@ -5858,7 +5859,7 @@ class DB:
             if state.get("stage") == "submitted":
                 c.execute("UPDATE inbox SET delivered_at=? WHERE id=? AND agent_id=?",
                           (time.time(), state.get("message_id"), agent_id))
-            elif state.get("turn_started") or state.get("entered"):
+            elif state.get("turn_started") or state.get("entered") or ambiguous:
                 c.execute("UPDATE inbox SET held=2, delivered_at=NULL WHERE id=? AND agent_id=?",
                           (state.get("message_id"), agent_id))
         return True

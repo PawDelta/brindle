@@ -6285,9 +6285,11 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
         if write and state["stage"] == "body" and (message_id is not None or confirm):
             # Last, right before Enter, in either mode: a dialog the CLI raised
             # since the body went in (an approval mid-turn) would take the key.
+            # Judged outside the draft, which may quote an approval's words.
             screen = tmux.capture(fresh.tmux_window, lines=200, escapes=True, server=server_of(fresh))
-            if get_provider(fresh.provider).screen_state(screen) == "waiting":
+            if _live_dialog(get_provider(fresh.provider), screen):
                 raise _PasteBlocked
+            current()   # the capture can itself block across a pane or sign-in change
 
     def record(**fields):
         # Merged into the mark as hooks left it (db.record_pane_delivery), and
@@ -6374,6 +6376,21 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
 # How long a CLI may take to take in a message after Enter (Provider.confirms_enter)
 # before it is left to a later flush to look at again.
 ENTER_TAKEN_WITHIN = 2.0
+
+
+def _live_dialog(provider, screen: str) -> bool:
+    """Whether ``screen`` shows a dialog (an approval) waiting for a key, its
+    composer's draft left out: text the person or brindle typed can quote one."""
+    from brindle import prompt_answer
+
+    plain, styled = prompt_answer.plain(screen).splitlines(), screen.splitlines()
+    start, end = provider._draft_bounds(screen, plain)
+    if len(plain) == len(styled) and 0 <= start < end <= len(styled):
+        # The draft's words blanked in place, its prompt mark and the layout
+        # kept: what it quotes isn't on screen as a menu.
+        rows = [*styled[:start], "› ", *([""] * (end - start - 1)), *styled[end:]]
+        screen = "\n".join(rows) + ("\n" if screen.endswith("\n") else "")
+    return provider.screen_state(screen) == "waiting"
 
 
 def _typed_text(state: dict) -> str:
@@ -6639,11 +6656,15 @@ def _retire_orphaned_delivery(db: DB, agent: Agent) -> None:
         state = json.loads(saved)
         if state.get("pane") == agent.tmux_window and state.get("server") == server_of(agent):
             return
-        if (state.get("stage") != "submitted" and state.get("provider") == agent.provider
-                and get_provider(agent.provider).confirms_enter and _recorded_input(db, agent, state)):
+        confirms = state.get("provider") == agent.provider and get_provider(agent.provider).confirms_enter
+        received = _recorded_input(db, agent, state) if confirms and state.get("stage") != "submitted" else None
+        if received:
             db.replace_mark(agent.id, "pane-delivery", saved, json.dumps({**state, "stage": "submitted"}))
             continue
-        if db.settle_pane_delivery(agent.id, saved):
+        # A body written (or whose paste began) with nothing to say whether it went in:
+        # unresolved, as in the same pane (_resume_pane_delivery), never typed into the new one.
+        written = state.get("stage") == "body" or state.get("body_writing")
+        if db.settle_pane_delivery(agent.id, saved, ambiguous=bool(confirms and written and received is None)):
             return
 
 

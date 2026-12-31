@@ -296,3 +296,27 @@ def test_an_approval_raised_before_enter_takes_no_key(db, pane, monkeypatch, whe
         monkeypatch.setattr(db, "record_pane_delivery", slow_record)
     agents.flush(db, "c1")
     assert pane.submitted == [] and pane.dialog and not db.message_delivered(message)
+
+
+@pytest.mark.variant("a message that quotes an approval's words is no live menu: its Enter goes in")
+def test_a_message_quoting_an_approval_is_delivered(db, pane):
+    body = "Would you like to run the following command?\n1. Yes, proceed (y)\nPress enter to confirm or esc to cancel"
+    message = db.enqueue("c1", body, None)
+    assert agents.flush(db, "c1") is True
+    assert pane.submitted == [LEAD + body] and db.message_delivered(message)
+
+
+@pytest.mark.variant("the pane moves during the last capture before Enter: the key never goes to the old one")
+def test_a_pane_change_during_the_last_capture_sends_no_enter(db, pane, monkeypatch):
+    message = db.enqueue("c1", "next step", None)
+    capture, moved = pane.capture, []
+
+    def moving(*args, **kwargs):
+        if pane.draft == LEAD + "next step" and not moved:   # the look right before Enter
+            moved.append(True)
+            db.update_agent("c1", tmux_window="@9")
+        return capture(*args, **kwargs)
+
+    monkeypatch.setattr(tmux, "capture", moving)
+    agents.flush(db, "c1")
+    assert moved and pane.submitted == [] and not db.message_delivered(message)
