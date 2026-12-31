@@ -16,9 +16,12 @@ import { CloseIcon, FileIcon, PaperclipIcon, PlusIcon, TextLinesIcon } from "../
 import { button, main } from "../../../components/ui";
 import { notKeyed } from "../../../lib/typedText";
 import { useDismiss } from "../../../media/useDismiss";
+import { typeInto } from "../../../media/typeInto";
 import type { ChatMention } from "../../../store/chat";
 import { isPlanDoc } from "../../Library/libraryStages";
 import { fitChatFile, isChatImage } from "../../Chat/chatFiles";
+import { continueList, editChatFormat, FormatBar, formatShortcut, FormatToggle, type ChatFormatEdit, type FormatCommand } from "../../Chat/FormatBar";
+import { chatPlainText } from "../../Knowledge/Markdown";
 import { useChatMentions, type MentionScope } from "../Visuals/Mentions";
 
 export interface ComposerSend {
@@ -182,6 +185,8 @@ function mentionsIn(text: string, people?: MentionScope): ChatMention[] {
   return people.people.filter((p) => named.has(p.name.toLowerCase())).map((p) => ({ handle: p.name, sub: p.key }));
 }
 
+const FORMAT_KEY = "brindle.chat.formatting";
+
 export function Composer({ value: text, onText, onSend, busy = false, disabled = false, placeholder, people, draftKey, addSlot, dropping = false, droppedFiles, onFilesConsumed, label, above, notice, actions, error: heldError, onError, typing, native = false, compact, testId = "composer", attach = true, autoFocus, teamChatFiles = false }: ComposerProps): ReactElement {
   const { files, pastes, linked, token: pending } = useSyncExternalStore(watch, () => slots.get(draftKey) ?? EMPTY);
   const setFiles = (next: Next<Attached[]>) => change(draftKey, (s) => ({ ...s, files: resolve(next, s.files) }));
@@ -192,6 +197,9 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   const [scrolled, setScrolled] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [formatOpen, setFormatOpen] = useState(() => {
+    try { return !!compact && localStorage.getItem(FORMAT_KEY) === "open"; } catch { return false; }
+  });
   const add = useRef<HTMLDivElement>(null);
   useDismiss(addOpen, () => setAddOpen(false), add);
   // Text the person didn't key in is in the draft until it empties.
@@ -202,7 +210,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   const mentions = useChatMentions({ scope: disabled ? undefined : people, value: text, onText, box: editor });
   const picker = useRef<HTMLInputElement>(null);
   // A box that opens on a saved draft carries on at its end.
-  const caret = useRef<number | null>(text.length || null);
+  const caret = useRef<[number, number] | null>(text.length ? [text.length, text.length] : null);
   const shown = useRef({ draftKey, mounted: true });
   shown.current.draftKey = draftKey;
   useEffect(() => {
@@ -232,7 +240,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   useLayoutEffect(() => {
     fit();
     if (caret.current !== null) {
-      editor.current?.setSelectionRange(caret.current, caret.current);
+      editor.current?.setSelectionRange(...caret.current);
       caret.current = null;
     }
   }, [text]);
@@ -264,8 +272,9 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     const body = [...(text.trim() ? [text] : []), ...pastes.map((p) => p.text)].join("\n");
     setError(null);
     try {
-      await onSend({ text: body, files: files.map(({ name, data_base64 }) => ({ name, data_base64 })), mentions: mentionsIn(body, people),
-        here: /(^|[^\w@])@here(?![\w-])/.test(body), typed });
+      const addressed = compact ? chatPlainText(body, true) : body;
+      await onSend({ text: body, files: files.map(({ name, data_base64 }) => ({ name, data_base64 })), mentions: mentionsIn(addressed, people),
+        here: /(^|[^\w@])@here(?![\w-])/.test(addressed), typed });
       // What was sent leaves the draft, whichever box (if any) is showing it; later edits stay.
       change(started.key, (s) => ({
         text: s.text === started.text ? "" : s.text,
@@ -282,9 +291,58 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
       release();
     }
   };
+  const replaceSelection = (el: HTMLTextAreaElement, { from, to, insert, selection }: ChatFormatEdit) => {
+    el.focus({ preventScroll: true });
+    const next = el.value.slice(0, from) + insert + el.value.slice(to);
+    if (next === el.value) {
+      el.setSelectionRange(...selection);
+      return;
+    }
+    caret.current = selection;
+    if (!insert && typeof document.execCommand === "function") {
+      el.setSelectionRange(from, to);
+      if (document.execCommand("delete")) {
+        el.setSelectionRange(...selection);
+        return;
+      }
+    } else if (typeInto(el, insert, from, to)) {
+      el.setSelectionRange(...selection);
+      return;
+    }
+    onText(next);
+  };
+  const applyFormat = (command: FormatCommand) => {
+    const el = editor.current;
+    if (el && !disabled) replaceSelection(el, editChatFormat(el.value, el.selectionStart, el.selectionEnd, command));
+  };
+  const toggleFormat = () => {
+    const next = !formatOpen;
+    setFormatOpen(next);
+    try { localStorage.setItem(FORMAT_KEY, next ? "open" : "closed"); } catch { /* Use the current box's state. */ }
+    editor.current?.focus({ preventScroll: true });
+  };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    const composing = e.nativeEvent.isComposing || e.keyCode === 229;
+    if (compact && !disabled && !composing && !e.altKey) {
+      const el = e.currentTarget;
+      const command = (e.metaKey || e.ctrlKey) && !e.shiftKey ? formatShortcut(e.key.toLowerCase()) : undefined;
+      if (command) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) applyFormat(command);
+        return;
+      }
+      if (e.key === "Enter" && e.shiftKey && !e.metaKey && !e.ctrlKey) {
+        const edit = continueList(el.value, el.selectionStart, el.selectionEnd);
+        if (edit) {
+          e.preventDefault();
+          replaceSelection(el, edit);
+          return;
+        }
+      }
+    }
     if (mentions.onKeyDown(e)) return;
-    if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key !== "Enter" || e.shiftKey || composing) return;
     e.preventDefault();
     void submit();
   };
@@ -313,7 +371,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     if (typeof document.execCommand === "function" && document.execCommand("insertText", false, pasted)) return;
     const from = el.selectionStart ?? el.value.length;
     const to = el.selectionEnd ?? from;
-    caret.current = from + pasted.length;
+    caret.current = [from + pasted.length, from + pasted.length];
     onText(el.value.slice(0, from) + pasted + el.value.slice(to));
   };
   useImperativeHandle(typing, () => ({
@@ -530,6 +588,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
             )}
           </div>
         )}
+        {compact && formatOpen && <FormatBar disabled={disabled} apply={applyFormat} />}
         {compact ? (
           <div className={`flex min-h-10 shrink-0 items-center gap-1.5 py-[5px] pr-[5px] ${attach || addSlot ? "pl-[5px]" : "pl-3"}`}>
             {(attach || addSlot) && (
@@ -548,6 +607,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
             {fileInput}
             {draft}
             {actions}
+            <FormatToggle open={formatOpen} disabled={disabled} toggle={toggleFormat} />
             {send}
           </div>
         ) : (

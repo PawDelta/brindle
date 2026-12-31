@@ -53,6 +53,28 @@ it("opens a raster preview larger, keeps download available, and releases the pr
   expect(revoked).toContain("blob:preview-1");
 });
 
+it("shows a preview that could not load while offline once chat is back", async () => {
+  const store = accountStore();
+  const link = (link: "offline" | "live") => act(async () => store.dispatch({ type: "chat_state",
+    state: { on: true, link, org: "org", me: { sub: "me" }, conversations: [conversation] } }));
+  await link("offline");
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL() { return "blob:preview"; }
+    static revokeObjectURL() {}
+  });
+  const chatFileBytes = vi.fn(async () => new Blob(["bytes"])).mockRejectedValueOnce(new Error("offline"));
+  await act(async () => { render(<StoreContext.Provider value={store}>
+    <MessageRow message={{ ...post, files: [{ file: "png", name: "shot.png", type: "image/png" }] }}
+      me="me" client={{ chatFileBytes } as unknown as DaemonClient} navigate={noop} />
+  </StoreContext.Provider>); });
+  expect(screen.queryByRole("img", { name: "shot.png" })).toBeNull();
+  await link("live");
+  expect(screen.getByRole("img", { name: "shot.png" })).toBeTruthy();
+  await link("offline");
+  await link("live");
+  expect(chatFileBytes).toHaveBeenCalledTimes(2);   // a preview that is showing is not read again
+});
+
 it("posts the staged names for a file-only draft and hides the duplicate body with a masking note", async () => {
   const store = accountStore();
   const files = [{ file: "one", name: "screen_shot.png" }, { file: "two", name: "notes.txt" }];
