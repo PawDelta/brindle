@@ -63,9 +63,9 @@ export function continueList(text: string, from: number, to: number): ChatFormat
 }
 
 const WRAPS = {
-  bold: { marks: ["**", "**"], applied: /\*\*([\s\S]*?)\*\*|__([\s\S]*?)__/g },
+  bold: { marks: ["**", "**"], applied: /\*\*([^\n]*?)\*\*|__([^\n]*?)__/g },
   italic: { marks: ["_", "_"], applied: /(?<!\*)\*([^*\n]*)\*(?!\*)|\b_([^_\n]*)_\b|(?<!\w)__(?!\w)/g },
-  underline: { marks: ["<u>", "</u>"], applied: /<u>([\s\S]*?)<\/u>/gi },
+  underline: { marks: ["<u>", "</u>"], applied: /<u>([^\n]*?)<\/u>/gi },
   link: { marks: ["[", "](https://)"], applied: /\[([^\]\n]*)\]\((?:[^\s()]|\([^\s()]*\))+\)/g },
 };
 
@@ -82,6 +82,37 @@ export function editChatFormat(text: string, from: number, to: number, command: 
     return { from: start, to: end, insert, selection: from === to ? [caret, caret] : [start, start + insert.length] };
   }
 
+  if (command === "link" || from === to) return wrapSelection(text, from, to, command);
+
+  const start = lineStart(text, from);
+  const end = lineEnd(text, text[to - 1] === "\n" ? to - 1 : to);
+  let lineAt = start;
+  let resultAt = start;
+  const selection: [number, number] = [from, to];
+  const insert = text.slice(start, end).split("\n").map((line) => {
+    const left = Math.max(from - lineAt, 0);
+    const right = Math.min(to - lineAt, line.length);
+    const bodyStart = LIST_PREFIX.exec(line)?.[0].length ?? 0;
+    const selectedStart = Math.min(right, Math.max(left, bodyStart));
+    const picked = line.slice(selectedStart, right);
+    const first = selectedStart + picked.length - picked.trimStart().length;
+    const last = right - (picked.length - picked.trimEnd().length);
+    const edit = first < last ? wrapSelection(line, first, last, command) : undefined;
+    const updated = edit ? line.slice(0, edit.from) + edit.insert + line.slice(edit.to) : line;
+    if (from >= lineAt && from <= lineAt + line.length) {
+      selection[0] = resultAt + (edit && left === first ? edit.selection[0] : left);
+    }
+    if (to >= lineAt && to <= lineAt + line.length + 1) {
+      selection[1] = resultAt + (edit && right === last && to === lineAt + right ? edit.selection[1] : to - lineAt + updated.length - line.length);
+    }
+    lineAt += line.length + 1;
+    resultAt += updated.length + 1;
+    return updated;
+  }).join("\n");
+  return { from: start, to: end, insert, selection };
+}
+
+function wrapSelection(text: string, from: number, to: number, command: keyof typeof WRAPS): ChatFormatEdit {
   const { marks: [open, close], applied } = WRAPS[command];
   for (const match of text.matchAll(applied)) {
     const start = match.index;
@@ -89,7 +120,7 @@ export function editChatFormat(text: string, from: number, to: number, command: 
     const inner = match[1] ?? match[2] ?? "";
     const bodyStart = start + open.length;
     const bodyEnd = bodyStart + inner.length;
-    if ((from === start && to === end) || (from >= bodyStart && to <= bodyEnd)
+    if ((from >= start && to <= end && from <= bodyEnd && to >= bodyStart)
       || (command === "link" && from > bodyEnd && to < end)) {
       const offset = (at: number) => start + Math.min(inner.length, Math.max(0, at - bodyStart));
       return { from: start, to: end, insert: inner, selection: [offset(from), offset(to)] };

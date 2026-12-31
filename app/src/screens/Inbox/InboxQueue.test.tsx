@@ -1221,7 +1221,7 @@ describe("the Inbox queue", () => {
     let hold = false;
     const chatPrefs = vi.fn(async () => { followed = [2]; return { conv: "c_general" }; });
     const chatThreads = async () => {
-      const threads = followed.map((root) => ({ conv: "c_general", conv_name: "general", root, excerpt: "quiet", replies: 0 }));
+      const threads = followed.map((root) => ({ conv: "c_general", conv_name: "general", root, excerpt: "<u>See</u> [notes](https://example.com)", replies: 0 }));
       if (hold) { hold = false; await new Promise<void>((done) => { late = done; }); }
       return { threads };
     };
@@ -1234,6 +1234,7 @@ describe("the Inbox queue", () => {
     expect([...group.querySelectorAll<HTMLElement>("[data-key]")].map((r) => r.dataset.key)).toEqual(["c_general:9"]);   // 2 is in the rows above
     expandThreads();
     const summary = within(group).getByTestId("row-summary");
+    expect(summary.textContent).toContain("See notes");
     summary.focus();
     fireEvent.click(summary);
     fireEvent.keyDown(summary, { key: "Enter" });

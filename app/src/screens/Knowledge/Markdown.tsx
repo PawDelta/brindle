@@ -41,7 +41,11 @@ export function chatPlainText(text: string, omitBareUrls = false): string {
   for (const m of text.matchAll(CHAT_INLINE)) {
     plain += text.slice(last, m.index);
     const inner = m[3] ?? m[5] ?? m[7] ?? m[8] ?? m[9] ?? m[10] ?? m.groups?.underline;
-    plain += omitBareUrls && m.groups?.bare ? " " : m[2] ?? (inner === undefined ? m[0] : chatPlainText(inner, omitBareUrls));
+    if (m[6] !== undefined && !chatHref(m[6])) {
+      plain += omitBareUrls ? "[" + m[5] + "] " : m[0];
+    } else {
+      plain += omitBareUrls && m.groups?.bare ? " " : m[2] ?? (inner === undefined ? m[0] : chatPlainText(inner, omitBareUrls));
+    }
     last = m.index + m[0].length;
   }
   // Excerpts may cut off the start of a label or the end of its address.
@@ -95,7 +99,7 @@ export function inline(text: string, key = "i", codeClass = `${mono} rounded bg-
     } else if (href) {
       out.push(link(href, nested(m[5], false, true)));
     } else if (m[6] !== undefined && openChatLink) {
-      out.push(nested(m[5], false, true));
+      out.push(renderText("[" + m[5], k), m[0].slice(m[5].length + 1));
     } else if (m[6] !== undefined) {
       out.push(
         <span key={k} className="underline decoration-line-strong" title={m[6]}>
