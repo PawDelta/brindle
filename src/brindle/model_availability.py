@@ -295,7 +295,7 @@ def reportable_models(signed_in: list[str]) -> dict[str, list[str]] | None:
     try:
         servers.extend(Catalog(frozenset(server.models), "compatible", complete=server.complete)
                        if server.problem is None else None
-                       for server in local_models.saved_servers())
+                       for server in local_models.saved_servers(include_unreadable=True))
     except Exception:  # Saved server settings or discovery may be unreadable.
         servers.append(None)
 

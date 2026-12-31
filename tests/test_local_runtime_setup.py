@@ -335,3 +335,28 @@ def test_cli_setup_is_refused_by_the_orgs_policy(repo, monkeypatch):
     monkeypatch.setattr(local_setup, "setup_runtime", lambda *a, **kw: pytest.fail("set up despite the policy"))
 
     assert CliRunner().invoke(cli.app, ["local", "setup"], input="y\n").exit_code == 1
+
+
+@pytest.mark.variant("CLI setup must authorize a custom model using its registered file ID")
+def test_cli_setup_accepts_a_custom_model_allowed_by_file_id(repo, monkeypatch):
+    from typer.testing import CliRunner
+
+    from brindle import cli
+
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(runtime, "supported", lambda: True)
+    monkeypatch.setattr(runtime, "_root", lambda: repo / "runtime")
+    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 64)
+    weights = repo / "own.gguf"
+    weights.write_bytes(b"weights")
+    set_user("local_runtime_model_path", str(weights))
+    file_id = runtime.register_model_file(weights)
+    access = team_policy.Access(org_id="acme", allowed_providers=("brindle-local",), allowed_models=(file_id,))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+
+    def setup(root, *, say, model, expected, authorize):
+        authorize()
+        return local_setup.SetupResult(ready=True, model=model)
+
+    monkeypatch.setattr(local_setup, "setup_runtime", setup)
+    assert CliRunner().invoke(cli.app, ["local", "setup"], input="y\n").exit_code == 0

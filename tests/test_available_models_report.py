@@ -21,7 +21,7 @@ REAL_SAVED_SERVERS = local_models.saved_servers
 @pytest.fixture
 def report_client(backend, monkeypatch):
     monkeypatch.setattr(ma, "reportable_models", REAL_REPORT)
-    monkeypatch.setattr(local_models, "saved_servers", lambda: [])
+    monkeypatch.setattr(local_models, "saved_servers", lambda **kwargs: [])
     monkeypatch.setattr(runtime, "supported", lambda: False)
     queries = []
 
@@ -49,7 +49,7 @@ def test_org_entitlement_reports_only_listed_model_ids(report_client, backend, m
     monkeypatch.setattr(runtime, "_custom_file", lambda value, setting: (value, None))
     own_id = "gguf-" + "a" * 64
     monkeypatch.setattr(runtime, "model_file_id", lambda path: own_id)
-    monkeypatch.setattr(local_models, "saved_servers", lambda: [
+    monkeypatch.setattr(local_models, "saved_servers", lambda **kwargs: [
         local_models.LocalServer("Studio", "http://localhost:1234/v1", ("studio/model", "http://localhost:1234")),
         local_models.LocalServer("llama.cpp", "http://localhost:8080/v1", ("llama/model",)),
     ])
@@ -98,28 +98,30 @@ def test_personal_entitlement_omits_model_report(report_client, backend, monkeyp
     assert queries == [{"providers": ["codex"]}]
 
 
-@pytest.mark.parametrize("available,ollama,incomplete_server,unreachable", [
-    (True, False, False, False),
-    (False, False, False, False),
-    pytest.param(False, True, False, False, marks=pytest.mark.variant(
+@pytest.mark.parametrize("available,ollama,saved_address,unreachable", [
+    (True, False, None, False),
+    (False, False, None, False),
+    pytest.param(False, True, None, False, marks=pytest.mark.variant(
         "an empty Ollama catalog cannot clear a previous Codex report after a failed Codex probe")),
-    pytest.param(True, False, True, False, marks=pytest.mark.variant(
+    pytest.param(True, False, "http://127.0.0.1:1234/v1", False, marks=pytest.mark.variant(
         "an incomplete saved server catalog cannot clear the previous report")),
-    pytest.param(True, False, False, True, marks=pytest.mark.variant(
+    pytest.param(True, False, "http://user:secret@127.0.0.1:1234/v1", False, marks=pytest.mark.variant(
+        "a saved address that cannot be read must preserve the previous report without exposing the address")),
+    pytest.param(True, False, None, True, marks=pytest.mark.variant(
         "an absent default Ollama server must allow clearing the previous report")),
-    pytest.param(True, True, False, True, marks=pytest.mark.variant(
+    pytest.param(True, True, None, True, marks=pytest.mark.variant(
         "an installed but unreachable Ollama server must preserve the previous report")),
 ])
 @pytest.mark.variant("an empty catalog must clear the org's report while an unreadable one must keep it")
 def test_empty_catalog_clears_but_unreadable_catalog_preserves_report(
-    report_client, backend, monkeypatch, available, ollama, incomplete_server, unreachable,
+    report_client, backend, monkeypatch, available, ollama, saved_address, unreachable,
 ):
     client, queries = report_client
     monkeypatch.setattr(doctor, "signed_in_providers", lambda: ["codex"])
     monkeypatch.setattr(providers, "which_cli", lambda name: "/bin/ollama" if ollama and name == "ollama" else None)
-    if incomplete_server:
+    if saved_address:
         monkeypatch.setattr(local_models, "saved_servers", REAL_SAVED_SERVERS)
-        monkeypatch.setattr(local_models, "_servers", lambda: ["http://127.0.0.1:1234/v1"])
+        monkeypatch.setattr(local_models, "_servers", lambda: [saved_address])
 
     def discover(request, budget):
         if request.provider == "native":
@@ -136,7 +138,9 @@ def test_empty_catalog_clears_but_unreadable_catalog_preserves_report(
     auth._fetch_entitlement(client, backend.issue()["access_token"], time.time(), ORG)
 
     [query] = queries
-    if available and not incomplete_server and not (ollama and unreachable):
+    if saved_address:
+        assert saved_address not in str(query)
+    if available and not saved_address and not (ollama and unreachable):
         assert json.loads(query["available_models"][0]) == {}
     else:
         assert "available_models" not in query

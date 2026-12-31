@@ -565,6 +565,7 @@ def register_model_file(path: Path, progress: OnProgress | None = None, *,
     file only: no grant is needed to identify it. A settings caller can wrap
     the record write to recheck its selection under the settings writer lock."""
     _require_platform()
+    configured = path
     path = _resolved_file(path)
     if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError("Choose a regular model file")
@@ -588,7 +589,11 @@ def register_model_file(path: Path, progress: OnProgress | None = None, *,
         progress(Progress("install", path.name))
 
     def write() -> None:
-        if _fingerprint(path.lstat()) != fingerprint:
+        try:
+            unchanged = _resolved_file(configured) == path and _fingerprint(path.lstat()) == fingerprint
+        except (OSError, ValueError, RuntimeError):
+            unchanged = False
+        if not unchanged:
             raise ValueError("The model changed while it was being identified")
         _write_record(_root() / "custom-gguf.json", {"path": str(path), "fingerprint": fingerprint,
                                                      "sha256": digest.hexdigest()})
@@ -598,7 +603,7 @@ def register_model_file(path: Path, progress: OnProgress | None = None, *,
     else:
         commit(write)
     file_id = "gguf-" + digest.hexdigest()
-    if model_file_id(path) != file_id:
+    if model_file_id(configured) != file_id:
         raise OSError("Could not record the model's identity")
     return file_id
 

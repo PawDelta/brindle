@@ -1,10 +1,10 @@
 # Org policy for local models: brindle's runtime and members' own servers
 
-Status: design, with engine stubs and failing (strict xfail) tests. Contract:
+Status: implemented in the engine. The org settings website rolls out separately. Contract:
 [`org-local-models.contract.json`](org-local-models.contract.json). It is the
 only copy of the policy cases: `tests/test_org_local_models.py` runs each
-once (`test_contract_classify`, `test_contract`, `test_contract_website_edit`,
-and the older-engine rows), and each row's `why` names the bug it catches.
+once (`test_contract_classify`, `test_contract`, and the older-engine rows),
+and each row's `why` names the bug it catches.
 
 ## Context
 
@@ -52,7 +52,7 @@ The slugs fit the website's provider pattern (`^[a-z0-9][a-z0-9_-]{0,31}$`).
 
 ### Classifying a native profile
 
-`team_policy.native_kind(api, base_url, managed_endpoint=None)` (stub) decides,
+`team_policy.native_kind(api, base_url, managed_endpoint=None)` decides,
 in this order:
 
 0. `managed_endpoint` given and `base_url` equal to it (trailing `/` ignored)
@@ -80,8 +80,7 @@ allowing it.
 Every path classifies the same thing: the profile **as launched**, that is
 `managed_models.apply_profile(current(repo_root), profile)`, with
 `managed_endpoint` the endpoint that applied. One helper does it,
-`team_policy.profile_kind(profile, repo_root)` (implemented with the stubs
-above, not a stub of its own yet): it loads the managed routing once (as
+`team_policy.profile_kind(profile, repo_root)`, which loads the managed routing once (as
 `access()` already does), applies it, and calls `native_kind`. `Access`
 carries `managed_endpoint` so a path holding an `Access` classifies without
 reloading. `policy._profile_fields` returns the kind from this helper and
@@ -92,7 +91,7 @@ judged `hosted-api` at launch. The kind never comes from the model name.
 
 ### The decision
 
-`Access.allows_native(profile, kind, model, file_id=None)` (stub) is the one
+`Access.allows_native(profile, kind, model, file_id=None)` is the one
 test every native path asks:
 
 ```
@@ -137,11 +136,11 @@ Nothing else; an unknown kind is refused.
   as `native`: a kept `ollama` would still grant own servers after the admin
   turned them off. The result decides the switched kind as the switch says
   and every other kind as before; `website_edits` in the contract has the
-  examples and `test_contract_website_edit` checks both properties.
+  website migration examples.
 
 ### Model ids admins allow
 
-`local_model_allowed(allowed_models, kind, model, file_id)` (stub). With
+`local_model_allowed(allowed_models, kind, model, file_id)` checks the allowlist. With
 `allowed_models` None, any model. Otherwise:
 
 - brindle local, catalog: by catalog name (`qwen3.8-27b`, `qwen3.5-4b`,
@@ -173,7 +172,7 @@ knows (the pinned catalog files). Setup and download (`local_setup` lines
 under a `gguf-`-only grant, setup would be refused before it could learn it.
 So identifying is a step of its own:
 
-- `runtime.register_model_file(path, progress)` (stub) hashes the file and
+- `runtime.register_model_file(path, progress)` hashes the file and
   writes `{path, fingerprint, sha256}` (the `_fingerprint`: device, inode,
   mode, size, mtime, ctime) to a private record under the runtime folder. It
   follows `_matches`: open with `private_file.open_no_link`, take the
@@ -186,7 +185,7 @@ So identifying is a step of its own:
   cancellable background job, like a download, when the person chooses a
   GGUF (`local_runtime_model_path`), and shows the id for the person to give
   their admin.
-- `runtime.model_file_id(path)` (stub) returns `gguf-<sha256>` only while the
+- `runtime.model_file_id(path)` returns `gguf-<sha256>` only while the
   record's path and fingerprint match the file now; any change (replaced in
   place, touched, moved) gives None until it is identified again.
 - Binding to the launch: `runtime.Selection` gains `file_id`, filled by
@@ -201,8 +200,8 @@ So identifying is a step of its own:
 
 ### The available_models report
 
-`reportable_models` gains two entries, built by `model_availability.local_report`
-(stub, pure) from inputs it gathers:
+`reportable_models` gathers the inputs for two entries built by
+`model_availability.local_report`:
 
 ```json
 {
@@ -291,10 +290,10 @@ Refusal text names the switch: "org X doesn't allow brindle's local runtime" /
 
 ## Rollout
 
-1. Engine: implement the stubs, wire every path above, drop the xfail marks.
-2. Website: accept the report keys, add the two switches, migrate `native`
-   on edit only.
-3. Release note: lists with the new slugs need this brindle version.
+The engine implements the policy and model reports described above. The
+separate website rollout accepts the report keys, adds the two switches, and
+migrates legacy aliases on edit. Lists with the new slugs require a brindle
+version that supports them.
 
 ## Open questions
 
