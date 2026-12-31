@@ -460,6 +460,8 @@ def test_need_user_blocks_until_they_reply(db, root, monkeypatch):
     initial = autopilot.on_stop(db, agent, {})
     assert initial and autopilot.NUDGE_HEAD in initial["reason"]
     autopilot.need_user(db, "boss", "Postgres or SQLite?", ask=True)
+    beside = autopilot.on_stop(db, agent, {})   # once: the other milestone may not need the answer
+    assert beside and autopilot.NUDGE_HEAD not in beside["reason"]
     assert autopilot.on_stop(db, agent, {}) is None
     assert "Postgres or SQLite?" in autopilot.progress(db, "boss")
     clock[0] = start + 3599.0
@@ -478,6 +480,26 @@ def test_need_user_blocks_until_they_reply(db, root, monkeypatch):
     resumed = autopilot.on_stop(db, agent, {})
     assert resumed and resumed["decision"] == "block"
     assert autopilot.NUDGE_HEAD in resumed["reason"]
+
+
+def test_open_question_holds_only_its_own_work(db, root, monkeypatch):
+    agent, _ = root
+    working = []
+    monkeypatch.setattr(autopilot, "split_workers", lambda *a, **k: (working, []))
+    monkeypatch.setattr(agents, "runs_process", lambda a: True)
+    autopilot.set_goal(db, "boss", "Ship", [("API", "false", None), ("UI", "false", None)])
+    autopilot.need_user(db, "boss", "Postgres or SQLite?", ask=True)
+    working.append(agent)
+    assert autopilot.on_stop(db, agent, {}) is None      # its worker's result wakes it
+    working.clear()
+    assert autopilot.on_stop(db, agent, {})["decision"] == "block"
+    assert db.get_autopilot("boss").state == "blocked"   # the question stays open
+    assert autopilot.on_stop(db, agent, {}) is None      # once per question
+    autopilot.need_user(db, "boss", "Blue or green?", ask=True)
+    assert autopilot.on_stop(db, agent, {})["decision"] == "block"
+    db.record_check(db.milestones("boss")[0].id, True, "")
+    autopilot.need_user(db, "boss", "Round or square?", ask=True)
+    assert autopilot.on_stop(db, agent, {}) is None      # only the milestone it asks about is left
 
 
 @pytest.fixture

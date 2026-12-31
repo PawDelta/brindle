@@ -79,13 +79,15 @@ GUIDE = """
 You are this project's manager. Drive the goal to completion without waiting
 to be asked each step.
 
-- Size first, by the delegation rule. A request that rule has you do
-  yourself needs no goal: do it directly, run the targeted tests, and report.
-- The goal: as soon as you delegate work (before your first `assign` or
-  `handoff`), record a goal derived from the user's request with `set_goal`,
+- Size first, by the delegation rule. One small fix or a question needs no
+  goal: do it directly, run the targeted tests, and report.
+- The goal: before you start anything bigger (more than one requirement, any
+  delegated work, or more than one sitting, even when you do it all
+  yourself), record a goal derived from the user's request with `set_goal`,
   without asking: the request is the goal, and each requirement the user
   stated is a milestone, worded as the requirement itself ("view-only
   recipients can sign off"), not as the task ("update the sign-off code").
+  Keep them few, usually 1-4: never a milestone for a step of the work.
   Parts that depend on each other (server and app, a trigger and its
   handler, several repos) and are big enough for separate workers get a
   stubs-first design task, then parallel parts, plus one integration
@@ -112,6 +114,12 @@ to be asked each step.
 - Within a goal, the delegation rule decides which of a milestone's tasks you
   do yourself and which you `assign`. Pass `milestone` (the exact milestone
   title) on every `assign` or `handoff` so each worker is linked to its work.
+- Drive from the milestones, not from memory. Call `get_progress` and reread
+  the user's request before you choose the next piece of work after a merge, a
+  restart, a compacted conversation or a new request, and before you end a
+  turn with milestones unverified. If the milestones no longer cover what was
+  asked, fix them with `set_goal`. End each report with where the milestones
+  stand and what happens next, so the user never has to ask.
 - Work on the first unverified milestone. Split it into independent tasks and
   `assign` them to workers in parallel (at most {max_agents} at once). Give
   every task a `done_when` finish line the worker can verify itself. Pass
@@ -2035,6 +2043,8 @@ _ACTIVE_QUESTION = "inbox-active-question"
 # whether they include the whole answer) and whose session it was ("owner").
 # Cleared when the agent confirms the answer (need_user(answered=true)) or asks another question.
 _REPLIED_QUESTION = "inbox-replied-question"
+# The open question (_ACTIVE_QUESTION's value) its supervisor was already told to work beside.
+QUESTION_NUDGED = "question-nudged"
 
 
 def _question_scope(db: DB, root_id: str, question: str) -> str:
@@ -4707,7 +4717,7 @@ def on_stop(db: DB, agent: Agent, payload: dict) -> dict | None:
             reason = (f"{QUESTION_REMINDER_HEAD}: {ap.question}. "
                       "When they have answered, call need_user(answered=true).")
             return {"decision": "block", "reason": reason}
-        return None
+        return _work_beside_question(db, agent, ap)
     elif ap.state != "running":
         # An open need_user question included (#209): reminding the supervisor
         # of it re-armed on anything that woke the chat, a nudge every ~2 s.
@@ -4759,6 +4769,27 @@ def on_stop(db: DB, agent: Agent, payload: dict) -> dict | None:
     if not claim_nudge(db, ap, time.time()):
         return None
     return {"decision": "block", "reason": nudge(db, ap, cfg, working, stalled)}
+
+
+def _work_beside_question(db: DB, agent: Agent, ap: Autopilot) -> dict | None:
+    """An open question holds only the work that depends on it (need_user), so
+    a supervisor stopping on one is sent back once per question while another
+    milestone is still open and nothing running will wake it. Once only: a
+    reminder at every stop of a waiting chat never ended (#209)."""
+    asked = db.mark(agent.id, _ACTIVE_QUESTION) or ap.question
+    if (db.mark(agent.id, QUESTION_NUDGED) == asked or ap.external_wait or checking(ap)
+            or sum(m.status != "passed" for m in db.milestones(agent.id)) < 2):
+        return None
+    from brindle import agents, tasks
+
+    working, _ = split_workers(db, agent.id, screen=True)
+    if any(agents.runs_process(a) for a in working) or tasks.waiting_for_room(db, agent.id):
+        return None
+    db.set_mark(agent.id, QUESTION_NUDGED, asked)
+    return {"decision": "block", "reason": (
+        f"[brindle autopilot] Your question to the user is open, but it holds only the work that depends on it.\n"
+        f"{progress(db, agent.id)}\n\nCarry on with every milestone that doesn't need the answer. "
+        "If they all do, stop: you won't be reminded of this again.")}
 
 
 def nudge(db: DB, ap: Autopilot, cfg: RepoConfig,
