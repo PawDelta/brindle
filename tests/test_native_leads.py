@@ -56,6 +56,7 @@ def test_malformed_profile_does_not_hide_valid_native_profile(repo, monkeypatch,
             assert bool(gate.policy_refusal(profile, profile.provider, profile.model)) is (name == "bad")
 
 
+@pytest.mark.variant("one malformed saved address can abort the scan and hide valid local servers")
 def test_local_server_scan_skips_malformed_endpoint(repo):
     root = str(repo)
     _profile(repo, "bad", 'base_url: "http://[::1"\nmodel: broken\n')
