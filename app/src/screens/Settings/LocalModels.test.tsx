@@ -97,7 +97,7 @@ it("allows an own file when no built-in model fits", async () => {
   let started = false;
   const client = {
     localRuntime: async () => ({ refusal: path ? null : { code: "no_model", reason: "No model fits" }, offer: path ? { id: "own", model: "custom-gguf" } : null }),
-    localRuntimeModels: async () => ({ models: path ? [{ name: "custom-gguf", installed: false, on_disk: 1, running: started, sizes: ["light"] }] : [] }), localRuntimeSettings: async () => ({ model_path: path }),
+    localRuntimeModels: async () => ({ models: path ? [{ name: "custom-gguf", path: path, installed: false, on_disk: 1, running: started, sizes: ["light"] }] : [] }), localRuntimeSettings: async () => ({ model_path: path }),
     localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
     saveLocalRuntimeSettings: async (value: { model_path: string }) => { path = value.model_path; return value; },
     startLocalSetup: async () => { started = true; return { state: "done" }; },
@@ -426,7 +426,7 @@ it("starts an own model file even before the engine is installed", async () => {
   let started = false;
   const client = {
     localRuntime: async () => ({ offer: { id: "offer", model: "custom-gguf", custom: true, size: 1024 }, refusal: null, engine: false, installed: false, running: started, removable: false, memory: null, routing: {}, overrides: {}, job: null }),
-    localRuntimeModels: async () => ({ models: [{ name: "custom-gguf", size: 1024, min_memory_gb: 1, fits: true, installed: false, on_disk: 1024, in_use: false, sizes: ["light"], assigned: [], running: started }] }),
+    localRuntimeModels: async () => ({ models: [{ name: "custom-gguf", path: "/models/own.gguf", size: 1024, min_memory_gb: 1, fits: true, installed: false, on_disk: 1024, in_use: false, sizes: ["light"], assigned: [], running: started }] }),
     localRuntimeSettings: async () => ({ model_path: "/models/own.gguf" }),
     localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
     startLocalSetup: async () => { started = true; return { id: "setup", kind: "setup", model: "custom-gguf", phase: "done", state: "done" }; },
@@ -440,29 +440,20 @@ it("starts an own model file even before the engine is installed", async () => {
   await waitFor(() => expect(item.getByRole("button", { name: "Stop" })).toBeTruthy());
 });
 
-it("shows a file ID only beside the path read around its inventory", async () => {
-  let path = "/models/a.gguf";
-  let finishInventory: (() => void) | undefined;
-  const inventory = (fileId: string) => ({ models: [{ name: "custom-gguf", sizes: [], file_id: fileId }] });
+it("shows the path and file ID from the same models response", async () => {
   const client = {
     localRuntime: async () => ({ refusal: null, engine: true }),
-    localRuntimeModels: async () => {
-      if (path === "/models/a.gguf") {
-        path = "/models/b.gguf";
-        return inventory("gguf-a");
-      }
-      return new Promise((resolve) => { finishInventory = () => resolve(inventory("gguf-b")); });
-    },
-    localRuntimeSettings: async () => ({ model_path: path }),
+    localRuntimeModels: async () => ({ models: [{ name: "custom-gguf", sizes: [], path: "/models/b.gguf", file_id: "gguf-b" }] }),
+    localRuntimeSettings: async () => ({ model_path: "/models/a.gguf" }),
     localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
   } as unknown as DaemonClient;
   render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
   fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
-  expect(document.querySelector('[data-file-id="gguf-a"]')).toBeNull();
-  await act(async () => { finishInventory?.(); });
+  const copy = await screen.findByRole("button", { name: "Copy" });
   const item = within(document.querySelector('[data-model="custom-gguf"]') as HTMLElement);
+  expect(copy.closest("[data-file-id]")?.getAttribute("data-file-id")).toBe("gguf-b");
+  expect(item.queryByText("/models/a.gguf")).toBeNull();
   expect(item.getByText("/models/b.gguf")).toBeTruthy();
-  expect(item.getByRole("button", { name: "Copy" }).closest("[data-file-id]")?.getAttribute("data-file-id")).toBe("gguf-b");
 });
 
 it("chooses and identifies an own file when policy allows only its digest", async () => {
@@ -475,7 +466,7 @@ it("chooses and identifies an own file when policy allows only its digest", asyn
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   const client = {
     localRuntime: async () => ({ offer: fileId ? { id: "offer", model: "custom-gguf", custom: true, size: 1024 } : null, refusal: fileId ? null : refusal, engine: false, running: false, routing: {}, job: null }),
-    localRuntimeModels: async () => ({ models: path ? [{ name: "custom-gguf", size: 1024, min_memory_gb: 0, fits: true, installed: false, on_disk: 1024, in_use: false, sizes: ["light"], assigned: [], running, file_id: fileId, refused: fileId ? null : refusal.reason }] : [] }),
+    localRuntimeModels: async () => ({ models: path ? [{ name: "custom-gguf", path: path, size: 1024, min_memory_gb: 0, fits: true, installed: false, on_disk: 1024, in_use: false, sizes: ["light"], assigned: [], running, file_id: fileId, refused: fileId ? null : refusal.reason }] : [] }),
     localRuntimeSettings: async () => ({ model_path: path }),
     saveLocalRuntimeSettings: async (value: { model_path: string }) => { path = value.model_path; return value; },
     localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
@@ -502,13 +493,14 @@ it("chooses and identifies an own file when policy allows only its digest", asyn
 
 // The whole runtime refused by policy, or its settings broken (which leaves them configurable) while the file is refused.
 it.each([
-  { refusal: "policy", problem: null },
-  { refusal: "settings", problem: "local_runtime_lora_path must name an existing GGUF" },
-])("keeps Remove enabled on a refused own file, without Start or Choose file ($refusal)", async ({ refusal, problem }) => {
-  let path: string | null = "/models/own.gguf";
+  { refusal: "policy", problem: null, storedPath: "/models/own.gguf" },
+  { refusal: "settings", problem: "Invalid adapter", storedPath: "/models/own.gguf" },
+  { refusal: "settings", problem: "Invalid model path", storedPath: 42 },
+])("keeps Remove enabled on a refused own file, without Start or Choose file ($refusal, $storedPath)", async ({ refusal, problem, storedPath }) => {
+  let path: string | number | null = storedPath;
   const client = {
     localRuntime: async () => ({ offer: null, refusal: { code: refusal, reason: "Not allowed" }, engine: true, installed: true, running: false, routing: {}, job: null }),
-    localRuntimeModels: async () => ({ models: [{ name: "custom-gguf", size: 1024, min_memory_gb: 0, fits: true, installed: true, on_disk: 1024, in_use: false, sizes: ["light"], assigned: [], running: false, refused: "Your organization doesn't allow this model file." }] }),
+    localRuntimeModels: async () => ({ models: [{ name: "custom-gguf", path: typeof path === "string" ? path : null, size: 1024, min_memory_gb: 0, fits: true, installed: true, on_disk: 1024, in_use: false, sizes: ["light"], assigned: [], running: false, refused: "Your organization doesn't allow this model file." }] }),
     localRuntimeSettings: async () => ({ model_path: path, problem }),
     localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
     saveLocalRuntimeSettings: async (value: { model_path: string | null }) => { path = value.model_path; return value; },

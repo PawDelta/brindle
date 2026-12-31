@@ -677,6 +677,7 @@ class RuntimeModel:
     agents: int | None = None       # running agents that hold it; None too without a database
     refused: str | None = None
     file_id: str | None = None      # the person's own file: the id an org admin allows it by, once identified
+    path: str | None = None         # the configured path of the person's own file
 
 
 @dataclass(frozen=True)
@@ -841,14 +842,15 @@ def runtime_models(db=None, repo_root: str | None = None) -> list[RuntimeModel]:
         None if found is None or found.in_use is None else name in found.in_use,
         _sizes_of(name), assigned(name), **facts(name)) for name, spec in runtime.MODELS.items()]
     name = runtime.CUSTOM_MODEL
-    chosen = user is not None and user.get("local_runtime_model_path") is not None
+    configured_path = user.get("local_runtime_model_path") if user is not None else None
+    path = configured_path if isinstance(configured_path, str) else None
     # A running one is listed to be stopped; an assigned one, so its tasks can be taken back.
     file_id = None
-    if chosen or (servers and name in servers) or assigned(name):
+    if configured_path is not None or (servers and name in servers) or assigned(name):
         custom_size = None
-        if chosen:
+        if configured_path is not None:
             # The file's id doesn't depend on the adapter or flags being usable.
-            if isinstance(path := user["local_runtime_model_path"], str):
+            if path is not None:
                 file_id = runtime.model_file_id(Path(path))
             with suppress(ValueError):
                 custom_size = runtime.selection(name, user).size
@@ -856,7 +858,7 @@ def runtime_models(db=None, repo_root: str | None = None) -> list[RuntimeModel]:
             name, custom_size or 0, 0, custom_size < memory_gb * 2**30 if custom_size and memory_gb else None,
             found and found.engine and bool(custom_size), custom_size,
             None if found is None or found.in_use is None else name in found.in_use,
-            _sizes_of(name), assigned(name), **facts(name), file_id=file_id))
+            _sizes_of(name), assigned(name), **facts(name), file_id=file_id, path=path))
     access = team_policy.access(repo_root)
     visible = []
     for row in models:

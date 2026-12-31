@@ -3108,6 +3108,7 @@ class LocalRuntimeModelDTO(_DTO):
     agents: int | None = None
     refused: str | None = None
     file_id: str | None = None      # the person's own file, once identified: the id an org admin allows
+    path: str | None = None
 
 
 class LocalRuntimeModelsDTO(_DTO):

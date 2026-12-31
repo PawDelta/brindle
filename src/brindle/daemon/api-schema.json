@@ -14668,6 +14668,18 @@
           ],
           "title": "On Disk"
         },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
         "refused": {
           "anyOf": [
             {
@@ -14835,6 +14847,18 @@
                 }
               ],
               "title": "On Disk"
+            },
+            "path": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Path"
             },
             "refused": {
               "anyOf": [

@@ -1321,6 +1321,8 @@ def test_unsupported_runtime_does_not_identify_or_look_up_a_file(repo, monkeypat
     pytest.param(True, id="cancel"),
 ])
 def test_the_identify_job_returns_the_own_files_id_and_the_row_shows_it(repo, machine, cancel_before_commit):
+    from brindle.daemon.routes_local_models import runtime_models
+
     weights, adapter = repo / "mine.gguf", repo / "adapter.gguf"
     weights.write_bytes(b"weights")
     adapter.write_bytes(b"adapter")
@@ -1349,7 +1351,9 @@ def test_the_identify_job_returns_the_own_files_id_and_the_row_shows_it(repo, ma
     assert cancellations == [(None, "not_cancellable")]
     expected = "gguf-" + hashlib.sha256(b"weights").hexdigest()
     assert (local_models.setup_job().state, local_models.setup_job().file_id) == ("done", expected)
-    assert told[-1].file_id == expected and custom().file_id == expected
+    row = next(row for row in runtime_models(None, {}, {})["models"] if row["name"] == runtime.CUSTOM_MODEL)
+    assert told[-1].file_id == expected
+    assert (row["path"], row["file_id"]) == (str(weights), expected)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The file-id record reader is POSIX-only")
