@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import time
+import tomllib
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -1131,7 +1132,10 @@ def test_supervisor_resume_keeps_prompt(db, ws, monkeypatch, provider):
     assert "saved-session" in launched
     # Too long for Windows' command line, a prompt is in the file the command names.
     filed = [Path(p).read_text(encoding="utf-8") for p in providers.task_files(launched)]
-    delivered = "\n".join([*launched, *filed, *queued])
+    # Codex's are a TOML setting; on Windows it names the file that holds them.
+    standing = [tomllib.loads(a)["developer_instructions"] for a in launched if a.startswith("developer_instructions=")]
+    filed += [Path(s.splitlines()[-1]).read_text(encoding="utf-8") for s in standing if s.endswith(f"{agent.id}.md")]
+    delivered = "\n".join([*launched, *standing, *filed, *queued])
     assert load_profile("supervisor", ws.repo_root).prompt.strip() in delivered
     assert "continue the task" in delivered
 
