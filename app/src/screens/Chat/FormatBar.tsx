@@ -144,6 +144,7 @@ function wrapSelection(text: string, from: number, to: number, command: keyof ty
     const address = from + label.length + 3;
     return { from, to, insert: open + label + close, selection: [address, address + "https://".length] };
   }
-  const insideWord = command === "italic" && (/\w/.test(text[from - 1] ?? "") || /\w/.test(text[to] ?? ""));
-  return { from, to, insert: insideWord ? `*${picked}*` : open + picked + close, selection: [from + open.length, to + open.length] };
+  // _ marks italic only around whole words with no _ of their own.
+  const star = command === "italic" && (picked.includes("_") || /\w/.test(text[from - 1] ?? "") || /\w/.test(text[to] ?? ""));
+  return { from, to, insert: star ? `*${picked}*` : open + picked + close, selection: [from + open.length, to + open.length] };
 }

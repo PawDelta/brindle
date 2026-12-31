@@ -22,7 +22,10 @@ function chatHref(address: string): string | undefined {
   if (!/^(?:https?:\/\/|www\.|mailto:)/i.test(address) || /[\s<>"\\\x00-\x1f\x7f]/.test(address)) return;
   try {
     const url = new URL(/^www\./i.test(address) ? `https://${address}` : address);
-    if (url.protocol !== "mailto:" || url.pathname) return url.href;
+    if (url.protocol !== "mailto:" || url.pathname) {
+      // Only the characters the desktop's open_url takes (src-tauri/src/lib.rs): URL leaves a few others, {} among them.
+      return url.href.replace(/[^\w\-.~:/?#[\]@!$&'()*+,;=%]/g, encodeURIComponent);
+    }
   } catch { /* An invalid address stays text. */ }
 }
 
