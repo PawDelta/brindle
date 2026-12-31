@@ -22,3 +22,4 @@ model_routing_plan.*
 open_plan.py
 
 /node_modules/
+test-results/
