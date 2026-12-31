@@ -38,7 +38,7 @@ export function Prose({ text, tail, renderText, renderCode, compact = false, ope
       const body = lines.slice(i + 1, closes);
       i = closes + 1;
       blocks.push(
-        renderCode?.(body.join("\n"), line.trim().slice(3).trim().split(/\s+/)[0], key()) ??
+        renderCode?.(body.join("\n"), line.trim().replace(/^(`+|~+)/, "").trim().split(/\s+/)[0], key()) ??
         <pre key={key()} className="overflow-x-auto rounded-ctl bg-field px-3 py-2 font-mono text-[12.5px] leading-[20px] text-ink">
           {body.join("\n")}
         </pre>,

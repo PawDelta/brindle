@@ -137,6 +137,7 @@ it.each([
   ["```py\n@here\n```\n@ana", ["ana"], false],
   ["a stray ` here\n\n@ana and another `", ["ana"], false],
   ["> `example\n> @here`", [], false],
+  ["````md\n```\n@here\n```\n````\n@ana", ["ana"], false],
   ["- **@ana**\n> ask @here", ["ana"], true],
   ["**@anaé** and @here.example", [], false],
   ["Thanks @Ana. Tell @here.", ["ana"], true],

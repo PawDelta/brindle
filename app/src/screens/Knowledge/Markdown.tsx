@@ -136,14 +136,19 @@ const cells = (row: string) =>
 /* The block grammar, shared with the design doc's own renderer (Session/Visuals/DocText.tsx). */
 export const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
 // Backticks later in the line make it inline code: ```npm test``` fails.
-export const FENCE = /^\s*(```(?!.*[^`].*`)|~~~)/;
+export const FENCE = /^\s*(`{3,}(?!.*`)|~{3,})/;
+/* A block ends at a line of nothing but its own mark, at least as long: a ```` block can hold ``` ones. */
+export const closesFence = (line: string, fence: string) => {
+  const mark = line.trim();
+  return mark.startsWith(fence) && [...mark].every((c) => c === fence[0]);
+};
 
 /* Where the code block that line `i` opens closes: that line, or the end when nothing closes it. None: it opens none. */
 export function fenceEnd(lines: string[], i: number): number | undefined {
   const fence = FENCE.exec(lines[i])?.[1];
   if (!fence) return;
   let end = i + 1;
-  while (end < lines.length && !lines[end].trim().startsWith(fence)) end++;
+  while (end < lines.length && !closesFence(lines[end], fence)) end++;
   return end;
 }
 export const BULLET = /^\s*[-*+]\s+(.*)$/;
@@ -173,7 +178,7 @@ export function Markdown({ text, section }: { text: string; section?: string }) 
     const fence = FENCE.exec(line);
     if (fence) {
       const body: string[] = [];
-      for (i++; i < lines.length && !lines[i].trim().startsWith(fence[1]); i++) body.push(lines[i]);
+      for (i++; i < lines.length && !closesFence(lines[i], fence[1]); i++) body.push(lines[i]);
       i++;
       blocks.push(
         <pre key={key()} className={`${mono} overflow-x-auto rounded-md border border-line bg-surface-2 px-s2 py-s1 text-ink-2`}>

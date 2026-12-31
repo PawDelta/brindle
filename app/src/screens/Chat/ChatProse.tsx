@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { openExternal } from "../../api/open";
 import { quiet } from "../../components/ui";
 import { EmojiText, isShortEmojiMessage } from "../../emoji/Emoji";
-import { FENCE } from "../Knowledge/Markdown";
+import { FENCE, closesFence } from "../Knowledge/Markdown";
 import { Prose } from "../Session/Native/Prose";
 import { CodeCard } from "./CodeCard";
 
@@ -23,7 +23,7 @@ export function ChatProse({ text, renderText }: {
   let fence: string | undefined;
   for (let i = 0; i < Math.min(end, lines.length); i++) {
     if (fence) {
-      if (lines[i].trim().startsWith(fence)) fence = undefined;
+      if (closesFence(lines[i], fence)) fence = undefined;
     } else {
       fence = FENCE.exec(lines[i])?.[1];
     }
