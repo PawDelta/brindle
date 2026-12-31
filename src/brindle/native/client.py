@@ -130,6 +130,7 @@ class Endpoint:
     region: str | None = None    # bedrock and vertex
     project: str | None = None   # vertex
     api_key_env: str | None = None
+    file_id: str | None = None    # a launch authorized for one specific custom GGUF
 
     def url(self, stream: bool = False) -> str:
         """Where requests go. Only the cloud routes have a separate streaming URL."""
@@ -600,7 +601,10 @@ class Client:
             request_data = data
             if llama:
                 try:
-                    alias = runtime.selection(self.endpoint.model).alias
+                    selection = runtime.selection(self.endpoint.model)
+                    if self.endpoint.file_id and selection.file_id != self.endpoint.file_id:
+                        raise ClientError("The authorized model file changed")
+                    alias = selection.alias
                 except (OSError, ValueError):
                     raise ClientError("could not resolve the local runtime selection") from None
                 if alias != self.endpoint.model:
@@ -621,10 +625,10 @@ class Client:
                     if served is None:
                         raise urllib.error.URLError(f"llama-server model {self.endpoint.model} is unverified")
                     try:
-                        current_alias = runtime.selection(self.endpoint.model).alias
+                        current = runtime.selection(self.endpoint.model)
                     except (OSError, ValueError):
                         raise ClientError("could not resolve the local runtime selection") from None
-                    if current_alias != wire.model:
+                    if current != selection:
                         raise ClientError("the local runtime selection changed before the request")
                 if llama and not serve.llama_owned(self.endpoint.base_url):
                     raise ClientError("unowned llama-server on the reserved port; refusing to send credentials or prompts")

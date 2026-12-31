@@ -21,6 +21,7 @@ from brindle import bus, disk, git
 from brindle.daemon.routes_actions import _endpoint, _get, start_job
 from brindle.db import DB
 from brindle.native import local_models
+from brindle.pro import team_policy
 from brindle.service import dto
 from brindle.service.errors import ServiceError
 
@@ -58,25 +59,30 @@ def _publish(job: local_models.SetupJob) -> None:
 
 
 def find_servers(db: DB, params: dict, body: dict) -> Any:
-    return {"servers": _each(dto.LocalServerDTO, local_models.find_servers())}
+    return {"servers": _each(dto.LocalServerDTO, local_models.find_servers(_repo(params)))}
 
 
 def check_server(db: DB, params: dict, body: dict) -> Any:
-    return _out(dto.LocalServerDTO, local_models.check_server(_text(body, "url"), confirmed=_confirmed(body)))
+    return _out(dto.LocalServerDTO, local_models.check_server(
+        _text(body, "url"), confirmed=_confirmed(body), repo_root=_repo(body)))
 
 
 def tool_test(db: DB, params: dict, body: dict) -> Any:
     url, model, confirmed = _text(body, "url"), _text(body, "model"), _confirmed(body)
+    root = _repo(body)
     return start_job("local_models.tool_test", lambda db, job: _out(
-        dto.LocalToolTestDTO, local_models.try_tool_call(url, model, confirmed=confirmed)))
+        dto.LocalToolTestDTO, local_models.try_tool_call(url, model, confirmed=confirmed, repo_root=root)))
 
 
 def saved_servers(db: DB, params: dict, body: dict) -> Any:
-    return {"servers": _each(dto.LocalServerDTO, local_models.saved_servers())}
+    access = team_policy.access(_repo(params))
+    return {"servers": _each(dto.LocalServerDTO, [
+        local_models.offered_server(server, access) for server in local_models.saved_servers()])}
 
 
 def save_server(db: DB, params: dict, body: dict) -> Any:
-    return _out(dto.LocalServerDTO, local_models.save_server(_text(body, "url"), confirmed=_confirmed(body)))
+    return _out(dto.LocalServerDTO, local_models.save_server(
+        _text(body, "url"), confirmed=_confirmed(body), repo_root=_repo(body)))
 
 
 def forget_server(db: DB, params: dict, body: dict) -> Any:
@@ -88,7 +94,7 @@ def forget_server(db: DB, params: dict, body: dict) -> Any:
 
 
 def saved_models(db: DB, params: dict, body: dict) -> Any:
-    return {"models": _each(dto.LocalSavedModelDTO, local_models.saved_models())}
+    return {"models": _each(dto.LocalSavedModelDTO, local_models.saved_models(_repo(params)))}
 
 
 def save_model(db: DB, params: dict, body: dict) -> Any:
@@ -122,7 +128,7 @@ def runtime_status(db: DB, params: dict, body: dict) -> Any:
 
 
 def runtime_models(db: DB, params: dict, body: dict) -> Any:
-    return {"models": _each(dto.LocalRuntimeModelDTO, local_models.runtime_models(db))}
+    return {"models": _each(dto.LocalRuntimeModelDTO, local_models.runtime_models(db, _repo(params)))}
 
 
 def runtime_settings(db: DB, params: dict, body: dict) -> Any:

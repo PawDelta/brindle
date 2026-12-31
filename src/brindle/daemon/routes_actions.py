@@ -2594,7 +2594,7 @@ def create_profile(db: DB, params: dict, body: Body) -> Any:
         provider = "claude"  # The parser's default when the file has only extends.
     else:
         provider = "claude" if provider is None else provider
-        _validate_profile_model(repo, name, provider, model, effort)
+        _validate_profile_model(repo, name, provider, model, effort, base_url=_get(body, "base_url"))
         instructions = instructions or "Describe the role here."
     text = profiles.profile_text(name, description, instructions, extends=extends, provider=provider,
                                  model=model, effort=effort, rules=rules)
@@ -2614,7 +2614,8 @@ def create_profile(db: DB, params: dict, body: Body) -> Any:
     return {"name": name, "path": str(target)}
 
 
-def _validate_profile_model(repo: str, name: str, provider: str, model: str | None, effort: str | None) -> None:
+def _validate_profile_model(repo: str, name: str, provider: str, model: str | None, effort: str | None,
+                            *, base_url: str | None = None) -> None:
     from brindle import config, providers
     from brindle.pro.team_policy import model_refusal
     from brindle.service.routing import RoutingPolicy
@@ -2628,6 +2629,25 @@ def _validate_profile_model(repo: str, name: str, provider: str, model: str | No
     if model is not None and not model.isprintable():
         raise ServiceError("invalid", "model must be one line of plain text")
     access = RoutingPolicy.load(repo).access
+    if provider == "native":
+        from brindle.pro import team_policy
+
+        # A new profile may not have an endpoint yet. Admission always checks
+        # the actual endpoint once the profile is resolved for launch.
+        if base_url:
+            try:
+                kinds = (team_policy.native_kind(None, base_url, access.managed_endpoint),)
+            except ValueError:
+                raise ServiceError("invalid", "Invalid model endpoint") from None
+        else:
+            kinds = team_policy.NATIVE_KINDS
+        for kind in kinds:
+            file_id = team_policy.native_file_id(kind, model)
+            if access.allows_native(name, kind, model, file_id):
+                return
+        why = (access.native_denial(kind, model, file_id) if base_url else
+               access.error or f"org {access.org_id} doesn't allow this model and profile")
+        raise ServiceError("forbidden", why, 403)
     if access.org_id is not None or access.error:
         why = access.error or access.refusal(provider)
         if not why and not access.allows_run(provider, access.launch_model(provider, model)):

@@ -290,6 +290,11 @@ def refusal_fallback(endpoint: Endpoint, repo_root: str | None = None) -> Endpoi
         return None
     if local.provider != "native" or not (local.local or airgap.is_local_url(local.base_url)):
         return None
+    from brindle.service.routing import RoutingPolicy
+
+    gate = RoutingPolicy.load(repo_root or "")
+    if gate.refusal(local, loaded_profile=True):
+        return None
     from brindle.local_setup import memory_problem
 
     if memory_problem(local):
@@ -297,6 +302,10 @@ def refusal_fallback(endpoint: Endpoint, repo_root: str | None = None) -> Endpoi
     if not served(local):
         return None
     fallback = endpoint_for(local)
+    try:
+        fallback.file_id = agents._check_launch_model(repo_root or "", local.provider, fallback.model, local)
+    except agents.AgentError:
+        return None
     same = (fallback.base_url.rstrip("/"), fallback.model) == (endpoint.base_url.rstrip("/"), endpoint.model)
     return None if same else fallback
 
@@ -552,9 +561,14 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
 
     try:
         profile = agents._profile_for(db, agent, ws)
-        agents._check_launch_model(ws.repo_root, agent.provider, profile.model,
-                                   profile if agent.mode in agents.REPORTING_MODES else None)
+        # Refuse before resolving credentials. If resolution changes the route
+        # (for example, a reserved port), authorize what the client will use.
+        file_id = agents._check_launch_model(ws.repo_root, agent.provider, profile.model, profile)
         endpoint = endpoint_for(profile)
+        if (endpoint.api, endpoint.base_url, endpoint.model) != (profile.api, profile.base_url, profile.model):
+            effective = dataclasses.replace(profile, api=endpoint.api, base_url=endpoint.base_url, model=endpoint.model)
+            file_id = agents._check_launch_model(ws.repo_root, agent.provider, endpoint.model, effective)
+        endpoint.file_id = file_id
         context_tokens = profile.context_tokens or DEFAULT_CONTEXT_TOKENS
         llama = serve.is_llama(endpoint.base_url)
         if llama:

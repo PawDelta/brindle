@@ -68,13 +68,13 @@ def _pays(p: profiles.Profile) -> str:
     return f"{name} key" if p.api_key_env else name
 
 
-def _maker_models(maker: str, data: dict) -> list[str]:
+def _maker_models(maker: str, data: dict, access) -> list[str]:
     """The lead models Models.dev lists for ``maker`` that the launcher can
     resolve: the models brindle knows (model_catalog, newest of each line
     among those that resolve, in its order), then brindle's own key-billed
     picks (worker_models, such as OpenRouter's Qwen3 Coder). When there are no
     curated picks, offer resolvable models that aren't marked as tool-less."""
-    from brindle import worker_models
+    from brindle import agents, worker_models
 
     provider = data.get(maker)
     listed = provider.get("models") if isinstance(provider, dict) else None
@@ -83,10 +83,12 @@ def _maker_models(maker: str, data: dict) -> list[str]:
 
     def runs(mid: str) -> bool:
         try:
-            catalog.resolve(f"{maker}/{mid}", data)
+            resolved = catalog.resolve(f"{maker}/{mid}", data)
         except catalog.CatalogError:
             return False
-        return True
+        profile = profiles.Profile(agents.SUPERVISOR, "", "native", "", model=resolved.model,
+                                   api=resolved.api, base_url=resolved.base_url, api_key_env=resolved.api_key_env)
+        return access.allows_native_profile(profile, resolved.model)
 
     known: dict[str, str] = {}      # model_catalog key -> the id Models.dev lists it under
     for mid in listed:
@@ -183,6 +185,11 @@ def lead_models(repo_root: str | None, *, catalog_data: dict | None = None,
     """The "In brindle" rows for a new session in ``repo_root``, keys first,
     then profiles; one row per model and payer. ``catalog_data``: the
     Models.dev catalog (default: native/catalog.load())."""
+    from brindle.pro import team_policy
+
+    access = team_policy.access(repo_root)
+    if not access.offers_native():
+        return []
     rows: list[Lead] = []
     seen: set[tuple[str, str]] = set()
 
@@ -193,21 +200,22 @@ def lead_models(repo_root: str | None, *, catalog_data: dict | None = None,
 
     with keystore.reading(), keystore.listed_reads():
         makers = [(maker, provider.name) for maker, provider in catalog.KEY_PROVIDERS.items()
-                  if any(_has_key(name) for name in provider.key_envs)]
+                  if not access.deny_personal_keys and any(_has_key(name) for name in provider.key_envs)]
         if makers and catalog_data is None:
             try:
                 catalog_data = catalog.load()
             except catalog.CatalogError:
                 catalog_data = {}
         for maker, name in makers:
-            for m in _maker_models(maker, catalog_data or {}):
+            for m in _maker_models(maker, catalog_data or {}, access):
                 add(Lead(f"{maker}/{m}", model_names.model_name(m, "native").display, f"{name} key"))
         try:
             every = profiles.list_profiles(repo_root)
         except Exception:  # noqa: BLE001 - a broken profile library must not hide the keys' models
             every = []
         for p in every:
-            if _runs(p, repo_root, local_has=local_has, cloud_ready=cloud_ready):
+            if (p.provider == "native" and access.allows_native_profile(p, p.model)
+                    and _runs(p, repo_root, local_has=local_has, cloud_ready=cloud_ready)):
                 local = route.of_profile(p).local
                 add(Lead(p.model, model_names.model_name(p.model, "native", local=local, api=p.api).display,
                          _pays(p), p.name))
