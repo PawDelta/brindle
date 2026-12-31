@@ -83,7 +83,7 @@ def _server_url(url: str, confirmed: bool) -> tuple[str, str]:
         text = f"http://{text}"
     try:
         parsed = urlsplit(text)
-        host, port = (parsed.hostname or "").lower(), parsed.port
+        host, port = serve.endpoint_hostname(text).lower(), parsed.port
     except ValueError:
         host, port = "", None
     if (not host or not text.isprintable() or " " in text or parsed.scheme not in ("http", "https")

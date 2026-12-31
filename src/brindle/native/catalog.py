@@ -191,9 +191,11 @@ def is_azure_url(spec: str, base_url: str) -> bool:
     """Recognize a Models.dev Azure route even without a cached provider table."""
     if spec.partition("/")[0] not in AZURE_ENV:
         return False
+    from brindle.native import serve
+
     try:
         url = urllib.parse.urlsplit(base_url)
-        return url.scheme == "https" and (url.hostname or "").endswith(AZURE_OPENAI_HOST_SUFFIXES)
+        return url.scheme == "https" and serve.endpoint_hostname(base_url).endswith(AZURE_OPENAI_HOST_SUFFIXES)
     except ValueError:
         return False
 

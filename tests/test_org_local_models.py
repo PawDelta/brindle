@@ -327,6 +327,23 @@ def test_catalog_azure_admission_uses_the_resolved_host(repo, monkeypatch):
     assert (local.allowed, hosted.allowed) == (False, True)
 
 
+@pytest.mark.parametrize("base_url,expected", [
+    pytest.param("https://openrouter%2Eai/api/v1", "unknown", id="encoded-host",
+                 marks=pytest.mark.variant("an encoded dot hides a known hosted domain from the policy")),
+    pytest.param("https://192.168.1.20%2F.openai.azure.com", "unknown", id="encoded-slash",
+                 marks=pytest.mark.variant("an encoded slash can leave a misleading hosted suffix")),
+    pytest.param("https://openrouter。ai/api/v1", "unknown", id="idna-host",
+                 marks=pytest.mark.variant("IDNA maps Unicode label separators to ASCII dots")),
+    pytest.param("http://[fe80::1%25en0]:8080/v1", tp.OWN_SERVER, id="ipv6-zone",
+                 marks=pytest.mark.variant("a scoped IPv6 literal still qualifies as an own server")),
+])
+def test_native_endpoint_host_admission(base_url, expected):
+    kind = tp.native_kind("openai", base_url)
+    access = org({"allowed_providers": [tp.OWN_SERVER]})
+    assert (kind, access.allows_native("test-profile", kind, "test-model")) == (
+        expected, expected == tp.OWN_SERVER)
+
+
 def test_invalid_native_endpoint_explains_the_refusal():
     kind = tp.native_kind("openai", "gpu-box.lan:8000/v1")
     access = tp.Access()
