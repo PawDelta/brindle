@@ -126,12 +126,13 @@ def _decide(what: str, cfg: RepoConfig, repo_root: str, ask) -> Decision:
 def _profile_fields(profile: str | None, repo_root: str, *,
                     user_library: bool = False, cwd: str | None = None,
                     env: dict[str, str] | None = None,
-                    resolve_version: bool = False, native: dict | None = None,
+                    resolve_version: bool = False, root: bool = False, native: dict | None = None,
                     managed=_UNREAD) -> tuple[str | None, str | None]:
     """(provider, model) of ``profile``, best effort. ``user_library``: the
     person's profile of that name, never the repo's own (the company route
-    is still the repo's). When requested, fill ``native`` from the same profile
-    snapshot, including the managed endpoint and model as launched."""
+    is still the repo's). ``root``: as a session's root launches it. When
+    requested, fill ``native`` from the same profile snapshot, including the
+    managed endpoint and model as launched."""
     if not profile:
         return None, None
     try:
@@ -160,7 +161,8 @@ def _profile_fields(profile: str | None, repo_root: str, *,
         if not model and default_model(p.provider):
             from brindle.agents import routing_default_model
 
-            model = routing_default_model(p, repo_root, cwd=cwd, env=env)
+            model = routing_default_model(p, repo_root, cwd=cwd, env=env, root=root,
+                                          library=None if user_library else repo_root)
             if p.provider == "claude":
                 from brindle.autopilot import effective_profile_model
 
@@ -275,8 +277,9 @@ def check_launch(cfg: RepoConfig, ws: Workspace, agent: Agent, env: dict[str, st
 
 
 def workspace_models(ws: Workspace, *, mode: str = "assign", parent_id: str | None = None,
-                     user_library: bool = False):
-    """Resolve launch defaults and floating Claude aliases in an existing checkout."""
+                     user_library: bool = False, root_profiles: frozenset[str] = frozenset()):
+    """Resolve launch defaults and floating Claude aliases in an existing checkout.
+    ``root_profiles``: profiles resolved as a session's root launches them, whatever ``mode``."""
     from functools import cache
 
     from brindle import agents, keystore, model_catalog, profiles
@@ -293,10 +296,13 @@ def workspace_models(ws: Workspace, *, mode: str = "assign", parent_id: str | No
         if not claude_alias and (profile.model or not model_catalog.default_model(profile.provider)):
             return None
         if user_library:
-            _, model = _profile_fields(name, ws.repo_root, user_library=True, cwd=ws.path)
+            _, model = _profile_fields(name, ws.repo_root, user_library=True, cwd=ws.path,
+                                       root=name in root_profiles)
         else:
             try:
-                model = agents.workspace_default_model(profile, ws, mode, parent_id)
+                root = name in root_profiles
+                model = agents.workspace_default_model(profile, ws, "interactive" if root else mode,
+                                                       None if root else parent_id)
             except agents.AgentError:
                 model = None
         return profile.provider, model

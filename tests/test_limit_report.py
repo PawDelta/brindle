@@ -125,3 +125,31 @@ def test_repeated_overloads_report_the_worker_in_full(db, session):
         agents.handle_hook(db, "w1", "stop-failure", {"error": "overloaded_error (529)"})
     assert stopped == [] and db.get_autopilot("boss").state == "running"
     assert any("notes.txt" in body and ws.branch in body for body in inbox(db, "boss"))
+
+
+@pytest.mark.variant("a profile edited after launch: the limit stays on the model the pane runs")
+def test_a_limit_names_the_model_the_pane_launched_with(db, session, monkeypatch):
+    from brindle import limit_report
+
+    # The built-in supervisor names no model: its launch's fallback is what hit the limit.
+    db.record_agent_launch_model("boss", "claude-opus-5-6")
+    assert limit_report.model_of(db.get_agent("boss"), session[0], db) == "claude-opus-5-6"
+    # Its profile edited to another model since: the pane still runs the launched one.
+    monkeypatch.setattr(autopilot, "effective_profile_model", lambda *a, **k: "claude-sonnet-5-6")
+    assert limit_report.model_of(db.get_agent("boss"), session[0], db) == "claude-opus-5-6"
+    assert limit_report.model_of(db.get_agent("w1"), session[0], db) == "claude-sonnet-5-6"
+
+
+@pytest.mark.variant("through the real hook: the cap it stores carries the launched model, which a dropped db would lose")
+def test_the_stop_failure_hook_records_the_limit_on_the_launched_model(db, session, monkeypatch):
+    from brindle import quota
+
+    recorded = []
+    real = quota.record_limit
+    monkeypatch.setattr(quota, "record_limit", lambda *a, **k: (recorded.append(k.get("model")), real(*a, **k))[1])
+    db.record_agent_launch_model("w1", "claude-opus-5-6")
+    # The profile edited since launch: the hook still pins the cap on what the pane runs.
+    monkeypatch.setattr(autopilot, "effective_profile_model", lambda *a, **k: "claude-sonnet-5-6")
+    agents.handle_hook(db, "w1", "stop-failure", {"error": "rate_limit", "error_type": "rate_limit",
+                                                  "message": "You've hit your usage limit"})
+    assert recorded and set(recorded) == {"claude-opus-5-6"}
