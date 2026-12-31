@@ -452,7 +452,7 @@ def test_question_ref_still_links_after_the_person_asks_to_see_the_question(db, 
 
     assert db.get_autopilot(boss.id).question == "Which flow?"      # open again, in the visual only
     assert [i.kind for i in inbox.items(db, None, panes={}) if i.root_id == boss.id] == ["visual"]
-    # The agent only knows the first reference: for a retry whose reply was lost, and after more typing.
+    # The agent only knows the first reference: for a repeat whose reply was lost, and after more typing.
     again = visuals.publish(db, boss, "Release flow", "<p>flow</p>", "Which flow?", OPTIONS, question_ref=ref,
                             asked="visualize please")
     assert (again["id"], again["rev"]) == (v["id"], 1)

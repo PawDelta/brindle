@@ -491,8 +491,10 @@ def test_open_question_holds_only_its_own_work(db, root, monkeypatch):
     autopilot.need_user(db, "boss", "Postgres or SQLite?", ask=True)
     working.append(agent)
     assert autopilot.on_stop(db, agent, {}) is None      # its worker's result wakes it
+    with monkeypatch.context() as held:                  # one held on a permission ask sends none
+        held.setattr("brindle.permission_routing.waits_on_person", lambda *a: "ask")
+        assert autopilot.on_stop(db, agent, {})["decision"] == "block"
     working.clear()
-    assert autopilot.on_stop(db, agent, {})["decision"] == "block"
     assert db.get_autopilot("boss").state == "blocked"   # the question stays open
     assert autopilot.on_stop(db, agent, {}) is None      # once per question
     autopilot.need_user(db, "boss", "Blue or green?", ask=True)

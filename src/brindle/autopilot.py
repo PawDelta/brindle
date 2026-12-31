@@ -4759,14 +4759,7 @@ def on_stop(db: DB, agent: Agent, payload: dict) -> dict | None:
     if checking(ap):
         return None  # the check's result arrives as a message and wakes it up
     working, stalled = split_workers(db, agent.id, screen=True)
-    from brindle import permission_routing
-
-    # A worker waiting on plan approval waits on the supervisor, and one held on
-    # a permission ask the person must answer waits on them: neither sends a
-    # result that would wake the supervisor, so it can't stop for them (see nudge).
-    if any(agents.runs_process(a) for a in working
-            if getattr(a, "plan_state", None) != "proposed"
-            and permission_routing.waits_on_person(db, a) is None):
+    if _will_report(db, working):
         return None  # their results arrive as messages and wake it up
     from brindle import tasks
 
@@ -4791,6 +4784,17 @@ def on_stop(db: DB, agent: Agent, payload: dict) -> dict | None:
     return {"decision": "block", "reason": nudge(db, ap, cfg, working, stalled)}
 
 
+def _will_report(db: DB, working: list[Agent]) -> bool:
+    """Whether one of these workers sends a result that wakes the supervisor. One
+    waiting on plan approval waits on the supervisor, and one held on a permission
+    ask the person must answer waits on them: it can't stop for those (see nudge)."""
+    from brindle import agents, permission_routing
+
+    return any(agents.runs_process(a) for a in working
+               if getattr(a, "plan_state", None) != "proposed"
+               and permission_routing.waits_on_person(db, a) is None)
+
+
 def _work_beside_question(db: DB, agent: Agent, ap: Autopilot) -> dict | None:
     """An open question holds only the work that depends on it (need_user), so
     a supervisor stopping on one is sent back once per question while another
@@ -4800,10 +4804,10 @@ def _work_beside_question(db: DB, agent: Agent, ap: Autopilot) -> dict | None:
     if (db.mark(agent.id, QUESTION_NUDGED) == asked or ap.external_wait or checking(ap)
             or sum(m.status != "passed" for m in db.milestones(agent.id)) < 2):
         return None
-    from brindle import agents, tasks
+    from brindle import tasks
 
     working, _ = split_workers(db, agent.id, screen=True)
-    if any(agents.runs_process(a) for a in working) or tasks.waiting_for_room(db, agent.id):
+    if _will_report(db, working) or tasks.waiting_for_room(db, agent.id):
         return None
     db.set_mark(agent.id, QUESTION_NUDGED, asked)
     return {"decision": "block", "reason": (

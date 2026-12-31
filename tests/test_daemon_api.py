@@ -863,12 +863,11 @@ def test_caller_probe_can_finish_after_five_seconds(monkeypatch):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("missing_pid, dialect", [
-    pytest.param(False, tmux.Dialect, marks=pytest.mark.variant("one tmux listing resolves both window and pane targets, including splits")),
-    pytest.param(True, tmux.Dialect, marks=pytest.mark.variant("an unresolved split pane must fail the caller check closed")),
-    pytest.param(False, tmux.Psmux, marks=pytest.mark.variant("Windows read each window on its own")),
+@pytest.mark.parametrize("missing_pid", [
+    pytest.param(False, marks=pytest.mark.variant("one tmux listing resolves both window and pane targets, including splits")),
+    pytest.param(True, marks=pytest.mark.variant("an unresolved split pane must fail the caller check closed")),
 ])
-def test_agent_panes_batches_owned_windows(monkeypatch, missing_pid, dialect):
+def test_agent_panes_batches_owned_windows(monkeypatch, missing_pid):
     monkeypatch.setattr(tmux, "current_server", lambda: None)
     db = DB(":memory:")
     db.add_workspace(Workspace("ws", "/r", "root", "main", "main", None, "/r", None, "brindle-root", 1.0))
@@ -876,7 +875,7 @@ def test_agent_panes_batches_owned_windows(monkeypatch, missing_pid, dialect):
     db.add_agent(Agent("old", "ws", "developer", "claude", "root", "assign", "idle", "%2", None, 2))
     db.add_agent(Agent("worker", "ws", "developer", "claude", "root", "assign", "idle", "%2", None, 3))
     monkeypatch.setattr("brindle.db.DB", lambda: db)
-    monkeypatch.setattr(tmux, "DIALECT", dialect())
+    monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())
     monkeypatch.setattr(tmux, "server_pid", lambda: 90)
     rows = [
         {"window_id": "@1", "pane_id": "%1", "pane_pid": "101"},
@@ -904,6 +903,39 @@ def test_agent_panes_batches_owned_windows(monkeypatch, missing_pid, dialect):
             peer._agent_panes()
     else:
         assert peer._agent_panes() == {"root": [101], "worker": [102, 103]}
+    assert len(listings) == 1
+
+
+def test_agent_panes_tell_psmux_sessions_with_the_same_ids_apart(monkeypatch):
+    """psmux numbers panes and windows from 1 in every session: one listing must still name each agent's own."""
+    import re
+    import subprocess
+
+    psmux = tmux.Psmux()
+    sessions = {"$1": "101", "$2": "202"}
+    listings = []
+
+    def send(base, cmd, input, authorize):
+        listings.append(cmd)
+        fmt = cmd[cmd.index("-F") + 1]
+        out = "\n".join(re.sub(r"#\{([^}]*)\}", lambda m: {
+            "session_id": sid, "window_id": "@1", "pane_id": "%1", "pane_pid": pid, "pane_dead": "0"}.get(m[1], ""), fmt)
+            for sid, pid in sessions.items())
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+
+    monkeypatch.setattr(tmux, "DIALECT", psmux)
+    monkeypatch.setattr(psmux, "_send", send)
+    monkeypatch.setattr(psmux, "live_sessions", lambda *a, **k: set())
+    monkeypatch.setattr(tmux, "_tmux", lambda *args, **kwargs: psmux.send(["psmux"], args, None, None))
+    monkeypatch.setattr(tmux, "current_server", lambda: None)
+    monkeypatch.setattr(tmux, "server_pid", lambda: 90)
+    db = DB(":memory:")
+    db.add_workspace(Workspace("ws", "/r", "root", "main", "main", None, "/r", None, "brindle-root", 1.0))
+    db.add_agent(Agent("one", "ws", "supervisor", "claude", None, "interactive", "idle", psmux.packed("$1", "%1"), None, 1))
+    db.add_agent(Agent("two", "ws", "supervisor", "claude", None, "interactive", "idle", psmux.packed("$2", "%1"), None, 2))
+    monkeypatch.setattr("brindle.db.DB", lambda: db)
+
+    assert peer._agent_panes() == {"one": [101], "two": [202]}
     assert len(listings) == 1
 
 

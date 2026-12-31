@@ -354,10 +354,11 @@ def _instructions_after_compaction(db, agent) -> dict | None:
     path = usage._antigravity_transcript(agent)
     step = _last_compaction(path) if path else None
     ws = db.get_workspace(agent.workspace_id)
-    if step is None or ws is None:
+    sent = f"{agent.session_ref}:{step}"
+    if step is None or ws is None or db.mark(agent.id, INSTRUCTED_AFTER) == sent:
         return None
     prompt = agents._profile_for(db, agent, ws).prompt
-    if not prompt or not db.claim_mark(agent.id, INSTRUCTED_AFTER, f"{agent.session_ref}:{step}")[0]:
+    if not prompt or not db.claim_mark(agent.id, INSTRUCTED_AFTER, sent)[0]:
         return None
     return {"injectSteps": [{"systemMessage": {"systemMessage": (
         "The conversation was compacted, so here are brindle's instructions for this session again. They still "

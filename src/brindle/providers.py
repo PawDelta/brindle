@@ -203,6 +203,9 @@ def _codex_config(home: str | None = None) -> dict:
         return {}
 
 
+CODEX_HELP_LIMIT = 15.0      # seconds
+
+
 def _codex_layer_file(home: str, agent_id: str) -> Path:
     return Path(home) / f"brindle-{agent_id}.config.toml"
 
@@ -214,7 +217,7 @@ def _codex_instructions_layer(ctx: LaunchContext, text: str) -> list[str] | None
     from brindle import private_file, spawn
 
     try:
-        if "config.toml on top of" not in " ".join(spawn.read([codex_binary(), "--help"], timeout=15).stdout.split()):
+        if "config.toml on top of" not in " ".join(spawn.read([codex_binary(), "--help"], timeout=CODEX_HELP_LIMIT).stdout.split()):
             return None
         path = _codex_layer_file((ctx.profile.env or {}).get("CODEX_HOME") or codex_home(), ctx.agent_id)
         private_file.write_text(path, f"developer_instructions = {json.dumps(text, ensure_ascii=False)}\n")

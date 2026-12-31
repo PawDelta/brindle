@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -66,7 +67,8 @@ def hook_main(db: DB, agent: str | None, event: str, text: str) -> dict | None:
     if translated == "session-start" and (workspace := db.get_workspace(row.workspace_id)):
         # 1.0.66 and later reportedly don't load the folder below at startup (github/copilot-cli#3987).
         path = Path(workspace.path) / RULES / "AGENTS.md"
-        with os.fdopen(private_file.open_no_link(path, os.O_RDONLY), encoding="utf-8") as file:
+        with (contextlib.suppress(FileNotFoundError),      # launched by a brindle that didn't write it
+              os.fdopen(private_file.open_no_link(path, os.O_RDONLY), encoding="utf-8") as file):
             return {"additionalContext": file.read().removeprefix(INSTRUCTIONS_HEADER)}
     if translated == "stop" and result and result.get("decision") == "block":
         return {"decision": "block", "reason": result["reason"]}
@@ -122,8 +124,6 @@ def _prepare(ctx: LaunchContext, method: str) -> tuple[dict[str, str], list[str]
         root = Path(ctx.cwd).resolve()
         folder = root / PLUGIN
         rules_dir = root / RULES
-        if "," in str(rules_dir):
-            raise ComplianceError("Copilot instruction directory paths cannot contain commas")
         with git.checkout_lock(root):
             _check_policy(root, ctx)
             manifest = folder / "plugin.json"
@@ -174,6 +174,8 @@ def _prepare(ctx: LaunchContext, method: str) -> tuple[dict[str, str], list[str]
         args.append(f"--interactive={ctx.initial_prompt}")
     # https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions
     # Copilot is unavailable locally, so persistence through compaction is unverified live.
+    if "," in str(rules_dir):      # the list's separator: only the session-start hook delivers them
+        return dict(MASKS), args
     directories = (ctx.coding_env or {}).get(INSTRUCTIONS_DIRS)
     return {**MASKS, INSTRUCTIONS_DIRS: ",".join(filter(None, [directories, str(rules_dir)]))}, args
 
