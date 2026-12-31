@@ -466,6 +466,7 @@ def test_question_ref_still_links_after_the_person_asks_to_see_the_question(db, 
                         asked="visualize please")
 
 
+@pytest.mark.variant("a repeated publish between reading the visual and claiming its answer")
 def test_question_ref_answer_settles_a_question_asked_again_meanwhile(db, session, monkeypatch):
     from brindle import autopilot
 
