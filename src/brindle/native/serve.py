@@ -447,20 +447,18 @@ def _launch_policy(repo_root: str | None, model: str, profiles: list[str], choic
 
 def require_model_verification(base_url: str, choice: runtime.Selection, file_id: str) -> None:
     """Enroll an owned server when sending it work authorized by a digest grant."""
-    try:
-        with filelock.locked(_server_lock(), blocking=False):
-            _require_model_verification_locked(_host(base_url), choice, file_id)
-    except BlockingIOError:
-        raise LaunchDenied("busy", "The local runtime is busy updating its server record") from None
+    host = _host(base_url)
+    if _model_verification_enrolled(host, _record_data(strict=True), choice, file_id):
+        return
+    with filelock.locked(_server_lock(), blocking=False):
+        _require_model_verification_locked(host, choice, file_id)
 
 
-def _require_model_verification_locked(host: str, choice: runtime.Selection, file_id: str) -> None:
+def _model_verification_enrolled(host: str, data: dict, choice: runtime.Selection, file_id: str) -> bool:
     from brindle import procs
 
-    data = _record_data(strict=True)
     entry = data.get(host)
-    records = _records(strict=True, data=data)
-    pid, birth = records.get(host, (None, None))
+    pid, birth = _records(data={host: entry}).get(host, (None, None))
     if (not isinstance(entry, dict) or choice.weights is None or choice.file_id != file_id
             or entry.get("alias") != choice.alias or pid is None or birth is None
             or entry.get("verification_failed") or procs.birth_of(pid, steady=True) != birth):
@@ -469,11 +467,18 @@ def _require_model_verification_locked(host: str, choice: runtime.Selection, fil
     if isinstance(grant, dict) and grant.get("required"):
         if grant.get("id") != file_id or grant.get("path") != str(choice.weights):
             raise LaunchDenied("policy", "The authorized model file changed. Stop it and start it again.")
+        return True
+    return False
+
+
+def _require_model_verification_locked(host: str, choice: runtime.Selection, file_id: str) -> None:
+    data = _record_data(strict=True)
+    if _model_verification_enrolled(host, data, choice, file_id):
         return
     # The recorded alias includes the path and fingerprint, including on older servers.
     if runtime.selection(runtime.CUSTOM_MODEL) != choice:
         raise LaunchDenied("changed", "The local runtime selection changed before reuse")
-    _save_started(records, launch=(host, {"digest_grant": {
+    _save_started(_records(strict=True, data=data), launch=(host, {"digest_grant": {
         "path": str(choice.weights), "id": file_id, "required": True,
     }}))
 

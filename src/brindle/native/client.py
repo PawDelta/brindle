@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -588,7 +589,7 @@ class Client:
         # Defence in depth for air-gap mode: the profile gate at launch is the
         # first line, this refuses an endpoint that still isn't local (a
         # base_url overridden after the gate, or a profile wrongly marked local).
-        from brindle import airgap
+        from brindle import airgap, spawn
         from brindle.native import runner, runtime, serve
 
         try:
@@ -635,7 +636,9 @@ class Client:
                             serve.require_model_verification(self.endpoint.base_url, current, self.endpoint.file_id)
                         except serve.LaunchDenied as e:
                             raise ClientError(str(e)) from None
-                        except (OSError, ValueError):
+                        except BlockingIOError:
+                            raise urllib.error.URLError("The local runtime is busy updating its server record") from None
+                        except (OSError, ValueError, spawn.Busy, subprocess.SubprocessError):
                             raise ClientError("Could not record the authorized model file") from None
                 if llama and not serve.llama_owned(self.endpoint.base_url):
                     raise ClientError("unowned llama-server on the reserved port; refusing to send credentials or prompts")

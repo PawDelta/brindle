@@ -81,6 +81,8 @@ def test_registered_gguf_is_named_by_its_digest_until_the_file_changes(tmp_path,
     pytest.param("tightened-client", marks=pytest.mark.variant("requests can reuse a server after a catch-all is removed")),
     pytest.param("tightened-reuse", marks=pytest.mark.variant("explicit setup can reuse a server after policy changes")),
     pytest.param("busy-record", marks=pytest.mark.variant("a busy server lock must not discard a finished hash")),
+    pytest.param("enrolled-busy", marks=pytest.mark.variant("an enrolled request can overlap a server record writer")),
+    pytest.param("ownership-probe-error", marks=pytest.mark.variant("a failed enrollment ownership probe is a client error")),
 ])
 def test_running_custom_model_digest_verification(case, tmp_path, monkeypatch):
     import io
@@ -123,22 +125,38 @@ def test_running_custom_model_digest_verification(case, tmp_path, monkeypatch):
     monkeypatch.setattr(serve, "hosts_in_use", lambda db: {host})
     server = serve.Server(host, models=[model])
     serve.start_llama(server, context_tokens=4096, parallel=1, repo_root=None)
-    if tightened:
-        allowed = (granted,)
+    if tightened or case in ("enrolled-busy", "ownership-probe-error"):
         monkeypatch.setattr(runner, "llama_status", lambda *args: (True, True))
-        if case == "tightened-client":
-            # A server that predates verification still has its launch alias.
-            records = serve._record_data(strict=True)
-            del records[host]["digest_grant"]
-            serve.private_file.write_text(serve.pids_path(), json.dumps(records))
+        allowed = (granted,)
+        if case != "tightened-reuse":
             profile = profiles.load_profile(f"dev.{model}")
             endpoint = runner.endpoint_for(profile)
             endpoint.file_id = agents._check_launch_model("", profile.provider, model, profile)
             monkeypatch.setattr(client, "_opener", lambda **kwargs: SimpleNamespace(
                 open=lambda *args, **kwargs: io.BytesIO(b"{}")))
+        if case == "tightened-client":
+            # A server that predates verification still has its launch alias.
+            records = serve._record_data(strict=True)
+            del records[host]["digest_grant"]
+            serve.private_file.write_text(serve.pids_path(), json.dumps(records))
             client.Client(endpoint)._post({})
-        else:
+        elif case == "tightened-reuse":
             assert serve.start_llama(server, context_tokens=4096, parallel=1, repo_root=None) is None
+        elif case == "enrolled-busy":
+            with serve.filelock.locked(serve._server_lock()):
+                assert client.Client(endpoint)._post({}) == {}
+        else:
+            from subprocess import SubprocessError
+
+            def fail_probe(*args, **kwargs):
+                raise SubprocessError
+
+            with monkeypatch.context() as probe:
+                # The earlier ownership check succeeded. The enrollment probe fails.
+                probe.setattr(serve, "llama_owned", lambda base: True)
+                probe.setattr(procs, "birth_of", fail_probe)
+                with pytest.raises(client.ClientError):
+                    client.Client(endpoint)._post({})
     if case == "unreadable":
         path.unlink()
 
