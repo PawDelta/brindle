@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { DaemonError, type DaemonClient } from "../../api/client";
+import { DaemonClient, DaemonError } from "../../api/client";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { LocalModels } from "./LocalModels";
@@ -227,22 +227,41 @@ it("keeps newer job progress when the initial job read returns late", async () =
 
 it("asks before connecting a remote server and shows its models after it is kept", async () => {
   const url = "https://models.example/v1";
+  const repo = "/project with spaces";
   let kept = false;
   const server = { name: "models.example", base_url: url, models: ["remote-model"] };
-  const client = {
-    localRuntime: async () => ({ refusal: null, engine: false, installed: false, running: false, removable: false, memory: null, routing: {}, overrides: {}, job: null }),
-    localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
-    localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: kept ? [server] : [] }),
-    savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
-    checkLocalServer: async (_url: string, confirmed: boolean) => { if (!confirmed) throw new DaemonError("confirm_server", "Confirm", 409); return server; },
-    saveLocalServer: async () => { kept = true; return server; },
-  } as unknown as DaemonClient;
-  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo="/project" /></StoreContext.Provider>);
+  const client = new DaemonClient({
+    baseUrl: "http://localhost:8080", token: "test",
+    fetch: async (input, init) => {
+      const request = new URL(String(input));
+      const path = request.pathname.replace("/v1/local-models", "");
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        if (body.repo !== repo) return Response.json({ error: { code: "policy" } }, { status: 403 });
+        if (!body.confirmed) return Response.json({ error: { code: "confirm_server" } }, { status: 409 });
+        if (path === "/saved-servers") kept = true;
+        return Response.json(server);
+      }
+      const results: Record<string, object> = {
+        "/runtime": { refusal: null }, "/runtime/job": { job: null },
+        "/runtime/models": { models: [] }, "/runtime/settings": {}, "/saved": { models: [] },
+        "/servers": { servers: [{ name: "Ollama", base_url: "http://127.0.0.1:11434/v1", models: [] }] },
+        "/saved-servers": { servers: kept ? [server] : [] },
+      };
+      if (path !== "/runtime/job" && request.searchParams.get("repo") !== repo) {
+        return Response.json({ error: { code: "policy" } }, { status: 403 });
+      }
+      return Response.json(results[path]);
+    },
+  });
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo={repo} /></StoreContext.Provider>);
+  expect(await screen.findByText("Ollama")).toBeTruthy();
   fireEvent.click(await screen.findByRole("button", { name: "Add another server" }));
   fireEvent.change(screen.getByLabelText("Server address"), { target: { value: url } });
   fireEvent.click(screen.getByRole("button", { name: "Connect" }));
   fireEvent.click(await screen.findByRole("button", { name: "Use this server" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Remove server" }).then((remove) =>
+    within(remove.parentElement!).getByRole("button", { name: "Manage" })));
   expect(await screen.findByText("remote-model")).toBeTruthy();
 });
 

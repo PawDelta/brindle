@@ -902,8 +902,9 @@ def runtime_settings() -> RuntimeSettings:
 
 def save_runtime_settings(changes: dict[str, object], expected: dict[str, object] | None = None) -> RuntimeSettings:
     """Save these RuntimeSettings (None: back to brindle's default) in the person's
-    own config, all or none, once they can be used together with the rest. They
-    apply when the server next starts. Until then a running one no longer matches
+    own config, all or none, once they can be used together with the rest.
+    Removing only the model path is allowed even if other settings need repair.
+    Changes apply when the server next starts. Until then a running one no longer matches
     a changed file or ``extra``, and brindle sends it no more requests.
     ``expected``: the values the person was changing. Refused as changed if one
     of them is another by now."""
@@ -920,8 +921,9 @@ def save_runtime_settings(changes: dict[str, object], expected: dict[str, object
                 user.pop(_SETTINGS[field], None)
             else:
                 user[_SETTINGS[field]] = value
-        if problem := _settings_problem(user):
-            raise ServiceError("invalid_settings", problem)
+        if changes != {"model_path": None}:
+            if problem := _settings_problem(user):
+                raise ServiceError("invalid_settings", problem)
         return config.KEEP_SETTING if user == before else None
 
     with _told():

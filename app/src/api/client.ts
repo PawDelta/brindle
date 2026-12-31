@@ -4568,34 +4568,34 @@ export class DaemonClient {
 
   /* Local models (routes_local_models.py). Refusals are DaemonErrors with a
      stable code. A setup or download reports through `local_models.job` events. */
-  localServers() {
-    return this.get<LocalServersDTO>("/local-models/servers");
+  localServers(repo?: string) {
+    return this.get<LocalServersDTO>("/local-models/servers", { repo });
   }
 
   /* `confirmed`: the person agreed to use a server that isn't this machine. */
-  checkLocalServer(url: string, confirmed = false) {
-    return this.post<LocalServerDTO>("/local-models/servers/check", { url, confirmed });
+  checkLocalServer(url: string, confirmed = false, repo?: string) {
+    return this.post<LocalServerDTO>("/local-models/servers/check", { url, confirmed, repo });
   }
 
   /* A job; job.done's result is a LocalToolTestDTO. */
-  testLocalToolCall(url: string, model: string, confirmed = false) {
-    return this.post<Job>("/local-models/servers/tool-test", { url, model, confirmed });
+  testLocalToolCall(url: string, model: string, confirmed = false, repo?: string) {
+    return this.post<Job>("/local-models/servers/tool-test", { url, model, confirmed, repo });
   }
 
-  savedLocalServers() {
-    return this.get<LocalServersDTO>("/local-models/saved-servers");
+  savedLocalServers(repo?: string) {
+    return this.get<LocalServersDTO>("/local-models/saved-servers", { repo });
   }
 
-  saveLocalServer(url: string, confirmed = false) {
-    return this.post<LocalServerDTO>("/local-models/saved-servers", { url, confirmed });
+  saveLocalServer(url: string, confirmed = false, repo?: string) {
+    return this.post<LocalServerDTO>("/local-models/saved-servers", { url, confirmed, repo });
   }
 
   forgetLocalServer(baseUrl: string) {
     return this.delete<{ removed: boolean }>("/local-models/saved-servers", { base_url: baseUrl });
   }
 
-  savedLocalModels() {
-    return this.get<LocalSavedModelsDTO>("/local-models/saved");
+  savedLocalModels(repo?: string) {
+    return this.get<LocalSavedModelsDTO>("/local-models/saved", { repo });
   }
 
   /* `expected`: the saved models the person was looking at. Refused as `changed` when this
@@ -4612,16 +4612,16 @@ export class DaemonClient {
     return this.get<LocalRuntimeStatusDTO>("/local-models/runtime", { repo, model });
   }
 
-  localRuntimeModels() {
-    return this.get<LocalRuntimeModelsDTO>("/local-models/runtime/models");
+  localRuntimeModels(repo?: string) {
+    return this.get<LocalRuntimeModelsDTO>("/local-models/runtime/models", { repo });
   }
 
   stopLocalModel(model: string) {
     return this.post<{ stopped: boolean }>(`/local-models/runtime/models/${encodeURIComponent(model)}/stop`);
   }
 
-  localRuntimeSettings() {
-    return this.get<LocalRuntimeSettingsDTO>("/local-models/runtime/settings");
+  localRuntimeSettings(repo?: string) {
+    return this.get<LocalRuntimeSettingsDTO>("/local-models/runtime/settings", { repo });
   }
 
   /* null puts a setting back to brindle's default. `expected`: the values being changed, as the

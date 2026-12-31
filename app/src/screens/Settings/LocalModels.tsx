@@ -81,11 +81,11 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
     };
     await Promise.all([
       take(client.localRuntime(repo), (value) => { setStatus(value); setStatusFailed(false); }, () => { setStatus(null); setStatusFailed(true); }),
-      take(client.localRuntimeModels(), (value) => { setModels(value); setModelsFailed(false); }, () => { setModels(null); setModelsFailed(true); }),
-      take(client.localRuntimeSettings(), setSettings, () => setSettings(null)),
-      take(client.localServers(), (value) => setServers(value.servers)),
-      take(client.savedLocalServers(), (value) => setSavedServers(value.servers)),
-      take(client.savedLocalModels(), (value) => setSaved(value.models), () => setSaved(null)),
+      take(client.localRuntimeModels(repo), (value) => { setModels(value); setModelsFailed(false); }, () => { setModels(null); setModelsFailed(true); }),
+      take(client.localRuntimeSettings(repo), setSettings, () => setSettings(null)),
+      take(client.localServers(repo), (value) => setServers(value.servers)),
+      take(client.savedLocalServers(repo), (value) => setSavedServers(value.servers)),
+      take(client.savedLocalModels(repo), (value) => setSaved(value.models), () => setSaved(null)),
       take(client.localSetupJob(), (value) => { if (version === jobVersion.current) setJob(value.job); }),
     ]);
   }, [client, repo]);
@@ -209,7 +209,7 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
       </RuntimeRow>
       {servers?.map((server) => <ServerRow key={`discovered:${server.base_url}`} client={client} server={server} saved={saved} repo={repo} reload={reload} />)}
       {savedServers.map((server) => <ServerRow key={`saved:${server.base_url}`} client={client} server={server} saved={saved} repo={repo} reload={reload} remote />)}
-      <AnotherServer client={client} reload={reload} />
+      <AnotherServer client={client} repo={repo} reload={reload} />
     </div>
   </section>;
 }
@@ -269,7 +269,7 @@ function ServerRow({ client, server, saved, repo, reload, remote = false }: { cl
     {error && <p role="alert" className="text-xs text-fail">{error}</p>}
     {open && <>
       {server.problem && <p className="text-xs text-ink-2">Start and download models in {remote ? "the server's own app" : server.name}, then look again.</p>}
-      {saved === null ? <p className="text-xs text-ink-2">Saved models couldn't be read. Look again before changing them.</p> : names.map((name) => <ExternalModel key={name} client={client} server={server} name={name} all={saved} repo={repo} busy={busy || test.busy} act={act} onTest={() => { if (testingJob.current) return; testingJob.current = true; setTesting(name); void test.start("Testing tool calling", () => client.testLocalToolCall(server.base_url, name, remote)); }} />)}
+      {saved === null ? <p className="text-xs text-ink-2">Saved models couldn't be read. Look again before changing them.</p> : names.map((name) => <ExternalModel key={name} client={client} server={server} name={name} all={saved} repo={repo} busy={busy || test.busy} act={act} onTest={() => { if (testingJob.current) return; testingJob.current = true; setTesting(name); void test.start("Testing tool calling", () => client.testLocalToolCall(server.base_url, name, remote, repo)); }} />)}
       {test.busy && <p className="text-xs text-ink-2" role="status">Testing {testing}…</p>}
       {test.job?.status === "failed" && <p role="alert" className="text-xs text-fail">{test.job.error}</p>}
       {test.job?.status === "done" && <p role="status" className="text-xs text-ink-2">{testing}: {(test.job.result as LocalToolTestDTO)?.ok ? "Tool calling works." : (test.job.result as LocalToolTestDTO)?.reason}</p>}
@@ -318,7 +318,7 @@ function ExternalModel({ client, server, name, all, repo, busy, act, onTest }: {
   </div>;
 }
 
-function AnotherServer({ client, reload }: { client: DaemonClient; reload: () => Promise<void> }) {
+function AnotherServer({ client, repo, reload }: { client: DaemonClient; repo?: string; reload: () => Promise<void> }) {
   const [open, setOpen] = useState(false);
   const [url, setUrl] = useState("");
   const [confirm, setConfirm] = useState(false);
@@ -328,7 +328,7 @@ function AnotherServer({ client, reload }: { client: DaemonClient; reload: () =>
   const connect = async (confirmed: boolean) => {
     if (connecting.current) return;
     connecting.current = true; setBusy(true); setError(null);
-    try { const server = await client.checkLocalServer(url, confirmed); if (server.problem) throw new Error(server.problem); const kept = await client.saveLocalServer(url, confirmed); if (kept.problem) throw new Error(kept.problem); setOpen(false); setConfirm(false); setUrl(""); await reload(); }
+    try { const server = await client.checkLocalServer(url, confirmed, repo); if (server.problem) throw new Error(server.problem); const kept = await client.saveLocalServer(url, confirmed, repo); if (kept.problem) throw new Error(kept.problem); setOpen(false); setConfirm(false); setUrl(""); await reload(); }
     catch (e) { if (e instanceof DaemonError && e.code === "confirm_server") setConfirm(true); else setError(message(e)); }
     finally { connecting.current = false; setBusy(false); }
   };
