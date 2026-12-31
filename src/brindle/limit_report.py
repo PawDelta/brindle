@@ -75,21 +75,11 @@ def wait_reason(health: provider_health.Health) -> str:
 def model_of(agent: Agent, ws: Workspace | None, db=None) -> str:
     """The model ``agent``'s pane runs: the one its launch recorded, which a later profile edit
     doesn't change; for a launch that recorded none, its profile's; "" when neither says.
-    ``db``: the caller's, else one is opened."""
+    ``db``: the caller's, where the launch record is read."""
     from brindle.autopilot import effective_profile_model
 
     try:
-        if db is not None:
-            recorded = db.agent_launch_model(agent.id)
-        else:
-            from brindle.db import DB
-
-            own = DB()
-            try:
-                recorded = own.agent_launch_model(agent.id)
-            finally:
-                own.conn.close()
-        if recorded:
+        if db is not None and (recorded := db.agent_launch_model(agent.id)):
             return recorded
     except Exception:  # noqa: BLE001 - a report is never lost over the record
         pass
@@ -153,7 +143,7 @@ def body(db: DB, agent: Agent, health: provider_health.Health, next_step: str) -
         f"[brindle] Worker {agent.id} stopped on {what} ({health.reason or agent.provider}) "
         f"before reporting.",
         f"- Worker: {agent.id} ({agent.profile}, {agent.provider}), model "
-        f"{model_of(agent, ws) or 'its CLI default'}, {where}",
+        f"{model_of(agent, ws, db) or 'its CLI default'}, {where}",
         f"- Commits since it started: {len(commits)}" + (f" ({_listed(commits)})" if commits else ""),
         f"- Uncommitted files: {len(dirty)}" + (f" ({_listed(dirty)})" if dirty else ""),
         "- Its last words: " + (" ".join(words.split()) if words else "none recorded"),
@@ -220,7 +210,7 @@ def health_of(db: DB, agent: Agent, now: float | None = None) -> provider_health
     ws = db.get_workspace(agent.workspace_id)
     try:
         profile = _agent_route_profile(agent, ws)
-        return provider_health.limit(agent.provider, model_of(agent, ws) or None, now=now,
+        return provider_health.limit(agent.provider, model_of(agent, ws, db) or None, now=now,
                                      repo_root=ws.repo_root if ws else None,
                                      env=profile.env or None if profile else None,
                                      auth=profile.auth if profile else None)

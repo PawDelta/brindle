@@ -769,6 +769,7 @@ def _review_inputs(repo, name, model, policy, routing):
         def routed(mode):
             candidate = Agent("preflight", ws.id, profile.name, profile.provider, None, mode, "starting", "", None, 0,
                               config_home=home, agent=name if model else None)
+            candidate.__dict__["_review_route"] = True
             with provider_homes.using(profile.provider, home), reading_launch_environment():
                 return _resolved_launch_route(profile, ws, candidate, routing.managed, cfg)
         # A session's root can launch it too, and an unpinned root may take the heavy model
@@ -2315,9 +2316,27 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
         if why := native_supervisor.route_refusal(profile, ws.repo_root, m):
             raise AgentError(why)
     else:
-        profile = _resolved_launch_route(profile, ws, agent, m, cfg)
+        base = profile
+        profile = _resolved_launch_route(base, ws, agent, m, cfg)
     routed = native_supervisor._on_route(definition, {**native_supervisor._route_fields(profile), "provider": agent.provider})
-    _check_launch_definition(ws.repo_root, agent.agent or agent.profile, routed, packs)
+    try:
+        _check_launch_definition(ws.repo_root, agent.agent or agent.profile, routed, packs)
+    except AgentError:
+        # An unpinned root on the heavy fallback whose review never saw that route (made
+        # before it existed): the everyday model it was reviewed on, if that one passes.
+        if recorded or not _heavy_root(agent):
+            raise
+        agent.__dict__["_everyday"] = True
+        try:
+            everyday = _resolved_launch_route(base, ws, agent, m, cfg)
+        finally:
+            agent.__dict__.pop("_everyday", None)
+        if everyday.model == profile.model:
+            raise
+        profile = everyday
+        routed = native_supervisor._on_route(definition, {**native_supervisor._route_fields(profile),
+                                                          "provider": agent.provider})
+        _check_launch_definition(ws.repo_root, agent.agent or agent.profile, routed, packs)
     return profile
 
 
@@ -2816,8 +2835,12 @@ def routing_default_model(profile, repo_root: str, *, cwd: str | None = None,
                           env: dict[str, str] | None = None) -> str | None:
     """``routing_model`` for a profile that leaves its model unset."""
     ws = _preview_workspace(repo_root, cwd)
+    heavy = None
+    if profile.name == "supervisor":    # a session's root: the model its launch would take
+        root = Agent("preview", ws.id, profile.name, profile.provider, None, "interactive", "starting", "", None, 0)
+        heavy = _heavy_can_run(profile, ws, root, env or {})
     return providers.default_launch_model(profile, ws.path, env=env, repo_root=ws.repo_root,
-                                          upgrade=_version_upgrade(profile, ws, effective=env))
+                                          upgrade=_version_upgrade(profile, ws, effective=env), heavy=heavy)
 
 
 def _claude_launch_model(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
@@ -2837,12 +2860,17 @@ def _with_default_model(profile, ws: Workspace, agent: Agent, m=_UNREAD):
     profile = replace(profile, provider=agent.provider)
     with _launch_step("profile_env_s"):
         effective = _effective_window_env(agent, ws, m)
-    supervisor = agent.parent_id is None and agent.mode == "interactive"
+    supervisor = _heavy_root(agent) and not agent.__dict__.get("_everyday")
     model = providers.default_launch_model(
         profile, ws.path, env=effective, repo_root=ws.repo_root,
         upgrade=_version_upgrade(profile, ws, agent=agent, m=m, effective=effective),
         heavy=_heavy_can_run(profile, ws, agent, effective) if supervisor else None)
     return replace(profile, model=model)
+
+
+def _heavy_root(agent: Agent) -> bool:
+    """Whether ``agent`` is a session's root, which an unset model sends to the heavy fallback."""
+    return agent.parent_id is None and agent.mode == "interactive"
 
 
 def _heavy_can_run(profile, ws: Workspace, agent: Agent, env: dict[str, str]) -> Callable[[str], bool]:
@@ -2858,6 +2886,8 @@ def _heavy_can_run(profile, ws: Workspace, agent: Agent, env: dict[str, str]) ->
         try:
             if RoutingPolicy.load(repo_root).policy_refusal(profile, profile.provider, model):
                 return False
+            if agent.__dict__.get("_review_route"):    # a definition review: the route policy allows
+                return True
             return provider_health.check(
                 profile.provider, model=model, profile=profile.name, repo_root=repo_root, env=env,
                 auth=profile.auth, installed=False, config_home=agent.config_home,

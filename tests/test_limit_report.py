@@ -127,6 +127,7 @@ def test_repeated_overloads_report_the_worker_in_full(db, session):
     assert any("notes.txt" in body and ws.branch in body for body in inbox(db, "boss"))
 
 
+@pytest.mark.variant("a profile edited after launch: the limit stays on the model the pane runs")
 def test_a_limit_names_the_model_the_pane_launched_with(db, session, monkeypatch):
     from brindle import limit_report
 
