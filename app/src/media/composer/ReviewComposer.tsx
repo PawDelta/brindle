@@ -7,6 +7,7 @@ import { ReleaseTile } from "../review/cards";
 import { demoAsk } from "../review/fixtures";
 import { pendingVersions, planOf, textOf, versionKey, type ReviewAction, type ReviewDispatch, type ReviewState } from "../review/state";
 import type { ReviewStory, ReviewVersion } from "../review/types";
+import { useTimeFormat } from "../../lib/timeFormat";
 import { formatTime } from "../timeFormat";
 import type { Platform } from "../types";
 import { normalizeLink } from "../calendar/compose";
@@ -75,6 +76,7 @@ export function StoryComposer({ client, story, accounts = [], index, total, stat
   onBack: () => void;
   onNext: () => void;
 }) {
+  useTimeFormat();
   const captureAction = useCaptureMediaAction(client);
   const initial = useMemo(() => docOf(story, state, accounts), []); // eslint-disable-line react-hooks/exhaustive-deps
   const pending = pendingVersions(story, state);

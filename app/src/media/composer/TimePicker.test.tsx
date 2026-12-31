@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setTimeFormat } from "../../lib/timeFormat";
 import type { CalPost } from "../calendar/types";
 import { CalendarComposer } from "./CalendarComposer";
 import { TimePicker } from "./TimePicker";
@@ -70,6 +71,20 @@ describe("time picker", () => {
     }
     await waitFor(() => expect(onSave.mock.calls.find((call) => call[2] === "scheduled")?.[1].slots)
       .toEqual([{ accountId: "x", dueAt: new Date("2026-12-16T14:37").toISOString() }]));
+  });
+
+  it("follows the time format chosen in Settings", () => {
+    render(<TimePicker label="Time" value="14:37" onChange={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Time" }));
+    const columns = () => screen.getAllByRole("listbox").map((list) => within(list).getAllByRole("option").length);
+    const typed = () => screen.getByRole<HTMLInputElement>("textbox", { name: "Type a time" }).value;
+    act(() => setTimeFormat("24-hour"));
+    expect(columns()).toEqual([24, 60]);
+    expect(typed()).toBe("14:37");
+    act(() => setTimeFormat("12-hour"));
+    expect(columns()).toEqual([12, 60, 2]);
+    expect(typed()).toMatch(/2:37.PM/i);
+    act(() => setTimeFormat("system"));
   });
 
   it.each(["14.37", "PM 2:37"])("reads a typed time with a localized separator or leading period (%s)", (text) => {

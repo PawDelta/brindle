@@ -12,12 +12,12 @@ STATUS_AUTH = "BRINDLE_CLAUDE_USAGE_AUTH"
 
 
 def identity() -> str | None:
-    from brindle import providers
+    from brindle import provider_homes
 
     # An explicit token can belong to someone other than the config's account.
     if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         return None
-    return identity_from_config(Path(providers.claude_global_config()))
+    return identity_from_config(Path(provider_homes.claude_global_config()))
 
 
 def identity_from_config(path: Path) -> str | None:

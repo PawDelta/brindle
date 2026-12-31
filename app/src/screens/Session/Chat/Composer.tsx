@@ -8,8 +8,8 @@
    Each draft (including its expanded state) lives in a store keyed by `draftKey`, not in the component,
    so a box unmounted mid-draft comes back as it was. */
 
-import { Smile } from "lucide-react";
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
+import { Code, Smile } from "lucide-react";
+import { lazy, Suspense, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { fileAttachment } from "../../../api/attachments";
 import type { AnalysisDoc } from "../../../api/client";
 import type { ChatAttachmentDTO } from "../../../api/schema";
@@ -23,9 +23,10 @@ import { typeInto } from "../../../media/typeInto";
 import type { ChatMention } from "../../../store/chat";
 import { isPlanDoc } from "../../Library/libraryStages";
 import { fitChatFile, isChatImage } from "../../Chat/chatFiles";
-import { byteCount, chatBudgetLabel, chatBytesLeft } from "../../Chat/chatText";
+import type { CodeDraft } from "../../Chat/CodeEditor";
+import { byteCount, chatBudgetLabel, chatBytesLeft, namesIn } from "../../Chat/chatText";
 import { continueList, editChatFormat, ExpandedKeys, ExpandToggle, FormatBar, formatButtonClass, formatShortcut, FormatToggle, isNewline, type ChatFormatEdit, type FormatCommand } from "../../Chat/FormatBar";
-import { chatPlainText } from "../../Knowledge/Markdown";
+import { chatMentionText } from "../Native/Prose";
 import { useChatMentions, type MentionScope } from "../Visuals/Mentions";
 
 export interface ComposerSend {
@@ -105,6 +106,7 @@ export interface Attached {
   image: string | null;
   /* From the clipboard, where an image has no name worth showing. */
   pasted: boolean;
+  code?: CodeDraft;
 }
 interface Pasted {
   id: number;
@@ -180,17 +182,12 @@ export function useDraftLink(key: string): [AnalysisDoc | null, (doc: AnalysisDo
 function mentionsIn(text: string, people?: MentionScope): ChatMention[] {
   if (!people?.people.length) return [];
   const handles = new Set(people.people.map((p) => p.name.toLowerCase()));
-  const named = new Set<string>();
-  for (const match of text.matchAll(/(^|[^\w@])@([\w.-]+)/g)) {
-    let handle = match[2].toLowerCase();
-    // A final period can belong to a handle. Prefer the longest matching name.
-    while (handle.endsWith(".") && !handles.has(handle)) handle = handle.slice(0, -1);
-    named.add(handle);
-  }
+  const named = new Set([...namesIn(text, (name) => handles.has(name))].map(({ name }) => name));
   return people.people.filter((p) => named.has(p.name.toLowerCase())).map((p) => ({ handle: p.name, sub: p.key }));
 }
 
 const FORMAT_KEY = "brindle.chat.formatting";
+const CodeEditor = lazy(() => import("../../Chat/CodeEditor"));
 
 export function Composer({ value: text, onText, onSend, busy = false, disabled = false, placeholder, people, draftKey, addSlot, dropping = false, droppedFiles, onFilesConsumed, label, above, notice, actions, error: heldError, onError, typing, native = false, compact, testId = "composer", attach = true, autoFocus, teamChatFiles = false }: ComposerProps): ReactElement {
   const { files, pastes, linked, token: pending, expanded: draftExpanded, reading } = useSyncExternalStore(watch, () => slots.get(draftKey) ?? EMPTY);
@@ -203,6 +200,10 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   const [scrolled, setScrolled] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const generation = useSyncExternalStore(watch, () => clearings);
+  const [codeDraft, setCodeDraft] = useState<{ generation: number; file?: Attached; initial?: CodeDraft & { name: string } }>();
+  if (codeDraft && (disabled || codeDraft.generation !== generation)) setCodeDraft(undefined);
+  const codeOpen = !!(teamChatFiles && !disabled && codeDraft?.generation === generation);
   const [emojiAnchor, setEmojiAnchor] = useState<HTMLButtonElement | null>(null);
   if (emojiAnchor && (disabled || !compact)) setEmojiAnchor(null);
   const [formatOpen, setFormatOpen] = useState(() => {
@@ -236,6 +237,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     setOwnError(null);
     setPreview(null);
     setAddOpen(false);
+    setCodeDraft(undefined);
     setEmojiAnchor(null);
   }
 
@@ -277,7 +279,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   const parts = [...(hasText ? [text] : []), ...pastes.map((p) => p.text)];
   const compactBody = compact ? parts.join("\n") : undefined;
   const remaining = compactBody === undefined ? Infinity : chatBytesLeft(compactBody);
-  const canSend = !disabled && !reading && remaining >= 0 && (parts.length > 0 || files.length > 0);
+  const canSend = !disabled && !codeOpen && !reading && remaining >= 0 && (parts.length > 0 || files.length > 0);
   // One request out per draft (held in the store, so a remounted box respects it), and each releases the
   // lock once, by its own token: a request that ends late can't unlock one sent after it.
   const submit = async () => {
@@ -290,9 +292,9 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     const body = compactBody ?? parts.join("\n");
     setError(null);
     try {
-      const addressed = compact ? chatPlainText(body, true) : body;
+      const addressed = compact ? chatMentionText(body) : body;
       await onSend({ text: body, files: files.map(({ name, data_base64 }) => ({ name, data_base64 })), mentions: mentionsIn(addressed, people),
-        here: /(^|[^\w@])@here(?![\w-])/.test(addressed), typed });
+        here: !namesIn(addressed, (name) => name === "here").next().done, typed });
       // What was sent leaves the draft, whichever box (if any) is showing it; later edits stay.
       change(started.key, (s) => ({
         text: s.text === started.text ? "" : s.text,
@@ -379,15 +381,28 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     void submit();
   };
 
-  const addFiles = async (list: File[], pasted = false) => {
-    if (!list.length) return;
+  const addFiles = async (list: File[], pasted = false, editing?: { code: CodeDraft; file?: Attached }) => {
+    if (!list.length) return false;
     const key = draftKey;
     change(key, (s) => ({ ...s, reading: s.reading + 1 }));
     const started = clearings;
     const { added, error } = await readAttached(list, pasted, teamChatFiles);
-    if (started !== clearings) return;   // the drafts were cleared meanwhile: a new account's takes nothing of the last one's
-    change(key, (s) => ({ ...s, reading: s.reading - 1, files: added.length ? [...s.files, ...added] : s.files }));
-    if (still(key)) setError(error);
+    if (started !== clearings) return false;   // the drafts were cleared meanwhile: a new account's takes nothing of the last one's
+    let saved = false;
+    const previous = editing?.file;
+    const replacement = editing && added[0] && { ...added[0], id: previous?.id ?? added[0].id, code: editing.code };
+    change(key, (s) => {
+      let files = s.files;
+      if (previous && replacement && files.includes(previous)) {
+        files = files.map((file) => file === previous ? replacement : file);
+      } else if (!previous && added.length) {
+        files = [...files, ...(replacement ? [replacement] : added)];
+      }
+      saved = files !== s.files;
+      return { ...s, reading: s.reading - 1, files };
+    });
+    if (still(key)) setError(error ?? (previous && !saved ? "This attachment changed while you were editing it." : null));
+    return saved;
   };
   const consumed = useRef<File[] | null>(null);
   useEffect(() => {
@@ -548,6 +563,14 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
       }}
     >
       {opened && <PastePreview paste={opened} onClose={closePreview} />}
+      {codeOpen && codeDraft && <Suspense fallback={<span role="status" className="absolute bottom-full left-0">Opening code editor…</span>}>
+        <CodeEditor initial={codeDraft.initial} onAttach={(file, code) => addFiles([file], false, { code, file: codeDraft.file })}
+          onClose={() => {
+            if (!still(draftKey) || generation !== clearings) return;
+            setCodeDraft(undefined);
+            editor.current?.focus();
+          }} />
+      </Suspense>}
       {/* Mounted before any drag, so the drop word is announced as it starts; the box's own name stays put. */}
       <span role="status" className="sr-only" data-testid="chat-drop-live">{dropping ? dropWord : ""}</span>
       {mentions.list}
@@ -580,7 +603,13 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
             {documents.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {documents.map((f) => (
-                  <FileChip key={f.id} file={f} onRemove={() => setFiles((now) => now.filter((x) => x !== f))} />
+                  <FileChip key={f.id} file={f} onRemove={() => setFiles((now) => now.filter((x) => x !== f))}
+                    onEdit={f.code && !disabled && !codeOpen && pending === null ? () => {
+                      if (f.code) {
+                        setPreview(null);
+                        setCodeDraft({ generation, file: f, initial: { ...f.code, name: f.name } });
+                      }
+                    } : undefined} />
                 ))}
               </div>
             )}
@@ -635,6 +664,12 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
                 <div hidden={!addOpen} data-popover={addOpen ? "" : undefined}
                   className="absolute bottom-full left-0 z-20 mb-2 w-max rounded-[4px] border border-line-strong bg-surface p-1 shadow-lg">
                   {attachButton}
+                  {teamChatFiles && attach && <button type="button" className={addChoice} disabled={disabled || codeOpen}
+                    onClick={() => {
+                      setAddOpen(false);
+                      setPreview(null);
+                      setCodeDraft({ generation });
+                    }}><Code size={15} aria-hidden />Code</button>}
                   {addSlot?.(addOpen, closeAdd)}
                 </div>
               </div>
@@ -707,7 +742,7 @@ export function pastedFiles(data: DataTransfer): File[] {
 }
 
 /* A file waiting for Send: its name, or for an image its thumbnail, pixel size and weight. */
-export function FileChip({ file, onRemove, locked = false }: { file: Attached; onRemove(): void; locked?: boolean }) {
+export function FileChip({ file, onRemove, onEdit, locked = false }: { file: Attached; onRemove(): void; onEdit?(): void; locked?: boolean }) {
   const [pixels, setPixels] = useState<string | null>(null);
   return (
     <span data-testid="attachment-chip" className={`${chipClass} border-line-strong ${file.image ? "h-8" : ""}`}>
@@ -717,6 +752,13 @@ export function FileChip({ file, onRemove, locked = false }: { file: Attached; o
           <span className="truncate text-[13px] font-semibold">{file.pasted ? "Pasted screenshot" : file.name}</span>
           <span className="shrink-0 font-mono text-ink-3">{pixels ? `${pixels} · ` : ""}{sized(file.bytes)}</span>
         </>
+      ) : file.code ? (
+        <button type="button" disabled={!onEdit} onClick={onEdit}
+          className="inline-flex min-w-0 items-center gap-2 rounded-sm focus-visible:outline-2 focus-visible:outline-ink-2">
+          <Code size={14} className="shrink-0 text-ink-2" />
+          <span className="truncate font-mono">{file.name}</span>
+          <span className="shrink-0 text-ink-3">{plural(lineCount(file.code.text), "line")}</span>
+        </button>
       ) : (
         <>
           <FileIcon size={14} className="shrink-0 text-ink-2" />

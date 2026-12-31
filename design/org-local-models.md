@@ -26,6 +26,19 @@ about brindle's runtime or LM Studio, llama.cpp or a server on another machine.
 The person chose separate switches: an admin allows or blocks brindle's local
 runtime and members' own model servers independently.
 
+## Trust model
+
+These controls are enforced by an unmodified brindle on the member's own
+machine, as every org control is. They stop honest use from drifting outside
+policy, not a member who edits local files or brindle itself. In particular, a
+per-file grant (`gguf-<sha256>`) trusts the member's private identity record
+and re-checks the file's size, modification time and inode before launch. It
+doesn't re-hash the bytes at each start or launch from a fixed snapshot, so a
+member who deliberately swaps the file between that check and the load, or
+rewrites the record, isn't stopped. The person chose this over re-hashing at
+every start (about 10 s for a 17 GB model) on 31 Dec 2026. Reviews should treat
+deliberate local tampering as out of scope unless this section changes.
+
 ## Goals
 
 - Two independent switches for local models, plus hosted API-key models kept

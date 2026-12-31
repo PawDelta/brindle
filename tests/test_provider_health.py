@@ -13,7 +13,7 @@ import pytest
 from datetime import datetime, timezone
 
 
-from brindle import agents, autopilot, policy, providers, quota, workspaces
+from brindle import agents, autopilot, claude_auth, policy, providers, quota, workspaces
 from brindle.config import RepoConfig
 from brindle.db import Agent
 
@@ -46,7 +46,7 @@ def test_claude_api_key_profile_has_its_own_quota_with_sign_in_saved(db, repo, c
 
     config.user_config_path().write_text(json.dumps({connections.KEY: {"claude": {"method": "sign_in"}},
                                                      "quota_switch": "ask"}))
-    monkeypatch.setattr(providers, "_stored_key", lambda name: name == "ANTHROPIC_API_KEY")
+    monkeypatch.setattr(claude_auth, "_stored_key", lambda name: name == "ANTHROPIC_API_KEY")
     monkeypatch.setattr(subscription_usage, "identity", lambda: "subscriber")
     monkeypatch.setattr(preflight, "check", lambda provider, repo_root: [] if provider == "codex" else ["unavailable"])
     monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
@@ -86,7 +86,7 @@ def test_supervisor_quota_ignores_saved_cloud_env_with_explicit_auth(db, repo, m
     config.set_user(connections.KEY, {"claude": {
         "method": "cloud", "cloud": "bedrock", "env": {"AWS_REGION": "us-east-1"},
     }})
-    monkeypatch.setattr(providers, "_stored_key", lambda name: name == "ANTHROPIC_API_KEY")
+    monkeypatch.setattr(claude_auth, "_stored_key", lambda name: name == "ANTHROPIC_API_KEY")
     _profile(repo, "claude-key", "---\nprovider: claude\nauth: api_key\n---\n")
     ws = workspaces.adopt_root(db, str(repo))
     db.add_agent(Agent("key-supervisor", ws.id, "claude-key", "claude", None,
