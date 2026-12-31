@@ -33,7 +33,10 @@ def launch(tmp_path, monkeypatch):
 def test_copilot_launch_and_turn_delivery(launch, monkeypatch, capsys):
     tool = providers.get_provider("copilot")
     argv = tool.command(launch)
+    legacy = Path(launch.cwd) / copilot.PLUGIN / "instructions.json"
+    legacy.write_text(json.dumps({"prompt": "Old instructions"}), encoding="utf-8")
     assert tool.command(launch) == argv
+    assert not legacy.exists()
     assert "fake-personal-token" not in str(argv) and "GH_TOKEN=" in argv
     options = dict(arg.split("=", 1) for arg in argv if arg.startswith("--") and "=" in arg)
     assert options["--interactive"] == launch.initial_prompt
@@ -48,7 +51,7 @@ def test_copilot_launch_and_turn_delivery(launch, monkeypatch, capsys):
     agent = Agent("agent", "workspace", "copilot", "copilot", None, "assign", "processing", "", None, 0)
     db.add_agent(agent)
     startup = tool.spec.hook_main(db, agent.id, "copilot-sessionStart", '{"sessionId":"s"}')
-    assert launch.profile.prompt in startup["additionalContext"]
+    assert startup is None
     db.enqueue(agent.id, "Check the queue", None)
     monkeypatch.setattr(cli, "DB", lambda: db)
     monkeypatch.setattr(cli.sys, "stdin", io.StringIO('{"sessionId":"s","stop_hook_active":false}'))

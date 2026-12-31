@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 from collections.abc import Mapping
 from datetime import date
@@ -102,14 +101,6 @@ def hook_main(db: DB, agent: str | None, event: str, text: str) -> dict | None:
     result = agents.handle_hook(db, agent, translated, payload)
     if event == "gemini-AfterAgent" and result and result.get("decision") == "block":
         return {"decision": "deny", "reason": result["reason"]}
-    if event == "gemini-SessionStart" and (workspace := db.get_workspace(row.workspace_id)):
-        try:
-            path = Path(workspace.path) / INSTRUCTIONS
-            with os.fdopen(private_file.open_no_link(path, os.O_RDONLY), encoding="utf-8") as file:
-                instructions = file.read()
-        except OSError:
-            return None
-        return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": instructions}}
     return None
 
 
@@ -146,7 +137,11 @@ def _prepare(ctx: LaunchContext, method: str) -> tuple[dict[str, str], list[str]
         home = root / (env.get("GEMINI_CLI_HOME") or shell_home) / ".gemini"
         if home.resolve() == folder:
             raise ComplianceError("Gemini's user settings must be outside the agent worktree settings directory")
-        for settings in (system, read_object(defaults_path), read_object(home / "settings.json")):
+        defaults = read_object(defaults_path)
+        user = read_object(home / "settings.json")
+        if "fileName" in system.get("context", {}):
+            raise ComplianceError("Gemini system settings override the worktree context filenames")
+        for settings in (system, defaults, user):
             _check_integration_policy(settings)
             if "brindle" in settings.get("mcpServers", {}):
                 raise ComplianceError("Gemini already has a Brindle MCP server outside the worktree")
@@ -156,8 +151,10 @@ def _prepare(ctx: LaunchContext, method: str) -> tuple[dict[str, str], list[str]
             raise ComplianceError("Gemini trust policy blocks this worktree")
         with git.checkout_lock(root):
             instructions = "\n\n".join(filter(None, [ctx.profile.prompt, DELIVERY_NOTE]))
+            context_names = user.get("context", {}).get(
+                "fileName", defaults.get("context", {}).get("fileName", "GEMINI.md"))
             trust_file = _write_settings(root, folder, selected, ctx.agent_id, mcp_server_spec(ctx.agent_id),
-                                         instructions)
+                                         instructions, context_names)
     except (OSError, TypeError, AttributeError, ValueError, git.GitError) as exc:
         if isinstance(exc, ComplianceError):
             raise
@@ -179,7 +176,7 @@ def _prepare(ctx: LaunchContext, method: str) -> tuple[dict[str, str], list[str]
 
 
 def _write_settings(root: Path, folder: Path, selected: str, agent_id: str, server: dict,
-                    instructions: str) -> Path:
+                    instructions: str, context_names: str | list[str]) -> Path:
     from brindle import git
 
     path = folder / "settings.json"
@@ -190,11 +187,19 @@ def _write_settings(root: Path, folder: Path, selected: str, agent_id: str, serv
     workspace_auth = settings.setdefault("security", {}).setdefault("auth", {})
     servers = settings.setdefault("mcpServers", {})
     own_trust = {str(root): "TRUST_FOLDER"}
-    if (workspace_auth or "brindle" in servers) and read_object(trust_file) != own_trust:
+    instructions_path = root / INSTRUCTIONS
+    if ((workspace_auth or "brindle" in servers or instructions_path.exists())
+            and read_object(trust_file) != own_trust):
         raise ComplianceError("Gemini worktree already contains authentication or Brindle MCP settings")
     workspace_auth.update(selectedType=selected, enforcedType=selected, useExternal=False)
     settings.setdefault("general", {})["maxAttempts"] = 1
     servers["brindle"] = server
+    context = settings.setdefault("context", {})
+    names = context.get("fileName", context_names)
+    if isinstance(names, str):
+        names = [names]
+    # Gemini rebuilds project context when it starts a chat with compressed history.
+    context["fileName"] = list(dict.fromkeys([*names, INSTRUCTIONS]))
     hooks = settings.setdefault("hooks", {})
     for event in HOOKS:
         name = f"brindle-{event}"
@@ -207,8 +212,8 @@ def _write_settings(root: Path, folder: Path, selected: str, agent_id: str, serv
     for rel in generated:
         git.exclude_name(root, rel)
     folder.mkdir(exist_ok=True)
-    private_file.write_text(root / INSTRUCTIONS, instructions)
     write_trust(trust_file, own_trust)
+    private_file.write_text(instructions_path, instructions)
     write_settings(path, settings)
     return trust_file
 
