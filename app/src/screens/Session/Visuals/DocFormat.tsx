@@ -7,7 +7,7 @@
    bar acts on the last one focused, keeping the selection: its buttons never take the focus. */
 
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { onMac, shortcut } from "../../../lib/platform";
+import { commandKey, shortcut } from "../../../lib/platform";
 
 export type FormatCommand = "bold" | "italic" | "h1" | "h2" | "h3" | "ul" | "ol" | "link" | "quote" | "code";
 
@@ -121,9 +121,9 @@ const KEYS: Record<string, FormatCommand> = { b: "bold", i: "italic", k: "link" 
 
 type KeyPress = Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "preventDefault" | "stopPropagation">;
 
-/* The command a key press asks for: with ⌘ on a Mac, where Ctrl+B and Ctrl+K move and delete text, else with Ctrl. */
+/* The command a key press asks for. */
 function keyCommand(e: KeyPress): FormatCommand | undefined {
-  if (e.altKey || e.shiftKey || !(onMac() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return undefined;
+  if (e.altKey || e.shiftKey || !commandKey(e)) return undefined;
   return KEYS[e.key.toLowerCase()];
 }
 

@@ -146,6 +146,27 @@ it("drops files onto a channel, thread and DM and sends them from the respective
   ]);
 });
 
+it("holds a message while its screenshot is still shrinking, and keeps the screenshot in that draft", async () => {
+  let decoded: (image: unknown) => void = noop;
+  vi.stubGlobal("createImageBitmap", () => new Promise((done) => { decoded = done; }));
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: noop } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done, type) => done(new Blob(["fit"], { type })));
+  const send = vi.fn();
+  const box = (key: string) => <Composer compact="message" teamChatFiles value="look" onText={noop} onSend={send} placeholder="Message" draftKey={key} />;
+  const { rerender } = render(box("slow"));
+  const screenshot = new File([new Uint8Array(8 * 1024 * 1024 + 1)], "screenshot.jpg", { type: "image/jpeg" });
+  await act(async () => { fireEvent.paste(screen.getByRole("textbox"), { clipboardData: { getData: () => "", files: [screenshot] } }); });
+  await act(async () => { fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" }); });
+  expect(send).not.toHaveBeenCalled();
+  rerender(box("elsewhere"));
+  await act(async () => { decoded({ width: 3000, height: 2000, close: noop }); });
+  expect(screen.queryByTestId("attachment-chip")).toBeNull();
+  rerender(box("slow"));
+  await screen.findByTestId("attachment-chip");
+  await act(async () => { fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" }); });
+  expect(send.mock.calls[0][0].files).toHaveLength(1);
+});
+
 it("fits an oversized screenshot, preserves a small image's bytes, and keeps both when another file is refused", async () => {
   vi.stubGlobal("createImageBitmap", async () => ({ width: 3000, height: 2000, close: noop }));
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: noop } as unknown as CanvasRenderingContext2D);

@@ -14,6 +14,7 @@ import type { AnalysisDoc } from "../../../api/client";
 import type { ChatAttachmentDTO } from "../../../api/schema";
 import { CloseIcon, FileIcon, PaperclipIcon, PlusIcon, TextLinesIcon } from "../../../components/icons";
 import { button, main } from "../../../components/ui";
+import { commandKey } from "../../../lib/platform";
 import { notKeyed } from "../../../lib/typedText";
 import { useDismiss } from "../../../media/useDismiss";
 import { typeInto } from "../../../media/typeInto";
@@ -115,9 +116,10 @@ export const removeClass = "inline-flex size-5 shrink-0 items-center justify-cen
 
 /* The drafts, by key. The store is the one truth, and every mounted box subscribes to it, so a send that ends
    while another box for the same key is showing updates that one too. `token` is the request out for the
-   key, if any: it outlives the component, so a remounted box can't send the same draft again. */
-interface Slot { text: string; files: Attached[]; pastes: Pasted[]; linked: AnalysisDoc | null; token: number | null; hasPaste: boolean; expanded: boolean }
-const EMPTY: Slot = { text: "", files: [], pastes: [], linked: null, token: null, hasPaste: false, expanded: false };
+   key, if any: it outlives the component, so a remounted box can't send the same draft again. `reading`
+   counts the adds whose files are still being read or shrunk: the draft waits for them. */
+interface Slot { text: string; files: Attached[]; pastes: Pasted[]; linked: AnalysisDoc | null; token: number | null; hasPaste: boolean; expanded: boolean; reading: number }
+const EMPTY: Slot = { text: "", files: [], pastes: [], linked: null, token: null, hasPaste: false, expanded: false, reading: 0 };
 const slots = new Map<string, Slot>();
 // A send can outlive its box. Keep its identity across remounts and busy transitions, until the draft changes.
 const identities = new Map<string, object>();
@@ -142,7 +144,9 @@ const change = (key: string, update: (now: Slot) => Slot) => {
 };
 let nextChipId = 0;
 let nextRequest = 0;
+let clearings = 0;
 export const clearChatDrafts = () => {
+  clearings++;
   slots.clear();
   identities.clear();
   watchers.forEach((tell) => tell());
@@ -187,7 +191,7 @@ function mentionsIn(text: string, people?: MentionScope): ChatMention[] {
 const FORMAT_KEY = "brindle.chat.formatting";
 
 export function Composer({ value: text, onText, onSend, busy = false, disabled = false, placeholder, people, draftKey, addSlot, dropping = false, droppedFiles, onFilesConsumed, label, above, notice, actions, error: heldError, onError, typing, native = false, compact, testId = "composer", attach = true, autoFocus, teamChatFiles = false }: ComposerProps): ReactElement {
-  const { files, pastes, linked, token: pending, expanded: draftExpanded } = useSyncExternalStore(watch, () => slots.get(draftKey) ?? EMPTY);
+  const { files, pastes, linked, token: pending, expanded: draftExpanded, reading } = useSyncExternalStore(watch, () => slots.get(draftKey) ?? EMPTY);
   const expanded = !!compact && draftExpanded;
   const setFiles = (next: Next<Attached[]>) => change(draftKey, (s) => ({ ...s, files: resolve(next, s.files) }));
   const setPastes = (next: Next<Pasted[]>) => change(draftKey, (s) => ({ ...s, pastes: resolve(next, s.pastes) }));
@@ -263,7 +267,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   const parts = [...(hasText ? [text] : []), ...pastes.map((p) => p.text)];
   const compactBody = compact ? parts.join("\n") : undefined;
   const remaining = compactBody === undefined ? Infinity : chatBytesLeft(compactBody);
-  const canSend = !disabled && remaining >= 0 && (parts.length > 0 || files.length > 0);
+  const canSend = !disabled && !reading && remaining >= 0 && (parts.length > 0 || files.length > 0);
   // One request out per draft (held in the store, so a remounted box respects it), and each releases the
   // lock once, by its own token: a request that ends late can't unlock one sent after it.
   const submit = async () => {
@@ -289,6 +293,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
         token: s.token === token ? null : s.token,
         expanded: (s.text !== started.text || s.files.some((f) => !started.files.includes(f))
           || s.pastes.some((p) => !started.pastes.includes(p)) || s.linked !== started.linked) && s.expanded,
+        reading: s.reading,
       }));
       if (still(started.key)) setPreview(null);
     } catch (e) {
@@ -334,7 +339,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     const newline = isNewline(e, expanded);
     if (compact && !disabled && !e.altKey) {
       const el = e.currentTarget;
-      const command = modified && !e.shiftKey ? formatShortcut(e.key.toLowerCase()) : undefined;
+      const command = commandKey(e) && !e.shiftKey ? formatShortcut(e.key.toLowerCase()) : undefined;
       if (command) {
         e.preventDefault();
         e.stopPropagation();
@@ -358,10 +363,12 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   const addFiles = async (list: File[], pasted = false) => {
     if (!list.length) return;
     const key = draftKey;
+    change(key, (s) => ({ ...s, reading: s.reading + 1 }));
+    const started = clearings;
     const { added, error } = await readAttached(list, pasted, teamChatFiles);
-    if (!still(key)) return;
-    if (added.length) setFiles((now) => [...now, ...added]);
-    setError(error);
+    if (started !== clearings) return;   // the drafts were cleared meanwhile: a new account's takes nothing of the last one's
+    change(key, (s) => ({ ...s, reading: s.reading - 1, files: added.length ? [...s.files, ...added] : s.files }));
+    if (still(key)) setError(error);
   };
   const consumed = useRef<File[] | null>(null);
   useEffect(() => {
