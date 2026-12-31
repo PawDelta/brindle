@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useId, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { openExternal } from "../../api/open";
@@ -105,6 +105,19 @@ it("reduces live and clipped preview formatting to visible text", () => {
     .toBe("…notes and the agenda and the debrief…");
   expect(chatPlainText("__init__.py and __this__.")).toBe("__init__.py and this.");
   expect(chatPlainText("handlers[name](event) [spec](docs/spec.md)")).toBe("handlers[name](event) [spec](docs/spec.md)");
+});
+
+it.each([
+  ["**@**here", [], false],
+  ["@ana**hello**", ["ana"], false],
+  ["__@ana__ and *@here*", ["ana"], true],
+])("notifies the people %j shows as mentioned", async (text, named, here) => {
+  const onSend = vi.fn(async (_message: { mentions: { handle: string }[]; here: boolean }) => {});
+  render(<Composer compact="message" draftKey={text} placeholder="Message" value={text} onText={() => {}} onSend={onSend}
+    people={{ repliesReach: false, here: true, people: [{ key: "u_ana", name: "ana", group: "member" }] }} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send" })); });
+  const [sent] = onSend.mock.calls[0];
+  expect([sent.mentions.map((m) => m.handle), sent.here]).toEqual([named, here]);
 });
 
 it("leaves a Mac's own Ctrl+K to the text field", () => {

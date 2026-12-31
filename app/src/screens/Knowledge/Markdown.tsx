@@ -44,22 +44,25 @@ function bareAddress(text: string): string {
   return address;
 }
 
-export function chatPlainText(text: string, omitBareUrls = false, codeText = (text: string) => text): string {
+/* `forMentions`: the words to look for @names in. Addresses are left out, and each formatted part stands apart from
+   its neighbours, as it does on screen: **@**here names nobody. */
+export function chatPlainText(text: string, forMentions = false, codeText = (text: string) => text): string {
+  const edge = forMentions ? " " : "";
   let plain = "";
   let last = 0;
   for (const m of text.matchAll(CHAT_INLINE)) {
     plain += text.slice(last, m.index);
     const inner = m[3] ?? (m[5] === undefined ? undefined : linkLabel(m[5])) ?? m[7] ?? m[8] ?? m[9] ?? m[10] ?? m.groups?.underline;
     if (m[6] !== undefined && !chatHref(m[6])) {
-      plain += omitBareUrls ? "[" + m[5] + "] " : m[0];
+      plain += forMentions ? "[" + m[5] + "] " : m[0];
     } else {
-      plain += omitBareUrls && m.groups?.bare ? " " : m[2] !== undefined ? codeText(m[2]) :
-        inner === undefined ? m[0] : chatPlainText(inner, omitBareUrls, codeText);
+      plain += edge + (forMentions && m.groups?.bare ? "" : m[2] !== undefined ? codeText(m[2]) :
+        inner === undefined ? m[0] : chatPlainText(inner, forMentions, codeText)) + edge;
     }
     last = m.index + m[0].length;
   }
   // Excerpts may cut off the start of a label or the end of its address.
-  return (plain + text.slice(last)).replace(/<\/?u>/gi, "")
+  return (plain + text.slice(last)).replace(/<\/?u>/gi, edge)
     .replace(/^…([^\[\]\n]*)\]\((?:[^\s()]|\([^\s()]*\))+\)/, "…$1")
     .replace(/\[([^\]\n]+)\]\([^\s)]*…$/, "$1…");
 }
