@@ -24,7 +24,6 @@ export const smile = line("M16 29q8 8 16 0");
 export const frown = line("M17 34q7-7 14 0");
 export const brows = line("M12 15q4 0 7-3m10 0q3 3 7 3", 2.5);
 export const stern = line("M12 14l7 3m10 0 7-3", 2.8);
-export const blush = pair(x => oval(x, 27.5, 3.5, 2.1, coral), 10.5, 37.5);
 export const open = (rx = 5, ry = 6, y = 32) => oval(24, y, rx, ry, mouth);
 export const grin = (teeth = false) => path("M13 27h22q-1 12-11 12T13 27z", mouth) +
   oval(24, 36, 5, 2.3, coral) + (teeth ? path("M15 27h18v2q0 2-2 2H17q-2 0-2-2z", cream) : "");
