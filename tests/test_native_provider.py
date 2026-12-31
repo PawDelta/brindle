@@ -187,6 +187,31 @@ def test_refusal_fallback_uses_effective_gateway_model(tmp_path, monkeypatch):
     assert (fallback.base_url, fallback.model) == (url, "effective")
 
 
+@pytest.mark.parametrize("mapped", [
+    pytest.param(False, id="explicit", marks=pytest.mark.variant(
+        "an explicit locality declaration covers a VPN hostname the profile names")),
+    pytest.param(True, id="mapped", marks=pytest.mark.variant(
+        "an explicit locality declaration cannot cover a public address supplied by the gateway")),
+])
+def test_refusal_fallback_respects_locality_of_the_configured_address(tmp_path, monkeypatch, mapped):
+    from brindle.pro import managed_models, team_policy
+    from brindle.profiles import Profile
+
+    url = "https://vpn.example.com/v1"
+    profile = Profile(runner.LOCAL_PROFILE, "", "native", "", local=True,
+                      base_url=None if mapped else url, model="local-model")
+    managed = managed_models.Managed("org", team_policy.ProviderConfig(
+        "openai-compatible", endpoint=url), False) if mapped else None
+    access = team_policy.Access(org_id="org", managed=managed) if mapped else team_policy.Access()
+    monkeypatch.setattr(runner, "load_profile", lambda *args: profile)
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+    monkeypatch.setattr(runner, "probe", lambda *args: (True, "local-model is available"))
+
+    asking = runner.Endpoint("https://api.example.com/v1", "cloud")
+    fallback = runner.refusal_fallback(asking, str(tmp_path))
+    assert (fallback.base_url if fallback else None) == (None if mapped else url)
+
+
 def test_unreported_worker_is_reminded_once_then_its_parent_is_told(db, ws, local_profile, fake, monkeypatch):
     told = []
     monkeypatch.setattr(agents, "tell_parent_unreported", lambda db_, a: told.append(a.id))

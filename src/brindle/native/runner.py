@@ -312,8 +312,9 @@ def refusal_fallback(endpoint: Endpoint, repo_root: str | None = None) -> Endpoi
     gate = RoutingPolicy.load(repo_root or "")
     if gate.refusal(local, loaded_profile=True):
         return None
+    requested_url = (local.base_url or "").rstrip("/")
     local, _ = team_policy.effective_native(local, gate.managed)
-    if not airgap.is_local_url(local.base_url):
+    if (local.base_url or "").rstrip("/") != requested_url and not airgap.is_local_url(local.base_url):
         return None
     from brindle.local_setup import memory_problem
 
