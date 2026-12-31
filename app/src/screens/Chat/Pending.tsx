@@ -98,8 +98,10 @@ export async function postChat(store: ReturnType<typeof useStore>, client: Daemo
         if (/^[\uD800-\uDFFF]$/u.test(character)) throw new Error("Remove invalid Unicode characters before sending.");
       }
     };
-    // Validate before staging files: for a file-only message the names the daemon will give them.
-    validate(fileOnly ? files.map((f) => storedName(f.name)).join("\n") : draftText);
+    // Validate before staging files: for a file-only message the names the daemon will give them, twice, since it
+    // adds a note naming the files it masked secrets in (routes_chat.py masked_note).
+    const names = fileOnly ? files.map((f) => storedName(f.name)) : [];
+    validate(fileOnly ? `${names.join("\n")}\n\n(${names.join(", ")}: secrets were masked before upload)` : draftText);
     // Before the post nothing was sent: refuse, so the composer keeps the draft (it stays under the
     // account it was typed under) instead of clearing text that went nowhere.
     const changed = () => new Error("The account changed before this was sent.");

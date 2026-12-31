@@ -124,7 +124,8 @@ it("posts the staged names for a file-only draft and hides the duplicate body wi
   });
   const empty = { text: "", files: [], mentions: [], here: false };
   await expect(result.current(empty)).rejects.toThrow();
-  const tooMany = Array.from({ length: 103 }, (_, i) => ({ name: `${i}`.padEnd(160, "x"), data_base64: "YQ==" }));
+  // Their names fit, but not beside the daemon's notice that names them again.
+  const tooMany = Array.from({ length: 60 }, (_, i) => ({ name: `${i}`.padEnd(160, "x"), data_base64: "YQ==" }));
   await expect(result.current({ ...empty, files: tooMany })).rejects.toThrow();
   expect(uploads).toBe(0);
   await act(async () => { await result.current({ ...empty, files: [{ name: " ", data_base64: "YQ==" }] }); });   // stored as "attachment"
