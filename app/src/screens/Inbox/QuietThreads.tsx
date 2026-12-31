@@ -1,6 +1,7 @@
 /* The followed threads with no reply waiting in the Inbox, so a quiet one can still be opened and
    unfollowed. A server without the list (404) adds nothing. */
 
+import { formatTime, useTimeFormat } from "../../lib/timeFormat";
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { DaemonError, type DaemonClient } from "../../api/client";
 import { ChevronRightIcon, CommentIcon } from "../../components/icons";
@@ -19,6 +20,7 @@ export function QuietThreads({ client, account, shown, stacked, open, replyCount
   replyCount?: number; unreadReplies?: boolean; expanded?: boolean; showQuiet?: boolean;
   actions?: ReactNode; children?: ReactNode; onExpanded?(expanded: boolean): void;
 }): ReactElement | null {
+  useTimeFormat();
   const store = useStore();
   const [threads, setThreads] = useState<ChatFollowedThread[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -84,7 +86,7 @@ export function QuietThreads({ client, account, shown, stacked, open, replyCount
             <div className="iq-tx">
               <div className="iq-t">{t.excerpt}</div>
               <div className="iq-m">{t.conv_name ? `# ${t.conv_name}` : "Direct message"} · {t.replies} {t.replies === 1 ? "reply" : "replies"}
-                {t.last_reply_at ? ` · last reply ${new Date(t.last_reply_at * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}` : ""}
+                {t.last_reply_at ? ` · last reply ${formatTime(new Date(t.last_reply_at * 1000), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}` : ""}
               </div>
             </div>
           </div>

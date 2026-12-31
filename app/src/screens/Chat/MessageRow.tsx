@@ -6,6 +6,7 @@
    Your own message can be edited in place or deleted, with the confirm in place; a reply count opens the
    thread (ReplyBox). */
 
+import { dateTimeTitle } from "../../lib/timeFormat";
 import { Fragment, useRef, useState, type ReactElement, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
 import { PersonAvatar, type PersonAvatarProps } from "../../components/PersonAvatar";
@@ -167,7 +168,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
       {message.by && !AVATAR_KINDS.has(message.by.kind) && <span className="text-xs text-ink-3" data-by-kind="other">{message.by.kind}</span>}
       {message.via === "slack" ? <span className="rounded-sm bg-surface-2 px-1.5 font-mono text-[11px] font-medium text-ink-2" data-testid="via-slack" title="Written in Slack">via Slack</span>
         : message.via && <span className="text-[11.5px] text-ink-3">via {message.via}</span>}
-      {at && <time className={continued ? "sr-only" : "font-mono text-[11px] text-ink-3"} dateTime={at.toISOString()} title={at.toLocaleString()}>{thread ? datedTime(at) : clockTime(at)}</time>}
+      {at && <time className={continued ? "sr-only" : "font-mono text-[11px] text-ink-3"} dateTime={at.toISOString()} title={dateTimeTitle(at)}>{thread ? datedTime(at) : clockTime(at)}</time>}
       {message.edited_at && !message.deleted && <span className="text-[11.5px] text-ink-3" data-state="edited">(edited)</span>}
     </div>
   );
@@ -266,7 +267,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
     <div className={`group/message relative grid grid-cols-[28px_minmax(0,1fr)] items-start gap-x-3 ${threadOpen ? "isolate before:pointer-events-none before:absolute before:-inset-x-3 before:-inset-y-0.5 before:-z-10 before:rounded-md before:bg-[var(--here-block,var(--surface-2))]" : ""}`}
       data-testid="message-row" data-seq={message.seq} data-kind={SAID.has(kind) || kind === "suggestion" ? kind : "unknown"} data-mine={mine || undefined}
       data-thread-open={threadOpen || undefined}
-      title={continued && at ? at.toLocaleString() : undefined}
+      title={continued && at ? dateTimeTitle(at) : undefined}
       id={`msg-${message.root ? `${message.root}-` : ""}${message.seq}`}>
       {!continued && <PersonAvatar name={name} sub={by?.sub} kind={avatarKind(by?.kind)} quiet you={mine} />}
       <div className="col-start-2 row-start-1 min-w-0 max-w-[960px]">

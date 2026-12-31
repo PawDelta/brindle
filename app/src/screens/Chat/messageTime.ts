@@ -1,5 +1,6 @@
-const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-export const clockTime = (at: Date) => clock.format(at);
+import { formatTime } from "../../lib/timeFormat";
+
+export const clockTime = (at: Date) => formatTime(at, { hour: "2-digit", minute: "2-digit" });
 
 export function dayLabel(day: Date, short = false): string {
   const today = new Date();

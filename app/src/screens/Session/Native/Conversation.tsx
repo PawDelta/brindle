@@ -12,6 +12,7 @@
    (cards: rounded-card); type 15/24, 13/20, 12.5/20 mono, 12/19; spacing
    4 / 8 / 12 / 16 (inside a turn) / 32 (between turns). */
 
+import { formatTime, useTimeFormat } from "../../../lib/timeFormat";
 import { useLayoutEffect,useMemo, useRef, useState, type ReactNode } from "react";
 import { useTopEffect } from "../../../lib/inFront";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon } from "../../../components/icons";
@@ -72,6 +73,7 @@ export interface ConversationProps {
 }
 
 export function Conversation({ conversation, agent, where, now = null, permission = null, resending = null, onResendNow, onContinue, continuing, role, told }: ConversationProps) {
+  useTimeFormat();
   const scroller = useRef<HTMLDivElement>(null);
   const [atFoot, setAtFoot] = useState(true);
   const view = useMemo(() => forPerson(conversation.turns, role), [conversation.turns, role]);
@@ -147,7 +149,7 @@ interface Ctx {
 
 /* ---------- earlier turns and the summary rule ---------- */
 
-const clock = (ts: number) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const clock = (ts: number) => formatTime(new Date(ts * 1000), { hour: "2-digit", minute: "2-digit" });
 
 function History({ turns, summary, agent, told, ctx }: { turns: Turn[]; summary: { at: number; text: string } | null; agent: string; told: Told[]; ctx: Ctx }) {
   const [open, setOpen] = useState(false);

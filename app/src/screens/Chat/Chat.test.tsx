@@ -247,10 +247,12 @@ describe("Chat", () => {
     const summary = screen.getByTestId("reply-box");
     const replyTime = summary.querySelector("time");
     expect(replyTime?.dateTime).toBe(new Date(answer.at! * 1000).toISOString());
-    expect(replyTime?.textContent).toMatch(/.+ \d{2}:\d{2}$/);
-    expect([...panel.querySelectorAll("time")].map((time) => time.textContent)).toEqual([
-      expect.stringMatching(/.+ \d{2}:\d{2}$/), expect.stringMatching(/.+ \d{2}:\d{2}$/),
-    ]);
+    const threadTimes = [...panel.querySelectorAll("time")];
+    expect(threadTimes).toHaveLength(2);
+    for (const time of [replyTime!, ...threadTimes]) {
+      const clock = new Date(time.dateTime).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+      expect(time.textContent).toEqual(expect.stringContaining(` ${clock}`));
+    }
     fireEvent.click(within(panel).getByRole("button", { name: "Close thread" }));
     expect(screen.queryByTestId("thread-panel")).toBeNull();
     expect(screen.getByTestId("plans-panel")).toBeTruthy();
@@ -1922,8 +1924,9 @@ describe("Chat screens", () => {
     const confirm = vi.spyOn(window, "confirm");
     fireEvent.click(await sidebarRow("c_search"));
     const row = await screen.findByTestId("message-row");
-    expect(row.querySelector("time")!.textContent).toMatch(/^\d{2}:\d{2}$/);
-    expect(row.querySelector("time")!.title).toBeTruthy();
+    const time = row.querySelector("time")!;
+    expect(time.textContent).toBe(new Date(time.dateTime).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }));
+    expect(time.title).toBeTruthy();
     expect(row.querySelector('strong [data-mention="you"]')?.textContent).toBe("@me");
     expect(row.querySelector('[title="https://example.org/@me"] [data-mention="person"]')?.textContent).toBe("@jon.");
     expect(row.querySelectorAll("[data-mention]")).toHaveLength(2);

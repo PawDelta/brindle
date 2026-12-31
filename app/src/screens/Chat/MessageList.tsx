@@ -3,6 +3,7 @@
    docs/design/team-chat/spec.md, section 5.8). It stays at the foot while new rows arrive if the person was
    there, and says when they reach the end (`onEnd`, which c2 turns into a read marker). */
 
+import { useTimeFormat } from "../../lib/timeFormat";
 import { PageOnTop } from "../../lib/inFront";
 import { useContext, useEffectEvent, useLayoutEffect,useRef, useState, type ReactElement, type ReactNode } from "react";
 import { quiet } from "../../components/ui";
@@ -62,6 +63,7 @@ function sameSender(a?: ChatBy, b?: ChatBy) {
 const NEAR = 48;
 
 export function MessageList({ messages: stored, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, openingUnread, onEnd, watermark = 0, restored = false, renderPending, at, empty, intro, label, thread = false, visible: shown = true }: MessageListProps): ReactElement {
+  useTimeFormat();
   const onTop = useContext(PageOnTop);
   const visible = shown && onTop;
   // brindle's own rule suggestions are decided under Team rules, so the channel shows none of them.
