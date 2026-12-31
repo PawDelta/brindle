@@ -24,7 +24,7 @@ import type { ChatMention } from "../../../store/chat";
 import { isPlanDoc } from "../../Library/libraryStages";
 import { fitChatFile, isChatImage } from "../../Chat/chatFiles";
 import type { CodeDraft } from "../../Chat/CodeEditor";
-import { byteCount, chatBudgetLabel, chatBytesLeft } from "../../Chat/chatText";
+import { byteCount, chatBudgetLabel, chatBytesLeft, namesIn } from "../../Chat/chatText";
 import { continueList, editChatFormat, ExpandedKeys, ExpandToggle, FormatBar, formatButtonClass, formatShortcut, FormatToggle, isNewline, type ChatFormatEdit, type FormatCommand } from "../../Chat/FormatBar";
 import { chatMentionText } from "../Native/Prose";
 import { useChatMentions, type MentionScope } from "../Visuals/Mentions";
@@ -182,13 +182,7 @@ export function useDraftLink(key: string): [AnalysisDoc | null, (doc: AnalysisDo
 function mentionsIn(text: string, people?: MentionScope): ChatMention[] {
   if (!people?.people.length) return [];
   const handles = new Set(people.people.map((p) => p.name.toLowerCase()));
-  const named = new Set<string>();
-  for (const match of text.matchAll(/(^|[^\w@])@([\w.-]+)/g)) {
-    let handle = match[2].toLowerCase();
-    // A final period can belong to a handle. Prefer the longest matching name.
-    while (handle.endsWith(".") && !handles.has(handle)) handle = handle.slice(0, -1);
-    named.add(handle);
-  }
+  const named = new Set([...namesIn(text, (name) => handles.has(name))].map(({ name }) => name));
   return people.people.filter((p) => named.has(p.name.toLowerCase())).map((p) => ({ handle: p.name, sub: p.key }));
 }
 
@@ -300,7 +294,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     try {
       const addressed = compact ? chatMentionText(body) : body;
       await onSend({ text: body, files: files.map(({ name, data_base64 }) => ({ name, data_base64 })), mentions: mentionsIn(addressed, people),
-        here: /(^|[^\w@])@here(?![\w-])/.test(addressed), typed });
+        here: !namesIn(addressed, (name) => name === "here").next().done, typed });
       // What was sent leaves the draft, whichever box (if any) is showing it; later edits stay.
       change(started.key, (s) => ({
         text: s.text === started.text ? "" : s.text,

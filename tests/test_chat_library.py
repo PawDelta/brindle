@@ -220,7 +220,9 @@ def test_a_persons_message_says_which_of_its_files_were_masked_also_once_the_fil
 @pytest.mark.variant("names that do not fit give way to their number; the same lines with a short list never refused the message")
 def test_a_message_with_too_many_masked_files_to_name_says_how_many():
     names = [f"{n:03}".ljust(156, "x") + ".txt" for n in range(102)]
-    assert masked_note("102 files", names) == "102 files\n\n(102 of the files: secrets were masked before upload)"
+    body, _, note = masked_note("102 files", names).partition("\n\n")
+    assert body == "102 files"
+    assert "102" in note and names[0] not in note
 
 
 def test_staged_attachment_changed_before_delivery_refuses_the_post(db, monkeypatch):

@@ -16,7 +16,7 @@ import type { ChatMention, ChatNotice, ChatPostDTO } from "../../store/chat";
 import { ageOf } from "../Inbox/queue";
 import { ChatProse } from "./ChatProse";
 import { EmojiText } from "../../emoji/Emoji";
-import { chatBudgetLabel, chatBytesLeft } from "./chatText";
+import { chatBudgetLabel, chatBytesLeft, namesIn } from "./chatText";
 import { ExpandedKeys, isNewline } from "./FormatBar";
 import { hasFileNamesAsBody, MessageAttachments } from "./MessageAttachments";   // l2
 import { clockTime, datedTime } from "./messageTime";
@@ -65,24 +65,16 @@ function mentionText(mentions: ChatMention[] | undefined, me: string, here: bool
   // @here and @brindle name no person of the message's mentions.
   if (here) people.set("here", "");
   if (!people.has("brindle")) people.set("brindle", "");
-  const handles = /\b(?:https?:\/\/|www\.)[^\s<>]+|(?<![\p{L}\p{N}_@])@([\p{L}\p{N}_.-]+)(?![\p{L}\p{N}_.@-])/giu;
   return (text: string, key: string, emojiSize?: number): ReactNode => {
     const parts: ReactNode[] = [];
     let last = 0;
-    for (const match of text.matchAll(handles)) {
-      if (!match[1]) continue;
-      let handle = match[1];
-      // Keep a final period when it belongs to a resolved handle.
-      while (handle.endsWith(".") && !people.has(handle.toLowerCase())) handle = handle.slice(0, -1);
-      const sub = people.get(handle.toLowerCase());
-      if (sub === undefined) continue;
-      const name = handle.toLowerCase();
+    for (const { name, from, to } of namesIn(text, (name) => people.has(name))) {
+      const sub = people.get(name);
       const who = !!me && sub === me ? "you" : here && name === "here" ? "here" : name === "brindle" ? "brindle" : "person";
-      parts.push(<EmojiText key={`text-${last}`} text={text.slice(last, match.index)} size={emojiSize} />);
-      const end = match.index + 1 + handle.length;
-      parts.push(<span key={match.index} data-mention={who}
-        className={who === "you" || who === "here" ? AT_YOU : AT}>{text.slice(match.index, end)}</span>);
-      last = end;
+      parts.push(<EmojiText key={`text-${last}`} text={text.slice(last, from)} size={emojiSize} />);
+      parts.push(<span key={from} data-mention={who}
+        className={who === "you" || who === "here" ? AT_YOU : AT}>{text.slice(from, to)}</span>);
+      last = to;
     }
     return <Fragment key={key}>{parts}<EmojiText text={text.slice(last)} size={emojiSize} /></Fragment>;
   };
