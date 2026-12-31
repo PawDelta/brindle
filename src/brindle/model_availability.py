@@ -249,37 +249,72 @@ class ModelAvailabilityChecker:
             raise
 
 
+def _report_ids(models: Iterable[str]) -> list[str]:
+    return sorted(model for model in models if len(model) <= 128 and _MODEL_ID.fullmatch(model))[:64]
+
+
 def reportable_models(signed_in: list[str]) -> dict[str, list[str]] | None:
     """A machine-level snapshot for an org entitlement refresh.
 
     None leaves the previous report alone when the result is inconclusive.
     An empty snapshot requires a complete, empty answer from every probe.
     """
-    from brindle import provider_homes, providers, providers_install
+    from brindle import config, provider_homes, providers, providers_install
+    from brindle.native import local_models, runtime
 
     requests = {
         name: Request(name, env={**os.environ, **provider_homes.launch_env(name)}, cwd=str(Path.home()))
         for name in ("codex", "antigravity", "opencode")
         if name in signed_in and not providers_install.turned_off(name)
     }
-    if providers.which_cli("ollama"):
-        requests["ollama"] = Request("native", base_url="http://127.0.0.1:11434", env=os.environ)
+    requests["ollama"] = Request("native", base_url="http://127.0.0.1:11434", env=os.environ)
+    legacy_ollama = bool(providers.which_cli("ollama"))
 
     # Claude's model listing is used in the context of an individual launch.
     report = {}
-    empty_snapshot = bool(requests)
+    empty_snapshot = True
+    servers: list[Catalog | None] = []
     for name, request in requests.items():
         try:
             catalog = _isolated_discovery(request, PROVISIONING_TIMEOUT)
-        except Exception:  # A provider's catalog must never break entitlement refresh.
+        except Exception as exc:  # A provider's catalog must never break entitlement refresh.
+            # A conventional port with no answer and no CLI is optional. A saved
+            # address is still checked separately and can make the result inconclusive.
+            if (name == "ollama" and not legacy_ollama and isinstance(exc, _DiscoveryError)
+                    and exc.args == ("unreachable",)):
+                continue
             empty_snapshot = False
             continue
-        ids = sorted(model for model in catalog.models if len(model) <= 128 and _MODEL_ID.fullmatch(model))
-        if ids:
-            report[name] = ids[:64]
+        if name == "ollama":
+            servers.append(catalog)
+        ids = _report_ids(catalog.models)
+        if ids and (name != "ollama" or legacy_ollama):
+            report[name] = ids
         if not catalog.complete or catalog.models:
             empty_snapshot = False
-    return report if report or empty_snapshot else None
+    try:
+        servers.extend(Catalog(frozenset(server.models), "compatible", complete=server.complete)
+                       if server.problem is None else None
+                       for server in local_models.saved_servers())
+    except Exception:  # Saved server settings or discovery may be unreadable.
+        servers.append(None)
+
+    downloaded = []
+    own_file_id = None
+    if runtime.supported():
+        downloaded = [name for name in runtime.MODELS if runtime.model_path(name) is not None]
+        try:
+            weights, _ = runtime._custom_file(config.user_settings().get("local_runtime_model_path"),
+                                              "local_runtime_model_path")
+            if weights is not None:
+                own_file_id = runtime.model_file_id(weights)
+        except (ValueError, OSError, NotImplementedError):
+            empty_snapshot = False
+
+    local = local_report(downloaded, own_file_id, servers)
+    if local is not None:
+        report.update(local)
+    return report if report or (empty_snapshot and local is not None) else None
 
 
 def local_report(downloaded: Iterable[str], own_file_id: str | None,
@@ -288,9 +323,26 @@ def local_report(downloaded: Iterable[str], own_file_id: str | None,
     report. ``downloaded``: brindle's catalog models whose files are verified;
     ``own_file_id``: the person's own GGUF's id (runtime.model_file_id), if known;
     ``servers``: each own server's catalog (Ollama on 11434 and every saved
-    server), None for one that couldn't be listed. None when inconclusive.
-    Stub: see design/org-local-models.md, "The available_models report"."""
-    raise NotImplementedError("org local-model report: design/org-local-models.md")
+    server), None for one that couldn't be listed. None when inconclusive."""
+    report = {}
+    installed = sorted(downloaded)
+    if own_file_id is not None:
+        installed.append(own_file_id)
+    if installed:
+        report["brindle-local"] = installed
+
+    models: set[str] = set()
+    complete = True
+    for catalog in servers:
+        if catalog is None:
+            complete = False
+        else:
+            models.update(catalog.models)
+            complete &= catalog.complete
+    ids = _report_ids(models)
+    if ids:
+        report["local-server"] = ids
+    return report if report or (complete and not models) else None
 
 
 def provisioning_context(provider: str, cwd: str, env: Mapping[str, str]) -> str:

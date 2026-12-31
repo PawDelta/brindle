@@ -68,6 +68,7 @@ class LocalServer:
     problem: str | None = None      # why its models couldn't be listed; it may still be running
     code: str = ""                  # with problem: unreachable | unusable | key_required | airgap | unknown
     installed: bool | None = None   # find_servers only; None: can't be told
+    complete: bool = True           # whether discovery returned the whole catalog
 
 
 def _server_url(url: str, confirmed: bool) -> tuple[str, str]:
@@ -117,7 +118,7 @@ def _look(name: str, base_url: str) -> LocalServer:
     asked = profiles.Profile(name="", description="", provider="native", prompt="", api="openai", base_url=base_url)
     found = _CHECKER._catalog(asked, dict(os.environ), None, None, None, None)
     if isinstance(found, model_availability.Catalog):
-        return LocalServer(name, base_url, tuple(sorted(found.models)))
+        return LocalServer(name, base_url, tuple(sorted(found.models)), complete=found.complete)
     return LocalServer(name, base_url, problem=found.explanation, code=_PROBLEMS.get(found.code, "unknown"))
 
 
