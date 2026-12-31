@@ -66,7 +66,7 @@ def test_missing_reaction_route_is_unavailable(db, monkeypatch):
 
 
 @pytest.mark.parametrize("root", [
-    None,
+    pytest.param(None, marks=pytest.mark.variant("A reaction without a thread root must reread the channel message")),
     pytest.param(1, marks=pytest.mark.variant("Reply reactions reread a different log from the parent channel")),
 ])
 def test_incoming_reaction_refreshes_message_without_unread(root):
