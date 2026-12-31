@@ -510,6 +510,7 @@ it("lets a refused saved model give a task back but take no new one", async () =
   fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
   const use = await screen.findByRole("button", { name: "Use" }) as HTMLButtonElement;
   expect((screen.getByLabelText("heavy") as HTMLInputElement).disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "Test tool calling" })).toBeNull();
   expect(use.disabled).toBe(true);    // nothing given back yet
   fireEvent.click(screen.getByLabelText("medium"));
   expect(use.disabled).toBe(false);
