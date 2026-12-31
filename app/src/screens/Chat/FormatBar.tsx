@@ -82,38 +82,46 @@ export function editChatFormat(text: string, from: number, to: number, command: 
     return { from: start, to: end, insert, selection: from === to ? [caret, caret] : [start, start + insert.length] };
   }
 
-  if (command === "link" || from === to) return wrapSelection(text, from, to, command);
+  if (command === "link" || from === to) {
+    return unwrapSelection(text, from, to, command) ?? wrapSelection(text, from, to, command);
+  }
 
   const start = lineStart(text, from);
   const end = lineEnd(text, text[to - 1] === "\n" ? to - 1 : to);
   let lineAt = start;
-  let resultAt = start;
-  const selection: [number, number] = [from, to];
-  const insert = text.slice(start, end).split("\n").map((line) => {
-    const left = Math.max(from - lineAt, 0);
-    const right = Math.min(to - lineAt, line.length);
+  const segments = text.slice(start, end).split("\n").map((line) => {
+    const at = lineAt;
+    lineAt += line.length + 1;
+    const left = Math.max(from - at, 0);
+    const right = Math.min(to - at, line.length);
     const bodyStart = LIST_PREFIX.exec(line)?.[0].length ?? 0;
     const selectedStart = Math.min(right, Math.max(left, bodyStart));
     const picked = line.slice(selectedStart, right);
     const first = selectedStart + picked.length - picked.trimStart().length;
     const last = right - (picked.length - picked.trimEnd().length);
-    const edit = first < last ? wrapSelection(line, first, last, command) : undefined;
+    const unwrapped = first < last ? unwrapSelection(line, first, last, command) : undefined;
+    return { line, at, left, right, first, last, unwrapped };
+  });
+  const remove = segments.every(({ first, last, unwrapped }) => first >= last || unwrapped);
+  let resultAt = start;
+  const selection: [number, number] = [from, to];
+  const insert = segments.map(({ line, at, left, right, first, last, unwrapped }) => {
+    const edit = remove ? unwrapped : !unwrapped && first < last ? wrapSelection(line, first, last, command) : undefined;
     const updated = edit ? line.slice(0, edit.from) + edit.insert + line.slice(edit.to) : line;
-    if (from >= lineAt && from <= lineAt + line.length) {
+    if (from >= at && from <= at + line.length) {
       selection[0] = resultAt + (edit && left === first ? edit.selection[0] : left);
     }
-    if (to >= lineAt && to <= lineAt + line.length + 1) {
-      selection[1] = resultAt + (edit && right === last && to === lineAt + right ? edit.selection[1] : to - lineAt + updated.length - line.length);
+    if (to >= at && to <= at + line.length + 1) {
+      selection[1] = resultAt + (edit && right === last && to === at + right ? edit.selection[1] : to - at + updated.length - line.length);
     }
-    lineAt += line.length + 1;
     resultAt += updated.length + 1;
     return updated;
   }).join("\n");
   return { from: start, to: end, insert, selection };
 }
 
-function wrapSelection(text: string, from: number, to: number, command: keyof typeof WRAPS): ChatFormatEdit {
-  const { marks: [open, close], applied } = WRAPS[command];
+function unwrapSelection(text: string, from: number, to: number, command: keyof typeof WRAPS): ChatFormatEdit | undefined {
+  const { marks: [open], applied } = WRAPS[command];
   for (const match of text.matchAll(applied)) {
     const start = match.index;
     const end = start + match[0].length;
@@ -126,6 +134,10 @@ function wrapSelection(text: string, from: number, to: number, command: keyof ty
       return { from: start, to: end, insert: inner, selection: [offset(from), offset(to)] };
     }
   }
+}
+
+function wrapSelection(text: string, from: number, to: number, command: keyof typeof WRAPS): ChatFormatEdit {
+  const { marks: [open, close] } = WRAPS[command];
   const picked = text.slice(from, to);
   if (command === "link") {
     const label = picked || "link";

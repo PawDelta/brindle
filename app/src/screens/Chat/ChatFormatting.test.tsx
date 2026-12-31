@@ -96,4 +96,11 @@ it("toggles italic across list items and paragraphs without changing the blocks"
   expect(box.value).toBe("- _one_\n- _two_\n\n_paragraph_\n\n_last_");
   fireEvent.click(italic);
   expect(box.value).toBe(initial);
+
+  fireEvent.change(box, { target: { value: "- _one_\n- two" } });
+  box.setSelectionRange(0, box.value.length);
+  fireEvent.click(italic);
+  expect(box.value).toBe("- _one_\n- _two_");
+  fireEvent.click(italic);
+  expect(box.value).toBe("- one\n- two");
 });
