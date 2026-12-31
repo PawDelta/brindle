@@ -80,6 +80,8 @@ def test_registered_gguf_is_named_by_its_digest_until_the_file_changes(tmp_path,
 @pytest.mark.skipif(sys.platform == "win32", reason="The runtime only installs on macOS arm64")
 @pytest.mark.parametrize("case", [
     pytest.param("forged", marks=pytest.mark.variant("a matching identity record can name different bytes")),
+    pytest.param("shutdown-marker-write-failed", marks=pytest.mark.variant(
+        "failed identity and server record writes must still revoke the approval and stop the server")),
     pytest.param("match", marks=pytest.mark.variant("correct bytes must pass the first and periodic checks")),
     pytest.param("catch-all", marks=pytest.mark.variant("the custom model grant takes precedence over a digest grant")),
     pytest.param("changed", marks=pytest.mark.variant("a changed fingerprint triggers a check before the deadline")),
@@ -127,7 +129,7 @@ def test_running_custom_model_digest_verification(case, tmp_path, monkeypatch):
     tightened = case.startswith("tightened-")
     allowed = (granted, model) if case == "catch-all" or tightened else (granted,)
     monkeypatch.setattr(tp, "access", lambda root: tp.Access(org_id="org_1", allowed_models=allowed))
-    if case in ("forged", "catch-all", "replaced-server") or tightened:
+    if case in ("forged", "shutdown-marker-write-failed", "catch-all", "replaced-server") or tightened:
         path.write_bytes(b"different")
         record_path = runtime._root() / "custom-gguf.json"
         record = runtime._read_record(record_path)
@@ -222,6 +224,15 @@ def test_running_custom_model_digest_verification(case, tmp_path, monkeypatch):
         return result
 
     monkeypatch.setattr(runtime, "hash_model_file", observe_hash)
+    if case == "shutdown-marker-write-failed":
+        write_text = runtime.private_file.write_text
+
+        def fail_identity_write(path, text):
+            if path in (record_path, serve.pids_path()):
+                raise OSError("record could not be written")
+            return write_text(path, text)
+
+        monkeypatch.setattr(runtime.private_file, "write_text", fail_identity_write)
     now = 0.0
     watch = serve.ModelVerification(clock=lambda: now)
     if case == "busy-record":
@@ -248,7 +259,12 @@ def test_running_custom_model_digest_verification(case, tmp_path, monkeypatch):
         watch.sweep()
         assert hashes == [path, path]
 
-    if case in ("forged", "changed", "unreadable") or tightened:
+    if case == "shutdown-marker-write-failed":
+        assert not serve.started_servers() and stopped == [4242]
+        with pytest.raises(serve.LaunchDenied) as failure:
+            serve.start_llama(server, context_tokens=4096, parallel=1, repo_root=None)
+        assert failure.value.code == "policy"
+    elif case in ("forged", "changed", "unreadable") or tightened:
         assert not serve.started_servers() and stopped == [4242]
         row = next(row for row in local_models.runtime_models() if row.name == model)
         assert row.refused

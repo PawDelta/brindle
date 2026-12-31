@@ -125,21 +125,26 @@ def _look(name: str, base_url: str) -> LocalServer:
     return LocalServer(name, base_url, problem=found.explanation, code=_PROBLEMS.get(found.code, "unknown"))
 
 
-def _server_refusal(access: team_policy.Access, base_url: str) -> str | None:
-    if access.managed is None:
-        return None
-    asked = profiles.Profile(name="local model", description="", provider="native", prompt="",
-                             api="openai", base_url=base_url)
-    return managed_models.refusal(access.managed, asked)
+def _server_refusal(access: team_policy.Access, base_url: str, kind: str) -> str | None:
+    if access.error:
+        return access.error
+    if access.managed is not None:
+        asked = profiles.Profile(name="local model", description="", provider="native", prompt="",
+                                 api="openai", base_url=base_url)
+        if why := managed_models.refusal(access.managed, asked):
+            return why
+    if not team_policy.kind_allowed(access.allowed_providers, kind):
+        return access.native_denial(kind, None)
+    return None
 
 
 def offered_server(server: LocalServer, access: team_policy.Access) -> LocalServer:
     """Filter the Settings choices without changing discovery for inventory reporting."""
     kind = team_policy.native_kind("openai", server.base_url, access.managed_endpoint)
-    if _server_refusal(access, server.base_url):
+    if _server_refusal(access, server.base_url, kind):
         return replace(server, models=(), blocked_by_org=True)
     return replace(server, models=tuple(m for m in server.models if access.allows_native(None, kind, m)),
-                   blocked_by_org=not team_policy.kind_allowed(access.allowed_providers, kind))
+                   blocked_by_org=False)
 
 
 def _places(name: str) -> list[Path]:
@@ -569,11 +574,9 @@ def save_server(url: str, *, confirmed: bool = False, repo_root: str | None = No
     The result says why not; then nothing was saved."""
     base, host = _server_url(url, confirmed)
     access = team_policy.access(repo_root)
-    if why := _server_refusal(access, base):
-        raise ServiceError("policy", why, 403)
     kind = team_policy.native_kind("openai", base, access.managed_endpoint)
-    if not team_policy.kind_allowed(access.allowed_providers, kind):
-        raise ServiceError("policy", access.native_denial(kind, None), 403)
+    if why := _server_refusal(access, base, kind):
+        raise ServiceError("policy", why, 403)
     found = _look(host, base)
     if found.problem is None:
         def add(now: object):

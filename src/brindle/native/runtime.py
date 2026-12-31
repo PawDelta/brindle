@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import platform
 import re
@@ -20,6 +21,8 @@ from pathlib import Path
 from typing import Callable
 
 from brindle import filelock, private_file
+
+log = logging.getLogger(__name__)
 
 PORT = 11535  # llama-server, loopback only
 PREFERRED_MODEL = "qwen3.8-27b"
@@ -624,8 +627,20 @@ def reconcile_model_identity(path: Path, fingerprint: list[int] | None, digest: 
         record = _read_record(record_path)
         if isinstance(record, dict) and record.get("path") == str(path):
             verified = {} if digest is None else {"path": str(path), "fingerprint": fingerprint, "sha256": digest}
-            if verified != record:
+            if verified == record:
+                return True
+            if digest is not None and digest == record.get("sha256"):
                 _write_record(record_path, verified)
+            else:
+                try:
+                    private_file.write_text(record_path, json.dumps(verified))
+                except OSError:
+                    try:
+                        record_path.unlink(missing_ok=True)
+                    except OSError:
+                        # With no separate revocation record, the old approval remains on disk.
+                        # The verifier hashes a relaunched server's file on its first sweep.
+                        log.warning("Could not update or remove the invalid custom model identity record")
     return True
 
 

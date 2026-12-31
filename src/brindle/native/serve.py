@@ -1138,7 +1138,10 @@ class ModelVerification:
                 if not failed:
                     self.checked, self.checked_at = check, self.clock()
                     return
-                _save_started(records, launch=(host, {"verification_failed": True}))
+                try:
+                    _save_started(records, launch=(host, {"verification_failed": True}))
+                except OSError:
+                    log.warning("Could not record the custom model verification failure before shutdown")
             # A revoked file admission applies even to a server with active clients.
             for line in _stop_llama_locked(None, host, invalid=True):
                 log.warning("%s", line)

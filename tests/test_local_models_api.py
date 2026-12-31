@@ -254,13 +254,15 @@ def test_daemon_tool_test_checks_the_saved_profile(repo, monkeypatch):
             for kind, fields in events] == [("job.done", True), ("job.failed", "policy"), ("job.failed", "policy")]
 
 
+@pytest.mark.variant("the managed endpoint mismatch must refuse an unsaved model whose kind and model are allowed")
 def test_daemon_tool_test_refuses_unsaved_model_outside_gateway(repo, monkeypatch):
     from brindle.daemon import routes_actions
     from test_daemon_actions import _send
 
     managed = managed_models.Managed("org", team_policy.ProviderConfig(
         "openai-compatible", endpoint="https://gateway.example/v1"), False)
-    access = team_policy.Access(org_id="org", managed=managed, allowed_providers=("ollama",))
+    access = team_policy.Access(org_id="org", managed=managed, allowed_providers=("hosted-api",),
+                                allowed_models=("unsaved",))
     monkeypatch.setattr(team_policy, "access", lambda root: access)
     monkeypatch.setattr(routes_actions, "_spawn", lambda work: work())
     events = []
@@ -315,23 +317,27 @@ def test_daemon_tool_test_refuses_gateway_model_substitution(repo, monkeypatch, 
     assert all(model in str(fields["error"]) for model in ("requested", "effective"))
 
 
-@pytest.mark.parametrize("managed_gateway", [
-    pytest.param(False, id="provider-kind", marks=pytest.mark.variant(
+@pytest.mark.parametrize("policy", [
+    pytest.param("provider-kind", marks=pytest.mark.variant(
         "the save route must reject a blocked provider kind before discovery or persistence")),
-    pytest.param(True, id="managed-endpoint", marks=pytest.mark.variant(
+    pytest.param("managed-endpoint", marks=pytest.mark.variant(
         "the save route must reject an endpoint outside the managed gateway before discovery or persistence")),
+    pytest.param("unreadable", marks=pytest.mark.variant(
+        "an unreadable policy supplies neither a provider list nor a managed route")),
 ])
-def test_daemon_save_server_checks_policy_before_discovery(asked, repo, monkeypatch, managed_gateway):
+def test_daemon_save_server_checks_policy_before_discovery(asked, repo, monkeypatch, policy):
     from test_daemon_actions import _send
 
     route = "/v1/local-models/saved-servers"
     assert _send("POST", route, {"url": "http://localhost:9000", "repo": str(repo)})[0] == 200
     before = config.user_settings()["local_model_servers"]
     asked.clear()
-    if managed_gateway:
+    if policy == "managed-endpoint":
         managed = managed_models.Managed("org", team_policy.ProviderConfig(
             "openai-compatible", endpoint="https://gateway.example/v1"), False)
-        access = team_policy.Access(org_id="org", managed=managed)
+        access = team_policy.Access(org_id="org", managed=managed, allowed_providers=("ollama",))
+    elif policy == "unreadable":
+        access = team_policy.Access(error="Could not read the organization policy")
     else:
         access = team_policy.Access(org_id="org", allowed_providers=("brindle-local",))
     monkeypatch.setattr(team_policy, "access", lambda root: access)
@@ -339,8 +345,16 @@ def test_daemon_save_server_checks_policy_before_discovery(asked, repo, monkeypa
     status, out = _send("POST", route, {"url": SERVER, "repo": str(repo)})
     assert (status, out.get("error", {}).get("code"), config.user_settings()["local_model_servers"], asked) == (
         403, "policy", before, [])
+    if policy == "unreadable":
+        assert access.error in str(out["error"])
+        status, out = _send("GET", route)
+        server, = out["servers"]
+        assert (status, server["models"], server["blocked_by_org"]) == (200, [], True)
+        assert _send("DELETE", route, {"base_url": before[0]})[0] == 200
+        assert not config.user_settings().get("local_model_servers")
 
 
+@pytest.mark.variant("a managed endpoint mismatch must hide offers from an otherwise allowed server kind")
 def test_managed_gateway_blocks_server_offers(asked, monkeypatch):
     managed = managed_models.Managed("org", team_policy.ProviderConfig(
         "openai-compatible", endpoint="https://gateway.example/v1"), False)
