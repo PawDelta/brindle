@@ -254,6 +254,7 @@ def test_daemon_tool_test_checks_the_saved_profile(repo, monkeypatch):
             for kind, fields in events] == [("job.done", True), ("job.failed", "policy"), ("job.failed", "policy")]
 
 
+@pytest.mark.variant("the managed endpoint mismatch must refuse an unsaved model whose kind and model are allowed")
 def test_daemon_tool_test_refuses_unsaved_model_outside_gateway(repo, monkeypatch):
     from brindle.daemon import routes_actions
     from test_daemon_actions import _send

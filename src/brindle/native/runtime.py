@@ -638,6 +638,8 @@ def reconcile_model_identity(path: Path, fingerprint: list[int] | None, digest: 
                     try:
                         record_path.unlink(missing_ok=True)
                     except OSError:
+                        # With no separate revocation record, the old approval remains on disk.
+                        # The verifier hashes a relaunched server's file on its first sweep.
                         log.warning("Could not update or remove the invalid custom model identity record")
     return True
 
