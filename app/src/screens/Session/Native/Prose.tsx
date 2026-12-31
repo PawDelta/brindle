@@ -89,3 +89,11 @@ export function Prose({ text, tail, renderText, renderCode, compact = false, ope
   if (tail) blocks.push(<p key="tail">{tail}</p>);
   return <div className={`flex flex-col text-ink ${compact ? "gap-1.5 text-sm leading-[21px] [overflow-wrap:anywhere]" : "gap-3 text-[15px] leading-[24px]"}`}>{blocks}</div>;
 }
+
+/* The parts of a chat message shown as text, one a line: where its @names are. Read from the drawing itself, so
+   that nobody is notified by code, an address or a name the message doesn't show as one. */
+export function chatMentionText(text: string): string {
+  const shown: string[] = [];
+  Prose({ text, compact: true, openChatLink: () => {}, renderText: (part) => { shown.push(part); return part; } });
+  return shown.join("\n");
+}

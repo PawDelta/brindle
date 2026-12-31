@@ -13,7 +13,7 @@ export function chatPreview(source: string) {
   const marker = String.fromCodePoint(point);
   const protect = (text: string) => `${marker}${code.push(text) - 1}${marker}`;
   const protectedSource = source.replace(previewFence, (_, _fence, body: string) => `\n${protect(body)}`);
-  const parts = chatPlainText(protectedSource, false, protect).split(marker)
+  const parts = chatPlainText(protectedSource, protect).split(marker)
     .map((part, index) => index % 2 ? { text: code[Number(part)], code: true } : { text: part, code: false });
   const text = parts.map((part) => part.text).join("");
 

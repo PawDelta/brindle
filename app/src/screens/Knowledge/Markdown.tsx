@@ -44,44 +44,23 @@ function bareAddress(text: string): string {
   return address;
 }
 
-/* `forMentions` (chatMentionText): addresses are left out, and each formatted part stands apart from its neighbours,
-   as it does on screen: **@**here names nobody. */
-export function chatPlainText(text: string, forMentions = false, codeText = (text: string) => text): string {
-  const edge = forMentions ? " " : "";
+export function chatPlainText(text: string, codeText = (text: string) => text): string {
   let plain = "";
   let last = 0;
   for (const m of text.matchAll(CHAT_INLINE)) {
     plain += text.slice(last, m.index);
     const inner = m[3] ?? (m[5] === undefined ? undefined : linkLabel(m[5])) ?? m[7] ?? m[8] ?? m[9] ?? m[10] ?? m.groups?.underline;
     if (m[6] !== undefined && !chatHref(m[6])) {
-      plain += forMentions ? "[" + m[5] + "] " : m[0];
+      plain += m[0];
     } else {
-      plain += edge + (forMentions && m.groups?.bare ? "" : m[2] !== undefined ? codeText(m[2]) :
-        inner === undefined ? m[0] : chatPlainText(inner, forMentions, codeText)) + edge;
+      plain += m[2] !== undefined ? codeText(m[2]) : inner === undefined ? m[0] : chatPlainText(inner, codeText);
     }
     last = m.index + m[0].length;
   }
   // Excerpts may cut off the start of a label or the end of its address.
-  return (plain + text.slice(last)).replace(/<\/?u>/gi, edge)
+  return (plain + text.slice(last)).replace(/<\/?u>/gi, "")
     .replace(/^…([^\[\]\n]*)\]\((?:[^\s()]|\([^\s()]*\))+\)/, "…$1")
     .replace(/\[([^\]\n]+)\]\([^\s)]*…$/, "$1…");
-}
-
-/* The words of a chat message to look for @names in: those shown as text, so none of its code or addresses. */
-export function chatMentionText(text: string): string {
-  const blocks = [""];   // a span never runs from one block into the next
-  let fence: string | undefined;
-  for (const line of text.split(/\r\n?|\n/)) {
-    if (fence) {
-      if (line.trim().startsWith(fence)) fence = undefined;
-      continue;
-    }
-    fence = FENCE.exec(line)?.[1];
-    if (fence || !line.trim()) blocks.push("");
-    else if ([HEADING, BULLET, NUMBERED].some((mark) => mark.test(line)) || line.trimStart().startsWith(">")) blocks.push(line, "");
-    else blocks[blocks.length - 1] += `${line}\n`;
-  }
-  return blocks.map((block) => chatPlainText(block, true, () => "")).join("\n");
 }
 
 // A live reply can end inside an inline span, even before its first content arrives.

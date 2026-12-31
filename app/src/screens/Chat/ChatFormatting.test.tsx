@@ -114,6 +114,8 @@ it.each([
   ["see `@here` and `@ana`", [], false],
   ["```py\n@here\n```\n@ana", ["ana"], false],
   ["a stray ` here\n\n@ana and another `", ["ana"], false],
+  ["> `example\n> @here`", [], false],
+  ["- **@ana**\n> ask @here", ["ana"], true],
 ])("notifies the people %j shows as mentioned", async (text, named, here) => {
   const onSend = vi.fn(async (_message: { mentions: { handle: string }[]; here: boolean }) => {});
   render(<Composer compact="message" draftKey={text} placeholder="Message" value={text} onText={() => {}} onSend={onSend}

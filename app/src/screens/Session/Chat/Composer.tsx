@@ -26,7 +26,7 @@ import { fitChatFile, isChatImage } from "../../Chat/chatFiles";
 import type { CodeDraft } from "../../Chat/CodeEditor";
 import { byteCount, chatBudgetLabel, chatBytesLeft } from "../../Chat/chatText";
 import { continueList, editChatFormat, ExpandedKeys, ExpandToggle, FormatBar, formatButtonClass, formatShortcut, FormatToggle, isNewline, type ChatFormatEdit, type FormatCommand } from "../../Chat/FormatBar";
-import { chatMentionText } from "../../Knowledge/Markdown";
+import { chatMentionText } from "../Native/Prose";
 import { useChatMentions, type MentionScope } from "../Visuals/Mentions";
 
 export interface ComposerSend {

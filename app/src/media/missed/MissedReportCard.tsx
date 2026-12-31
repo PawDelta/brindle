@@ -16,10 +16,13 @@ const link = "inline-flex min-h-7 items-center rounded-[var(--m-r-sm)] text-[13p
 
 function EventLine({ event }: { event: MissedEvent }) {
   const Icon = icons[event.kind];
+  // The daemon writes a launch slot's time in its line as 14:30 (media/missed.py `_slots`).
+  const line = event.kind === "launch"
+    ? event.line.replace(/\d\d:\d\d(?= launch slot went by)/, formatTime(new Date(event.time))) : event.line;
   return (
     <li className="flex items-start gap-3 py-2">
       <Icon className="mt-1 shrink-0 text-ink-3" />
-      <span className="min-w-0 wrap-anywhere">{event.line}</span>
+      <span className="min-w-0 wrap-anywhere">{line}</span>
     </li>
   );
 }

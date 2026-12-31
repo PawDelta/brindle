@@ -10,7 +10,7 @@ it("lists the report events in engine order and drafts them through the client",
   const report: MissedReport = {
     id: "overnight", start: "2026-12-14T22:40:00-05:00", end: "2026-12-15T08:15:00-05:00",
     events: [
-      { kind: "launch", time: "2026-12-15T01:00:00-05:00", line: "The launch slot went by with nothing queued" },
+      { kind: "launch", time: "2026-12-15T01:00:00-05:00", line: "Winter Blend's 01:00 launch slot went by with nothing queued" },
       { kind: "release", time: "2026-12-15T02:10:00-05:00", line: "2.14.2 shipped with no post" },
     ],
     canDraft: true, interested: false,
@@ -27,13 +27,14 @@ it("lists the report events in engine order and drafts them through the client",
   };
   render(<MissedReportCard client={client} onDrafted={() => {}} />);
   const card = await screen.findByRole("article");
-  expect(within(card).getAllByRole("listitem").map((row) => row.textContent)).toEqual(report.events.map((event) => event.line));
+  expect(within(card).getAllByRole("listitem").map((row) => row.textContent)[1]).toBe(report.events[1].line);
   // An open report follows a change of time format made in another window.
-  const start = card.querySelector("time")!;
+  const times = () => [card.querySelector("time")!.textContent, within(card).getAllByRole("listitem")[0].textContent];
   act(() => setTimeFormat("24-hour"));
-  const before = start.textContent;
+  const [start, slot] = times();
   act(() => setTimeFormat("12-hour"));
-  expect(start.textContent).not.toBe(before);
+  expect(times()[0]).not.toBe(start);
+  expect(times()[1]).not.toBe(slot);
   fireEvent.click(within(card).getByRole("button", { name: "Draft them now" }));
   expect(await within(card).findByRole("status")).toBeTruthy();
   expect(client.draftMediaMissed).toHaveBeenCalledWith(report.id);
