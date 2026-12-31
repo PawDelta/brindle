@@ -397,5 +397,7 @@ def test_the_agents_page_shows_the_model_an_unpinned_supervisor_launches(tmp_pat
     monkeypatch.setattr(provider_health, "check", lambda *a, **k: SimpleNamespace(ok=True))
     ws = Workspace("w", str(tmp_path), "w", "root", "", None, str(tmp_path), None, "", 0) if checkout else None
     policy = RoutingPolicy.load(str(tmp_path), workspace=ws)
-    assert policy.runs("supervisor")[1] == default_model("claude", supervisor=True)
+    assert policy.shows("supervisor")[1] == default_model("claude", supervisor=True)
+    # Worker routing judges what a worker on it runs: the everyday model.
+    assert policy.runs("supervisor")[1] == default_model("claude")
     assert policy.runs("developer")[1] == default_model("claude")

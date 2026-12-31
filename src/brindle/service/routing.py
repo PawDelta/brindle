@@ -197,6 +197,8 @@ class RoutingPolicy:
     _runs: dict = field(default_factory=dict)
     user_library: bool = False      # profile names are the person's, never the repo's own
     _model_fields: Callable[[str], tuple[str, str | None] | None] | None = None
+    _root_fields: Callable[[str], tuple[str, str | None] | None] | None = None
+    _shown: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, repo_root: str, *, user_library: bool = False, workspace: Workspace | None = None) -> RoutingPolicy:
@@ -211,10 +213,11 @@ class RoutingPolicy:
                 acc = team_policy.Access(org_id=acc.org_id, error=str(e))
         from brindle.policy import workspace_models
 
-        # The supervisor row is a session's root: shown on the model its launch takes.
-        model_fields = workspace_models(workspace, user_library=user_library,
-                                        root_profiles=ROOT_PROFILES) if workspace else None
-        return cls(acc, managed, repo_root, user_library=user_library, _model_fields=model_fields)
+        model_fields = workspace_models(workspace, user_library=user_library) if workspace else None
+        root_fields = workspace_models(workspace, user_library=user_library,
+                                       root_profiles=ROOT_PROFILES) if workspace else None
+        return cls(acc, managed, repo_root, user_library=user_library, _model_fields=model_fields,
+                   _root_fields=root_fields)
 
     @property
     def applies(self) -> bool:
@@ -226,9 +229,22 @@ class RoutingPolicy:
             from brindle.policy import _profile_fields
 
             resolved = self._model_fields(profile) if self._model_fields else None
-            self._runs[profile] = resolved or _profile_fields(profile, self.repo_root, user_library=self.user_library,
-                                                              root=profile in ROOT_PROFILES)
+            self._runs[profile] = resolved or _profile_fields(profile, self.repo_root, user_library=self.user_library)
         return self._runs[profile]
+
+    def shows(self, profile: str) -> tuple[str | None, str | None]:
+        """``runs`` for the Agents page's row of ``profile``: the supervisor's is a session's
+        root, on the model its launch takes. Worker routing judges ``runs``."""
+        if profile not in ROOT_PROFILES:
+            return self.runs(profile)
+        if profile not in self._shown:
+            from brindle.policy import _profile_fields
+
+            resolved = self._root_fields(profile) if self._root_fields else None
+            self._shown[profile] = resolved or _profile_fields(profile, self.repo_root, user_library=self.user_library,
+                                                               root=True)
+        provider, model = self._shown[profile]
+        return provider, self.access.route_model(provider, model)
 
     def runs(self, profile: str) -> tuple[str | None, str | None]:
         """(provider, model) a worker on ``profile`` runs: an alias the org's

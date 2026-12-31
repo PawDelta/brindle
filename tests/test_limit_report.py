@@ -138,3 +138,18 @@ def test_a_limit_names_the_model_the_pane_launched_with(db, session, monkeypatch
     monkeypatch.setattr(autopilot, "effective_profile_model", lambda *a, **k: "claude-sonnet-5-6")
     assert limit_report.model_of(db.get_agent("boss"), session[0], db) == "claude-opus-5-6"
     assert limit_report.model_of(db.get_agent("w1"), session[0], db) == "claude-sonnet-5-6"
+
+
+@pytest.mark.variant("through the real hook: the cap it stores carries the launched model, which a dropped db would lose")
+def test_the_stop_failure_hook_records_the_limit_on_the_launched_model(db, session, monkeypatch):
+    from brindle import quota
+
+    recorded = []
+    real = quota.record_limit
+    monkeypatch.setattr(quota, "record_limit", lambda *a, **k: (recorded.append(k.get("model")), real(*a, **k))[1])
+    db.record_agent_launch_model("w1", "claude-opus-5-6")
+    # The profile edited since launch: the hook still pins the cap on what the pane runs.
+    monkeypatch.setattr(autopilot, "effective_profile_model", lambda *a, **k: "claude-sonnet-5-6")
+    agents.handle_hook(db, "w1", "stop-failure", {"error": "rate_limit", "error_type": "rate_limit",
+                                                  "message": "You've hit your usage limit"})
+    assert recorded and set(recorded) == {"claude-opus-5-6"}
