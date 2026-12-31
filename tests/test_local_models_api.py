@@ -77,6 +77,7 @@ def test_finds_servers_and_sends_no_key(asked, monkeypatch):
     assert refused(local_models.try_tool_call, SERVER, "b") == "policy"
 
 
+@pytest.mark.variant("a managed gateway must refuse an explicit Ollama endpoint even when all provider kinds are allowed")
 def test_managed_gateway_refuses_explicit_saved_server_profiles(repo, monkeypatch):
     endpoint = "http://localhost:11434/v1"
     root = str(repo)
