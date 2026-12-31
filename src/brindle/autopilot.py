@@ -2095,6 +2095,11 @@ def linked_question(db: DB, root_id: str, ref: str) -> tuple[str, str | None] | 
     return inbox_question(db, root_id, asked_only=True)
 
 
+def question_occurrences(db: DB, root_id: str, occurrence: str) -> list[str]:
+    """``occurrence`` of the open question, and those it had before it was asked again."""
+    return [occurrence, *_question_memory(db, root_id, occurrence).get("refs", ())]
+
+
 def asked_again(db: DB, root_id: str, occurrence: str) -> str | None:
     """For the question's card: the person's related earlier answer and why it didn't settle this."""
     return _question_memory(db, root_id, occurrence).get("note")
@@ -4807,7 +4812,7 @@ def _work_beside_question(db: DB, agent: Agent, ap: Autopilot) -> dict | None:
     from brindle import tasks
 
     working, _ = split_workers(db, agent.id, screen=True)
-    if _will_report(db, working) or tasks.waiting_for_room(db, agent.id):
+    if _will_report(db, working) or any(not tasks.held(db, t) for t in tasks.waiting_for_room(db, agent.id)):
         return None
     db.set_mark(agent.id, QUESTION_NUDGED, asked)
     return {"decision": "block", "reason": (

@@ -490,12 +490,13 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
             binding = inbox_question_binding(db, _decode(row))
         if is_choice and visual_id is None:
             # Only a decision still waiting for a response can stand in for a repeated publish.
-            occurrence = binding[0] if binding else ""
+            occurrences = autopilot.question_occurrences(db, root.id, binding[0]) if binding else [""]
             candidates = c.execute(
                 f"{_WITH_INBOX_QUESTION} WHERE v.root_id=? AND v.kind='visual' AND v.by_agent=? AND v.title=?"
                 " AND v.answer IS NULL AND v.dismissed_rev < v.rev"
-                " AND v.question=? AND v.options IS ? AND v.choices IS ? AND COALESCE(b.occurrence, '')=?"
-                " ORDER BY v.created_at DESC, v.id", (root.id, caller.id, title, question, opts, groups, occurrence),
+                " AND v.question=? AND v.options IS ? AND v.choices IS ? AND COALESCE(b.occurrence, '')"
+                " IN (SELECT value FROM json_each(?)) ORDER BY v.created_at DESC, v.id",
+                (root.id, caller.id, title, question, opts, groups, json.dumps(occurrences)),
             )
             for existing in candidates:
                 try:
@@ -503,6 +504,9 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
                 except FileNotFoundError:
                     continue
                 if previous_page == data:
+                    if binding and existing["question_occurrence"] != binding[0]:
+                        _store_inbox_binding(db, existing["id"], existing["rev"], binding)
+                        existing = c.execute(_WITH_INBOX_QUESTION + " WHERE v.id=?", (existing["id"],)).fetchone()
                     return {**_decode(existing), "replayed": True}
         if grant is not None:
             grant(c)

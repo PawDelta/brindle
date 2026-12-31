@@ -316,21 +316,21 @@ AUTH_ERROR = re.compile(
 )
 
 
-# The last compaction (conversation:step) an agent was sent its instructions after.
-INSTRUCTED_AFTER = "agy-instructed-after"
+REINSTRUCTED = "The conversation was compacted, so here are brindle's instructions for this session again."
 # How much of the transcript's end to look for one in: this runs before each model call.
 CHECKPOINT_TAIL = 1_000_000
 
 
-def _last_compaction(path: Path) -> int | None:
-    """The step of the latest compaction near the end of an agy transcript, unless
-    the warm-up, which carries the instructions, was typed in after it (a resume)."""
+def _compacted_since_instructed(path: Path) -> bool:
+    """Whether the end of an agy transcript shows a compaction that the instructions
+    haven't followed: neither the warm-up, typed in again on a resume, nor the message
+    below, which agy records once it has it."""
     with path.open("rb") as f:
         f.seek(max(0, path.stat().st_size - CHECKPOINT_TAIL))
         lines = f.read().decode("utf-8", errors="replace").splitlines()
     for line in reversed(lines):
-        if '"USER_INPUT"' in line and WARMUP_END in line:
-            return None
+        if ('"USER_INPUT"' in line and WARMUP_END in line) or ('"SYSTEM_MESSAGE"' in line and REINSTRUCTED in line):
+            return False
         if '"CHECKPOINT"' not in line:
             continue
         try:
@@ -338,8 +338,8 @@ def _last_compaction(path: Path) -> int | None:
         except ValueError:      # cut by the tail, or still being written
             continue
         if step.get("type") == "CHECKPOINT":
-            return step.get("step_index")
-    return None
+            return True
+    return False
 
 
 def _instructions_after_compaction(db, agent) -> dict | None:
@@ -352,17 +352,14 @@ def _instructions_after_compaction(db, agent) -> dict | None:
     from brindle import agents, usage
 
     path = usage._antigravity_transcript(agent)
-    step = _last_compaction(path) if path else None
     ws = db.get_workspace(agent.workspace_id)
-    sent = f"{agent.session_ref}:{step}"
-    if step is None or ws is None or db.mark(agent.id, INSTRUCTED_AFTER) == sent:
+    if not path or ws is None or not _compacted_since_instructed(path):
         return None
     prompt = agents._profile_for(db, agent, ws).prompt
-    if not prompt or not db.claim_mark(agent.id, INSTRUCTED_AFTER, sent)[0]:
+    if not prompt:
         return None
     return {"injectSteps": [{"systemMessage": {"systemMessage": (
-        "The conversation was compacted, so here are brindle's instructions for this session again. They still "
-        f"apply in full; carry on with the work in progress.\n\n{format_delivered_message(prompt)}")}}]}
+        f"{REINSTRUCTED} They still apply in full; carry on with the work in progress.\n\n{format_delivered_message(prompt)}")}}]}
 
 
 def handle_hook(db, agent_id: str, event: str, payload: dict) -> dict | None:

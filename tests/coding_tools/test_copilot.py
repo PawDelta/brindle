@@ -52,6 +52,13 @@ def test_copilot_launch_and_turn_delivery(launch, monkeypatch, capsys):
     db.add_agent(agent)
     startup = tool.spec.hook_main(db, agent.id, "copilot-sessionStart", '{"sessionId":"s"}')
     assert launch.profile.prompt in startup["additionalContext"]
+    current = Path(launch.cwd) / copilot.RULES / "AGENTS.md"
+    kept = current.rename(current.with_name("kept"))        # a pane launched before brindle wrote that file
+    legacy.write_text(json.dumps({"prompt": "Old instructions"}), encoding="utf-8")
+    startup = tool.spec.hook_main(db, agent.id, "copilot-sessionStart", '{"sessionId":"s"}')
+    assert "Old instructions" in startup["additionalContext"]
+    legacy.unlink()
+    kept.rename(current)
     db.enqueue(agent.id, "Check the queue", None)
     monkeypatch.setattr(cli, "DB", lambda: db)
     monkeypatch.setattr(cli.sys, "stdin", io.StringIO('{"sessionId":"s","stop_hook_active":false}'))

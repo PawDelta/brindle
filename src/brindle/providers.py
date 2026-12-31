@@ -241,7 +241,9 @@ def _codex_own_instructions(ctx: LaunchContext) -> str | None:
     home = (ctx.profile.env or {}).get("CODEX_HOME") or codex_home()
     user = _codex_config(home)
     project: dict = {}
-    if ctx.cwd and _codex_config(os.path.join(ctx.cwd, ".codex")).get("developer_instructions"):
+    folders = [os.path.join(f, ".codex") for f in (ctx.cwd, *Path(ctx.cwd).parents)] if ctx.cwd else []
+    if any(_codex_config(f).get("developer_instructions") for f in folders
+           if os.path.realpath(f) != os.path.realpath(home)):
         # Codex ignores the settings of a project the person doesn't trust, so it says what applies.
         try:
             server = codex_hook._AppServer(codex_binary(), [], cwd=ctx.cwd, env={**os.environ, "CODEX_HOME": home})

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import sys
@@ -45,6 +44,7 @@ def launch_environment(auth: str | None, env: dict[str, str], deny: tuple[str, .
 
 def hook_main(db: DB, agent: str | None, event: str, text: str) -> dict | None:
     from brindle import agents
+    from brindle.providers import DELIVERY_NOTE
 
     translated = HOOKS.get(event.removeprefix("copilot-"))
     if not agent or not translated or not (row := db.get_agent(agent)) or row.provider != "copilot":
@@ -67,9 +67,13 @@ def hook_main(db: DB, agent: str | None, event: str, text: str) -> dict | None:
     if translated == "session-start" and (workspace := db.get_workspace(row.workspace_id)):
         # 1.0.66 and later reportedly don't load the folder below at startup (github/copilot-cli#3987).
         path = Path(workspace.path) / RULES / "AGENTS.md"
-        with (contextlib.suppress(FileNotFoundError),      # launched by a brindle that didn't write it
-              os.fdopen(private_file.open_no_link(path, os.O_RDONLY), encoding="utf-8") as file):
-            return {"additionalContext": file.read().removeprefix(INSTRUCTIONS_HEADER)}
+        try:
+            with os.fdopen(private_file.open_no_link(path, os.O_RDONLY), encoding="utf-8") as file:
+                instructions = file.read().removeprefix(INSTRUCTIONS_HEADER)
+        except FileNotFoundError:      # launched by an older brindle, which kept only the profile's here
+            old = read_object(Path(workspace.path) / PLUGIN / "instructions.json").get("prompt")
+            instructions = "\n\n".join(filter(None, [old, DELIVERY_NOTE]))
+        return {"additionalContext": instructions}
     if translated == "stop" and result and result.get("decision") == "block":
         return {"decision": "block", "reason": result["reason"]}
     return None

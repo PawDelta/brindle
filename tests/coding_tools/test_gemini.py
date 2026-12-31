@@ -230,6 +230,9 @@ def test_gemini_launches_through_agent_dispatch(tmp_path, monkeypatch, user_setu
     monkeypatch.setattr(agents, "is_alive", lambda other: other.id == "earlier")
     with pytest.raises(agents.AgentError, match="already has an active"):
         agents._launch_checked(db, agent, ws, prompt="work", resume=None, watch_pane=False, model_checked=True)
+    startup = gemini.hook_main(db, agent.id, "gemini-SessionStart", '{"source":"startup"}')
+    instructions = startup["hookSpecificOutput"]["additionalContext"]
+    assert profile.prompt in instructions and providers.DELIVERY_NOTE in instructions
 
 
 def test_gemini_native_pane_preserves_empty_masks(monkeypatch):

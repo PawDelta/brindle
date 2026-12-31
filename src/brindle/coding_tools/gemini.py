@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from collections.abc import Mapping
 from datetime import date
@@ -22,6 +23,7 @@ CONSENT = "BRINDLE_GEMINI_TRUST_WORKTREE"
 HOOKS = {"SessionStart": "session-start", "BeforeAgent": "prompt-submit", "AfterAgent": "stop",
          "AfterTool": "tool-done", "Notification": "notification"}
 INSTRUCTIONS = ".gemini/brindle-instructions.txt"
+INHERITED = ".gemini/brindle-context.json"      # the filenames brindle copied from the person's settings
 AUTH_TYPES = {"api_key": "gemini-api-key", "cloud": "vertex-ai"}
 AUTH_ENV = {
     "api_key": ("GEMINI_API_KEY",),
@@ -101,6 +103,15 @@ def hook_main(db: DB, agent: str | None, event: str, text: str) -> dict | None:
     result = agents.handle_hook(db, agent, translated, payload)
     if event == "gemini-AfterAgent" and result and result.get("decision") == "block":
         return {"decision": "deny", "reason": result["reason"]}
+    if event == "gemini-SessionStart" and (workspace := db.get_workspace(row.workspace_id)):
+        # Beside the project context below, which a pane launched by an older brindle doesn't have.
+        try:
+            path = Path(workspace.path) / INSTRUCTIONS
+            with os.fdopen(private_file.open_no_link(path, os.O_RDONLY), encoding="utf-8") as file:
+                instructions = file.read()
+        except OSError:
+            return None
+        return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": instructions}}
     return None
 
 
@@ -181,7 +192,7 @@ def _write_settings(root: Path, folder: Path, selected: str, agent_id: str, serv
 
     path = folder / "settings.json"
     trust_file = folder / "brindle-trust.json"
-    generated = check_local_files(root, path, trust_file, root / INSTRUCTIONS)
+    generated = check_local_files(root, path, trust_file, root / INSTRUCTIONS, root / INHERITED)
     settings = read_object(path)
     _check_integration_policy(settings)
     workspace_auth = settings.setdefault("security", {}).setdefault("auth", {})
@@ -195,7 +206,9 @@ def _write_settings(root: Path, folder: Path, selected: str, agent_id: str, serv
     settings.setdefault("general", {})["maxAttempts"] = 1
     servers["brindle"] = server
     context = settings.setdefault("context", {})
-    names = context.get("fileName", context_names)
+    # A list brindle wrote from the person's own settings follows them; the worktree's own stays.
+    inherited = "fileName" not in context or context["fileName"] == read_object(root / INHERITED).get("fileName")
+    names = context_names if inherited else context["fileName"]
     if isinstance(names, str):
         names = [names]
     # Gemini rebuilds project context when it starts a chat with compressed history.
@@ -214,6 +227,7 @@ def _write_settings(root: Path, folder: Path, selected: str, agent_id: str, serv
     folder.mkdir(exist_ok=True)
     write_trust(trust_file, own_trust)
     private_file.write_text(instructions_path, instructions)
+    write_settings(root / INHERITED, {"fileName": context["fileName"]} if inherited else {})
     write_settings(path, settings)
     return trust_file
 

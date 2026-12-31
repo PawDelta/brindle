@@ -77,6 +77,6 @@ def test_codex_project_instructions_need_the_persons_trust(tmp_path, monkeypatch
     monkeypatch.setattr(codex_hook, "_AppServer", Server)
     profile = dataclasses.replace(load_profile("developer-codex"), env={"CODEX_HOME": str(home)})
 
-    own = providers._codex_own_instructions(LaunchContext("boss", profile, "Go", cwd=str(project)))
+    own = providers._codex_own_instructions(LaunchContext("boss", profile, "Go", cwd=str(project / "app")))
 
     assert own == ("The project's" if trusted else "Mine")

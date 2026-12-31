@@ -494,7 +494,14 @@ def test_open_question_holds_only_its_own_work(db, root, monkeypatch):
     with monkeypatch.context() as held:                  # one held on a permission ask sends none
         held.setattr("brindle.permission_routing.waits_on_person", lambda *a: "ask")
         assert autopilot.on_stop(db, agent, {})["decision"] == "block"
+    autopilot.need_user(db, "boss", "Tabs or spaces?", ask=True)
     working.clear()
+    with monkeypatch.context() as queued:                # nor does one queued until they consent
+        queued.setattr("brindle.tasks.waiting_for_room", lambda *a: ["task"])
+        queued.setattr("brindle.tasks.held", lambda *a: False)
+        assert autopilot.on_stop(db, agent, {}) is None  # waits only for room: it starts, and wakes it
+        queued.setattr("brindle.tasks.held", lambda *a: True)
+        assert autopilot.on_stop(db, agent, {})["decision"] == "block"
     assert db.get_autopilot("boss").state == "blocked"   # the question stays open
     assert autopilot.on_stop(db, agent, {}) is None      # once per question
     autopilot.need_user(db, "boss", "Blue or green?", ask=True)

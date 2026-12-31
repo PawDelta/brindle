@@ -127,8 +127,10 @@ def test_antigravity_tool_supervisor_instructions_return_after_a_compaction(db, 
 
     warmup = ("USER_INPUT", antigravity.warmup("You are a supervisor."))
     assert before_model_call(warmup) is None
-    assert "You are a supervisor agent running under brindle" in before_model_call(("CHECKPOINT", "a summary"))
-    assert before_model_call(("PLANNER_RESPONSE", "on it")) is None     # once per compaction
+    assert before_model_call(("CHECKPOINT", "a summary"))
+    again = before_model_call(("PLANNER_RESPONSE", "on it"))     # the first never reached the conversation
+    assert "You are a supervisor agent running under brindle" in again
+    assert before_model_call(("SYSTEM_MESSAGE", again), ("PLANNER_RESPONSE", "on it")) is None     # once it has
     assert before_model_call(("CHECKPOINT", "a second summary"))
     assert before_model_call(("CHECKPOINT", "a third"), warmup) is None     # resumed: the warm-up just carried them
 
