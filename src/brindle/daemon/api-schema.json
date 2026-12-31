@@ -13860,6 +13860,18 @@
           ],
           "title": "On Disk"
         },
+        "refused": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Refused"
+        },
         "running": {
           "anyOf": [
             {
@@ -14003,6 +14015,18 @@
                 }
               ],
               "title": "On Disk"
+            },
+            "refused": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Refused"
             },
             "running": {
               "anyOf": [
@@ -14491,6 +14515,18 @@
           "title": "Profile",
           "type": "string"
         },
+        "refused": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Refused"
+        },
         "sizes": {
           "items": {
             "type": "string"
@@ -14535,6 +14571,18 @@
             "profile": {
               "title": "Profile",
               "type": "string"
+            },
+            "refused": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Refused"
             },
             "sizes": {
               "items": {

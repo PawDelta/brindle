@@ -147,16 +147,20 @@ class Selection:
         return self.weights is not None or self.lora is not None
 
 
+def _resolved_file(value: str | Path) -> Path:
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        raise ValueError("Choose a file by absolute path")
+    return path.resolve(strict=True)
+
+
 def _custom_file(value: object, setting: str) -> tuple[Path | None, os.stat_result | None]:
     if value is None:
         return None, None
     try:
         if not isinstance(value, str):
             raise ValueError
-        path = Path(value).expanduser()
-        if not path.is_absolute():
-            raise ValueError
-        path = path.resolve(strict=True)
+        path = _resolved_file(value)
         info = path.stat()
         if (path.suffix.lower() != ".gguf" or not stat.S_ISREG(info.st_mode) or info.st_size <= 0
                 or re.search(r"-\d{5}-of-\d{5}\.gguf$", path.name, re.IGNORECASE)):
@@ -558,6 +562,7 @@ def register_model_file(path: Path, progress: OnProgress | None = None) -> str:
     """Hash the person's own GGUF at ``path`` and record its sha256 with the file's
     fingerprint, so :func:`model_file_id` can name it; returns that id. Reads the
     file only: no grant is needed to identify it."""
+    path = _resolved_file(path)
     if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError("Choose a regular model file")
     digest = hashlib.sha256()
@@ -591,6 +596,10 @@ def model_file_id(path: Path) -> str | None:
     its sha256, from :func:`register_model_file`'s record while the file's
     fingerprint still matches it; None otherwise (never a hash of the whole
     file on a policy check)."""
+    try:
+        path = _resolved_file(path)
+    except (OSError, ValueError, RuntimeError):
+        return None
     record = _read_record(_root() / "custom-gguf.json")
     if not isinstance(record, dict) or record.get("path") != str(path):
         return None

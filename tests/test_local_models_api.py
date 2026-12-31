@@ -72,7 +72,7 @@ def test_finds_servers_and_sends_no_key(asked, monkeypatch):
     assert not local_models.check_server(SERVER).models
     assert local_models.saved_models() == [saved]
     access = team_policy.Access(allowed_providers=("brindle-local",))
-    assert not local_models.saved_models()
+    assert local_models.saved_models()[0].refused
     assert refused(local_models.try_tool_call, SERVER, "b") == "policy"
 
 
@@ -1057,6 +1057,30 @@ def test_one_model_is_deleted_while_a_server_runs_on_another(machine, monkeypatc
     command = seen
     local_models.remove_downloads(local_models.plan_removal("spare").id)
     assert paths["used"].exists() and not paths["spare"].exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
+def test_policy_keeps_saved_and_downloaded_models_for_removal(tiny, asked, monkeypatch):
+    payload, part = tiny
+    path = part.with_name("model.gguf")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(payload)
+    server = local_models.save_server(SERVER)
+    local_models.save_model(SERVER, "a", ["light"])
+    access = team_policy.Access(org_id="org", allowed_providers=("claude",))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+    saved, = local_models.saved_models()
+    downloaded, = local_models.runtime_models()
+    assert saved.refused and downloaded.refused and downloaded.installed
+    access = team_policy.Access(error="policy unavailable")
+    assert local_models.saved_models()[0].refused and local_models.runtime_models()[0].refused
+    access = team_policy.Access(org_id="org", allowed_providers=("claude",))
+    assert refused(local_models.forget_server, server.base_url) == "has_models"
+    local_models.forget_model(saved.profile, expected=saved)
+    local_models.forget_server(server.base_url)
+    local_models.remove_downloads(local_models.plan_removal(downloaded.name).id)
+    assert not local_models.saved_models() and not local_models.saved_servers() and not path.exists()
+    assert not local_models.runtime_models()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")

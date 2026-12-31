@@ -1420,6 +1420,8 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
         resolved = model_fields(name) if model_fields else None
         d = pol.assign_decision(cfg, repo_root, name, task or "", ctx.get("mode", "assign"), files=files,
                                 weight=weight, branch=ctx.get("branch"), actor=ctx.get("actor"),
+                                **({"user_library": True} if user_library else {}),
+                                **({"managed": ctx["managed"]} if preview and "managed" in ctx else {}),
                                 running_workers=running, **({"resolved": resolved} if resolved else {}))
         # A denial is a denial whatever its text: an empty reason never reads as allowed.
         return None if d.allowed else (d.reason or "the repo's policy refused it")

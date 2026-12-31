@@ -3010,6 +3010,7 @@ class LocalSavedModelDTO(_DTO):
     model: str
     sizes: list[str]
     context_tokens: int | None = None
+    refused: str | None = None
 
 
 class LocalSavedModelsDTO(_DTO):
@@ -3084,6 +3085,7 @@ class LocalRuntimeModelDTO(_DTO):
     starting: bool | None = None
     memory: int | None = None
     agents: int | None = None
+    refused: str | None = None
 
 
 class LocalRuntimeModelsDTO(_DTO):

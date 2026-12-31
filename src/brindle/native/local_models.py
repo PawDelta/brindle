@@ -34,7 +34,7 @@ import threading
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -236,6 +236,7 @@ class SavedModel:
     model: str
     sizes: tuple[str, ...]      # the task sizes that prefer it
     context_tokens: int | None = None   # None: the agent's usual context size
+    refused: str | None = field(default=None, compare=False)  # policy isn't part of the saved state
 
 
 _PREFIX = "dev.local-"
@@ -318,8 +319,13 @@ def _sizes(name: str) -> tuple[str, ...]:
 
 def saved_models(repo_root: str | None = None) -> list[SavedModel]:
     access = team_policy.access(repo_root)
-    return [model for model in _saved_models() if access.allows_native(
-        model.profile, team_policy.native_kind("openai", model.base_url, access.managed_endpoint), model.model)]
+    models = []
+    for saved in _saved_models():
+        kind = team_policy.native_kind("openai", saved.base_url, access.managed_endpoint)
+        if not access.allows_native(saved.profile, kind, saved.model):
+            saved = replace(saved, refused=access.native_denial(kind, saved.model))
+        models.append(saved)
+    return models
 
 
 def _saved_models() -> list[SavedModel]:
@@ -624,6 +630,7 @@ class RuntimeModel:
     starting: bool | None = None    # it is being set up, or its server is still loading
     memory: int | None = None       # resident bytes its server holds
     agents: int | None = None       # running agents that hold it; None too without a database
+    refused: str | None = None
 
 
 @dataclass(frozen=True)
@@ -800,9 +807,19 @@ def runtime_models(db=None, repo_root: str | None = None) -> list[RuntimeModel]:
             None if found is None or found.in_use is None else name in found.in_use,
             _sizes_of(name), assigned(name), **facts(name)))
     access = team_policy.access(repo_root)
-    return [m for m in models if access.allows_native(
-        pick.profile if (pick := _pick(m.name)) else f"dev.{m.name}", team_policy.LOCAL_RUNTIME,
-        m.name, file_id if m.name == runtime.CUSTOM_MODEL else None)]
+    visible = []
+    for row in models:
+        pick = _pick(row.name)
+        profile = pick.profile if pick else f"dev.{row.name}"
+        identity = file_id if row.name == runtime.CUSTOM_MODEL else None
+        if not access.allows_native(profile, team_policy.LOCAL_RUNTIME, row.name, identity):
+            # A refusal stops a new choice. Keep existing items available for cleanup.
+            if not (row.installed or row.on_disk or row.running or row.starting or row.assigned or row.in_use
+                    or row.agents or row.name == runtime.CUSTOM_MODEL or found is None):
+                continue
+            row = replace(row, refused=access.native_denial(team_policy.LOCAL_RUNTIME, row.name, identity))
+        visible.append(row)
+    return visible
 
 
 def stop_model(db, model: str) -> bool:

@@ -2370,6 +2370,7 @@ export interface LocalRuntimeModelDTO {
   min_memory_gb: number;
   name: string;
   on_disk: number | null;
+  refused?: string | null;
   running?: boolean | null;
   size: number;
   sizes: string[];
@@ -2446,6 +2447,7 @@ export interface LocalSavedModelDTO {
   context_tokens?: number | null;
   model: string;
   profile: string;
+  refused?: string | null;
   sizes: string[];
 }
 /**

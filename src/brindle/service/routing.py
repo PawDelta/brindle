@@ -218,7 +218,8 @@ class RoutingPolicy:
             from brindle.policy import _profile_fields
 
             resolved = self._model_fields(profile) if self._model_fields else None
-            self._runs[profile] = resolved or _profile_fields(profile, self.repo_root, user_library=self.user_library)
+            self._runs[profile] = resolved or _profile_fields(
+                profile, self.repo_root, user_library=self.user_library, managed=self.managed)
         return self._runs[profile]
 
     def runs(self, profile: str) -> tuple[str | None, str | None]:
@@ -484,6 +485,7 @@ class RoutingPreview:
                 pick, learned, _ = autopilot._route_by_weight(
                     self.db, self.cfg, self.repo, size, None, None, decision,
                     policy={"workspace": self.workspace,
+                            "managed": self.policy.managed,
                             "model_fields": self.policy._fields if self.policy.user_library else self.policy._model_fields,
                             "availability": self.availability},
                     preview=True, user_library=self.policy.user_library, saving=saving,

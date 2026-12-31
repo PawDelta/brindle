@@ -62,13 +62,21 @@ def test_only_new_slugs_refuse_native_on_a_provider_only_check(case):
 # ── identifying the person's own GGUF ───────────────────────────────────────
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The runtime only installs on macOS arm64")
-def test_registered_gguf_is_named_by_its_digest_until_the_file_changes(tmp_path):
-    weights = tmp_path / "mine.gguf"
+def test_registered_gguf_is_named_by_its_digest_until_the_file_changes(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime, "_root", lambda: tmp_path / "runtime")
+    directory = tmp_path / "weights"
+    directory.mkdir()
+    weights = directory / "mine.gguf"
     weights.write_bytes(b"GGUF one")
+    folder = tmp_path / "models"
+    folder.symlink_to(directory, target_is_directory=True)
+    link = directory / "chosen.gguf"
+    link.symlink_to(weights)
     assert runtime.model_file_id(weights) is None     # a policy check never hashes the whole file
-    file_id = runtime.register_model_file(weights)
+    file_id = runtime.register_model_file(folder / link.name)
     assert file_id == "gguf-" + hashlib.sha256(b"GGUF one").hexdigest() == runtime.model_file_id(weights)
-    assert runtime.selection(runtime.CUSTOM_MODEL, {"local_runtime_model_path": str(weights)}).file_id == file_id
+    assert runtime.model_file_id(folder / weights.name) == runtime.model_file_id(link) == file_id
+    assert runtime.selection(runtime.CUSTOM_MODEL, {"local_runtime_model_path": str(link)}).file_id == file_id
     weights.write_bytes(b"GGUF, rewritten")           # another size: changed whatever the clock's granularity
     assert runtime.model_file_id(weights) is None
 
@@ -137,17 +145,44 @@ def test_size_fallback_skips_a_disallowed_local_server(monkeypatch):
     assert profiles.local_fallback(profile) == "dev.claude-haiku"
 
 
+def test_personal_routing_admits_the_managed_user_model(db, repo, monkeypatch):
+    from brindle import autopilot, config, policy
+    from brindle.pro import managed_models
+    from brindle.service.routing import RoutingPolicy
+
+    name = "my-server"
+    for folder, model in [(config.user_profiles_dir(), "personal"), (repo / ".brindle/agents", "company-model")]:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{name}.md").write_text(f"---\nprovider: native\nmodel: {model}\n---\n")
+    managed = managed_models.Managed("org_1", tp.ProviderConfig(
+        "openai-compatible", endpoint="https://gateway.example/v1", model_ids=("replacement", "company-model")), False)
+    org = tp.OrgPolicy("org_1", 1, allowed_providers=(tp.HOSTED_API,), allowed_models=("replacement",))
+    monkeypatch.setattr(tp.ProPolicy, "policy", lambda self: org)
+    monkeypatch.setattr(policy, "plugin", lambda cfg, root: tp.ProPolicy(root))
+    monkeypatch.setattr(managed_models, "current", lambda root: managed)
+    gate = RoutingPolicy.load(str(repo), user_library=True)
+    monkeypatch.setattr(managed_models, "current", lambda root: None)  # preview keeps its route
+    cfg = config.RepoConfig(routing={"light": [name]}, routing_locked={"light": True})
+    picked, _, _ = autopilot._route_by_weight(
+        db, cfg, str(repo), "light", None, None, preview=True, user_library=True,
+        policy={"model_fields": gate._fields, "managed": gate.managed, "availability": lambda name: None})
+    assert picked == name
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="The runtime only installs on macOS arm64")
 def test_reused_server_cannot_switch_away_from_the_admitted_file(tmp_path, monkeypatch):
     from brindle import agents, config, profiles
-    from brindle.native import client, runner
+    from brindle.native import client, local_models, runner
 
+    monkeypatch.setattr(runtime, "_root", lambda: tmp_path / "runtime")
     path = tmp_path / "mine.gguf"
     path.write_bytes(b"GGUF one")
     config.set_user("local_runtime_model_path", str(path))
     access = tp.Access(org_id="org_1", allowed_providers=(tp.LOCAL_RUNTIME,),
                        allowed_models=(runtime.register_model_file(path),))
     monkeypatch.setattr(tp, "access", lambda root: access)
+    custom, = local_models.runtime_models()
+    assert custom.name == runtime.CUSTOM_MODEL and not custom.refused
     profile = profiles.load_profile(f"dev.{runtime.CUSTOM_MODEL}")
     endpoint = runner.endpoint_for(profile)
     endpoint.file_id = agents._check_launch_model("", profile.provider, profile.model, profile)

@@ -1294,9 +1294,9 @@ class ProPolicy(PolicyPlugin):
         if why:
             return deny(f"org {p.org_id}: {why}")
         who = f"profile {info.profile!r}" if info.profile else "this delegation"
+        library = None if info.user_library else self.repo_root
         if info.provider == "native":
-            acc = Access(p.org_id, p.allowed_providers, p.allowed_models, p.allowed_profiles,
-                         repo_root=self.repo_root)
+            acc = Access(p.org_id, p.allowed_providers, p.allowed_models, p.allowed_profiles, repo_root=library)
             if not acc.allows_native(info.profile, info.kind, info.model, info.file_id):
                 return deny(acc.native_denial(info.kind, info.model, info.file_id, store=self._store,
                                               client=self._client))
@@ -1317,7 +1317,7 @@ class ProPolicy(PolicyPlugin):
                 return deny(model_refusal(p.org_id, p.allowed_models, got, who=who, fix=fix,
                                           store=self._store, client=self._client))
         if (info.provider != "native" and p.allowed_profiles is not None
-                and not _listed(info.profile, p.allowed_profiles, self.repo_root)):
+                and not _listed(info.profile, p.allowed_profiles, library)):
             got = who if info.profile else "a delegation with no profile"
             return deny(f"{got} is not allowed; org {p.org_id} allows only "
                         f"{', '.join(p.allowed_profiles) or 'no profiles'} for you")
