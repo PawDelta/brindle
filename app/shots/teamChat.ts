@@ -19,8 +19,9 @@ export function teamChatScene(): { chat: FakeChat; inbox: InboxItemDTO[] } {
   const general = [
     post(1, MAYA, "Morning. The release branch is cut."),
     post(2, JON, "The cache warm-up still takes ninety seconds on a cold start."),
-    post(3, MAYA, "That's the index rebuild; it can wait for the next release."),
-    post(4, JON, "@david can you look at the warm-up before Thursday?"),
+    post(3, MAYA, "👍 🎉"),
+    { ...post(4, JON, "@david 👋 can you look at the [warm-up notes](https://example.com/warm-up) before Thursday?"),
+      mentions: [{ handle: "david", sub: "u_david" }] },
   ];
   return {
     chat: {
