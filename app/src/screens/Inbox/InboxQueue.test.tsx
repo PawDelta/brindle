@@ -392,6 +392,30 @@ describe("the Inbox queue", () => {
     for (const control of ["row-done", "row-later"]) expect(other.getByTestId(control)).toBeTruthy();
   });
 
+  it("folds plans one person shared into one row, each still opening its own plan", async () => {
+    const shared = (doc: string, detail: string): InboxItemDTO => ({ kind: "shared_with_you", reason: "Shared with you", inbox_group: "needs_you",
+      doc, detail, share_role: "comment", from_person: { sub: "u_dl", name: "Dee Lane" }, item_key: `shared:${doc}`, read: false });
+    const viewOnly = (doc: string): InboxItemDTO => ({ ...shared(doc, doc), inbox_group: "from_team", share_role: "view", read: true });
+    const { daemon, onNavigate } = mount([shared("ad_1", "Media plans"), shared("ad_2", "Running workflows"), shared("ad_3", "Strategy"), viewOnly("ad_8"), viewOnly("ad_9")]);
+    await waitFor(() => expect(row("shared_with_you")).toBeTruthy());
+    expect(within(screen.getByTestId("inbox-waiting")).getAllByTestId("inbox-row")).toHaveLength(1);
+    expandTeam();
+    // Shares already read stay one row each under From the team, where Done hides a row by its key.
+    const team = within(screen.getByTestId("inbox-team")).getAllByTestId("inbox-row");
+    expect(team.map((r) => r.dataset.kind)).toEqual(["shared_with_you", "shared_with_you"]);
+    const body = within(await opened("shared_with_you"));
+    // Opening the Needs you row leaves the From the team rows closed.
+    expect(screen.getAllByTestId("row-body")).toHaveLength(1);
+    const opens = body.getAllByRole("button", { name: /open plan/i });
+    expect(opens).toHaveLength(3);
+    fireEvent.click(opens[1]);
+    expect(onNavigate.mock.calls.at(-1)?.[0]).toMatchObject({ doc: "ad_2" });
+    // Only the opened plan is read: the others still wait on you.
+    await waitFor(() => expect(posts(daemon, "/inbox/read")).toHaveLength(1));
+    expect(JSON.stringify(posts(daemon, "/inbox/read")[0].body)).toContain("shared:ad_2");
+    expect(JSON.stringify(posts(daemon, "/inbox/read")[0].body)).not.toMatch(/shared:ad_[13]/);
+  });
+
   it("puts each row in its part, threads on one design in one row, sign-off progress as dots", async () => {
     mount([{ ...progress, from_person: { sub: "u_chen", name: null }, signoff: { ...progress.signoff!, waiting: [{ sub: "u_sam", name: null }, { sub: "unknown", name: null }] } },
       { ...comment(11, "u_chen", "c:11"), from_person: { sub: "u_chen", name: null } }, review, asked, comment(12, "u_sam", "c:12"),
