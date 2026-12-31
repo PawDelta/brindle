@@ -13,6 +13,7 @@ import { ChatSetupPrompt } from "./ChatSetupPrompt";
 import { plansPanelOpen, saveLastConv, savePlansPanelOpen } from "../../store/storage";
 import { useAppState, useStore } from "../../store/useStore";
 import { Composer, useDraftLink, useDraftText } from "../Session/Chat/Composer";
+import { TeamChatDrop } from "./TeamChatDrop";
 import type { MentionScope } from "../Session/Visuals/Mentions";
 import { useRailWidth } from "../Session/Visuals/ReviewRail";
 import { ChannelHeader } from "./ChannelHeader";
@@ -28,6 +29,7 @@ import { useNoSessionsHere } from "./useRepoChannels";
 import { PlansPanel } from "./PlansPanel";
 import { RequestPlanPanel } from "./PlanDetail";
 import { ReplyBox } from "./ReplyBox";
+import { ChatReactions } from "./Reactions";
 import { SearchBar } from "./SearchBar";
 import { ThreadPanel } from "./ThreadPanel";
 import { ChatScope, useChatWindow, useScrollTarget } from "./useChat";
@@ -301,9 +303,11 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
 
   return (
     <ChatPeopleProvider client={client} conv={conv} channel={channel ? title : undefined} head={row.head} behind={row.behind}>
+      <ChatReactions client={client} conv={conv}>
       <ShareLocalPlan client={client} sharing={linkable.sharing} closeShare={linkable.closeShare} />
       <section ref={conversation} tabIndex={-1} hidden={conversationHidden} className={conversationHidden ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}
         aria-label={row.type === "channel" ? `#${title}` : title}>
+        <TeamChatDrop enabled={row.state !== "archived" && !conversationHidden}>{(drop) => <>
         <ChannelHeader conv={row} onMembers={() => setMembers(true)}
           search={<SearchBar client={client} conv={conv} onOpen={openHit} drop={searchDrop} />}
           onEdit={channel ? editChannel : undefined} onLeave={channel && me && !row.company ? leave : undefined}
@@ -351,12 +355,13 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
               : `No messages yet.${privacy ? ` This conversation is ${privacy}.` : ""}`}</p>}
         />
         <div className="w-full shrink-0 px-6 pb-6 pt-2">
-          <Composer compact="message" value={text} onText={setText} onSend={send}
+          <Composer compact="message" value={text} onText={setText} onSend={send} {...drop}
             placeholder={row.state === "archived" ? "This channel is read-only" : `Message ${row.type === "channel" ? "#" : ""}${title}`}
             draftKey={draftKey} disabled={row.state === "archived"} people={planMentions(people, linkable, pickLink)}
             above={linked && <ShareLinkedPlan key={linked.id} client={client} conv={conv} doc={linked.id} />}
             addSlot={(visible, onClose) => <LibraryLink {...linkable} client={client} conv={conv} channelDocs={new Set([...linkable.channelDocs, ...(w?.messages ?? []).flatMap((m) => (m.library ?? []).map((d) => d.doc))])} visible={visible} onClose={onClose} onLink={pickLink} disabled={row.state === "archived"} />} />
         </div>
+        </>}</TeamChatDrop>
       </section>
       {root !== undefined && !(folded && requestPlan) && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} linkable={linkable} at={replyAt} onClose={closeThread} folded={folded} navigate={requestNavigate} />}
       {requestPlan && <RequestPlanPanel key={requestPlan.doc} client={client} doc={requestPlan.doc} folded={folded}
@@ -371,6 +376,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
           store.dispatch({ type: "chat_conv", conv: made.conv, row: { ...made, ...existing } });
           navigate({ screen: "chat", conv: made.conv });
         }} />}
+      </ChatReactions>
     </ChatPeopleProvider>
   );
 }

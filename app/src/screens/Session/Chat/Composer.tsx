@@ -4,20 +4,29 @@
    Send: the draft goes to `onSend` as one text (what was typed, then each paste in full) with the files;
    on success what was sent leaves the draft, on failure the draft stays and the line says why.
    Attach: picked, pasted and dropped files are read here as bytes ({name, data_base64}), never a path, and
-   wait as chips for Send. A paste over 30 lines or 4096 UTF-8 bytes becomes a chip too.
-   Each draft (text, files, pasted-text chips) lives in a store keyed by `draftKey`, not in the component,
+   wait as chips for Send. In the normal box a paste over 30 lines or 4096 UTF-8 bytes becomes a chip too.
+   Each draft (including its expanded state) lives in a store keyed by `draftKey`, not in the component,
    so a box unmounted mid-draft comes back as it was. */
 
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
+import { Code, Smile } from "lucide-react";
+import { lazy, Suspense, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { fileAttachment } from "../../../api/attachments";
 import type { AnalysisDoc } from "../../../api/client";
 import type { ChatAttachmentDTO } from "../../../api/schema";
 import { CloseIcon, FileIcon, PaperclipIcon, PlusIcon, TextLinesIcon } from "../../../components/icons";
 import { button, main } from "../../../components/ui";
+import { EmojiPicker } from "../../../emoji/EmojiPicker";
+import { commandKey } from "../../../lib/platform";
 import { notKeyed } from "../../../lib/typedText";
 import { useDismiss } from "../../../media/useDismiss";
+import { typeInto } from "../../../media/typeInto";
 import type { ChatMention } from "../../../store/chat";
 import { isPlanDoc } from "../../Library/libraryStages";
+import { fitChatFile, isChatImage } from "../../Chat/chatFiles";
+import type { CodeDraft } from "../../Chat/CodeEditor";
+import { byteCount, chatBudgetLabel, chatBytesLeft, namesIn } from "../../Chat/chatText";
+import { continueList, editChatFormat, ExpandedKeys, ExpandToggle, FormatBar, formatButtonClass, formatShortcut, FormatToggle, isNewline, type ChatFormatEdit, type FormatCommand } from "../../Chat/FormatBar";
+import { chatMentionText } from "../Native/Prose";
 import { useChatMentions, type MentionScope } from "../Visuals/Mentions";
 
 export interface ComposerSend {
@@ -66,6 +75,7 @@ export interface ComposerProps {
   testId?: string;
   /* Whether files can be attached (a channel's message takes them once l2 uploads them). */
   attach?: boolean;
+  teamChatFiles?: boolean;
 }
 
 /** Text typed elsewhere (the agent's pane) put in the box at its caret, the keyboard moved to the box with it:
@@ -78,8 +88,6 @@ export interface ChatBoxTyping {
 export const PASTE_LINES = 30;
 export const PASTE_BYTES = 4096;
 
-const utf8 = new TextEncoder();
-const byteCount = (text: string) => utf8.encode(text).length;
 /* Lines are the line breaks in the text, not where a long line wraps; a last line with no break after it counts too. */
 export function lineCount(text: string): number {
   const breaks = text.split("\n").length - 1;
@@ -98,6 +106,7 @@ export interface Attached {
   image: string | null;
   /* From the clipboard, where an image has no name worth showing. */
   pasted: boolean;
+  code?: CodeDraft;
 }
 interface Pasted {
   id: number;
@@ -111,9 +120,10 @@ export const removeClass = "inline-flex size-5 shrink-0 items-center justify-cen
 
 /* The drafts, by key. The store is the one truth, and every mounted box subscribes to it, so a send that ends
    while another box for the same key is showing updates that one too. `token` is the request out for the
-   key, if any: it outlives the component, so a remounted box can't send the same draft again. */
-interface Slot { text: string; files: Attached[]; pastes: Pasted[]; linked: AnalysisDoc | null; token: number | null; hasPaste: boolean }
-const EMPTY: Slot = { text: "", files: [], pastes: [], linked: null, token: null, hasPaste: false };
+   key, if any: it outlives the component, so a remounted box can't send the same draft again. `reading`
+   counts the adds whose files are still being read or shrunk: the draft waits for them. */
+interface Slot { text: string; files: Attached[]; pastes: Pasted[]; linked: AnalysisDoc | null; token: number | null; hasPaste: boolean; expanded: boolean; reading: number }
+const EMPTY: Slot = { text: "", files: [], pastes: [], linked: null, token: null, hasPaste: false, expanded: false, reading: 0 };
 const slots = new Map<string, Slot>();
 // A send can outlive its box. Keep its identity across remounts and busy transitions, until the draft changes.
 const identities = new Map<string, object>();
@@ -138,7 +148,9 @@ const change = (key: string, update: (now: Slot) => Slot) => {
 };
 let nextChipId = 0;
 let nextRequest = 0;
+let clearings = 0;
 export const clearChatDrafts = () => {
+  clearings++;
   slots.clear();
   identities.clear();
   watchers.forEach((tell) => tell());
@@ -170,18 +182,16 @@ export function useDraftLink(key: string): [AnalysisDoc | null, (doc: AnalysisDo
 function mentionsIn(text: string, people?: MentionScope): ChatMention[] {
   if (!people?.people.length) return [];
   const handles = new Set(people.people.map((p) => p.name.toLowerCase()));
-  const named = new Set<string>();
-  for (const match of text.matchAll(/(^|[^\w@])@([\w.-]+)/g)) {
-    let handle = match[2].toLowerCase();
-    // A final period can belong to a handle. Prefer the longest matching name.
-    while (handle.endsWith(".") && !handles.has(handle)) handle = handle.slice(0, -1);
-    named.add(handle);
-  }
+  const named = new Set([...namesIn(text, (name) => handles.has(name))].map(({ name }) => name));
   return people.people.filter((p) => named.has(p.name.toLowerCase())).map((p) => ({ handle: p.name, sub: p.key }));
 }
 
-export function Composer({ value: text, onText, onSend, busy = false, disabled = false, placeholder, people, draftKey, addSlot, dropping = false, droppedFiles, onFilesConsumed, label, above, notice, actions, error: heldError, onError, typing, native = false, compact, testId = "composer", attach = true, autoFocus }: ComposerProps): ReactElement {
-  const { files, pastes, linked, token: pending } = useSyncExternalStore(watch, () => slots.get(draftKey) ?? EMPTY);
+const FORMAT_KEY = "brindle.chat.formatting";
+const CodeEditor = lazy(() => import("../../Chat/CodeEditor"));
+
+export function Composer({ value: text, onText, onSend, busy = false, disabled = false, placeholder, people, draftKey, addSlot, dropping = false, droppedFiles, onFilesConsumed, label, above, notice, actions, error: heldError, onError, typing, native = false, compact, testId = "composer", attach = true, autoFocus, teamChatFiles = false }: ComposerProps): ReactElement {
+  const { files, pastes, linked, token: pending, expanded: draftExpanded, reading } = useSyncExternalStore(watch, () => slots.get(draftKey) ?? EMPTY);
+  const expanded = !!compact && draftExpanded;
   const setFiles = (next: Next<Attached[]>) => change(draftKey, (s) => ({ ...s, files: resolve(next, s.files) }));
   const setPastes = (next: Next<Pasted[]>) => change(draftKey, (s) => ({ ...s, pastes: resolve(next, s.pastes) }));
   const [ownError, setOwnError] = useState<string | null>(null);
@@ -190,17 +200,27 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   const [scrolled, setScrolled] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const generation = useSyncExternalStore(watch, () => clearings);
+  const [codeDraft, setCodeDraft] = useState<{ generation: number; file?: Attached; initial?: CodeDraft & { name: string } }>();
+  if (codeDraft && (disabled || codeDraft.generation !== generation)) setCodeDraft(undefined);
+  const codeOpen = !!(teamChatFiles && !disabled && codeDraft?.generation === generation);
+  const [emojiAnchor, setEmojiAnchor] = useState<HTMLButtonElement | null>(null);
+  if (emojiAnchor && (disabled || !compact)) setEmojiAnchor(null);
+  const [formatOpen, setFormatOpen] = useState(() => {
+    try { return !!compact && localStorage.getItem(FORMAT_KEY) === "open"; } catch { return false; }
+  });
   const add = useRef<HTMLDivElement>(null);
   useDismiss(addOpen, () => setAddOpen(false), add);
   // Text the person didn't key in is in the draft until it empties.
   const markPasted = () => change(draftKey, (s) => ({ ...s, hasPaste: !!s.text }));
 
   const editor = useRef<HTMLTextAreaElement>(null);
+  const frame = useRef<HTMLDivElement>(null);
   // A channel's mention picker (c2, Mentions.tsx): open only where `people` is given.
   const mentions = useChatMentions({ scope: disabled ? undefined : people, value: text, onText, box: editor });
   const picker = useRef<HTMLInputElement>(null);
   // A box that opens on a saved draft carries on at its end.
-  const caret = useRef<number | null>(text.length || null);
+  const caret = useRef<[number, number] | null>(text.length ? [text.length, text.length] : null);
   const shown = useRef({ draftKey, mounted: true });
   shown.current.draftKey = draftKey;
   useEffect(() => {
@@ -217,23 +237,29 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     setOwnError(null);
     setPreview(null);
     setAddOpen(false);
+    setCodeDraft(undefined);
+    setEmojiAnchor(null);
   }
 
   // The field is as tall as its text; the box's 40vh stops it there and the text scrolls inside.
   const fit = () => {
     const el = editor.current;
     if (!el) return;
+    // The box keeps its height meanwhile: a list beside it would grow into the space, and WebKit scroll it off its foot.
+    const around = frame.current;
+    if (around) around.style.height = `${around.offsetHeight}px`;
     el.style.height = "auto";
     if (el.scrollHeight) el.style.height = `${el.scrollHeight}px`;
+    if (around) around.style.height = "";
     setScrolled(el.scrollTop > 0);
   };
   useLayoutEffect(() => {
     fit();
     if (caret.current !== null) {
-      editor.current?.setSelectionRange(caret.current, caret.current);
+      editor.current?.setSelectionRange(...caret.current);
       caret.current = null;
     }
-  }, [text]);
+  }, [text, expanded]);
   useEffect(() => {
     const el = editor.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -248,22 +274,27 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     return () => watcher.disconnect();
   }, []);
 
-  const canSend = !disabled && (text.trim().length > 0 || files.length > 0 || pastes.length > 0);
+  const hasText = !!text.trim();
+  // What was typed, then every paste in full, in the order pasted.
+  const parts = [...(hasText ? [text] : []), ...pastes.map((p) => p.text)];
+  const compactBody = compact ? parts.join("\n") : undefined;
+  const remaining = compactBody === undefined ? Infinity : chatBytesLeft(compactBody);
+  const canSend = !disabled && !codeOpen && !reading && remaining >= 0 && (parts.length > 0 || files.length > 0);
   // One request out per draft (held in the store, so a remounted box respects it), and each releases the
   // lock once, by its own token: a request that ends late can't unlock one sent after it.
   const submit = async () => {
     if ((slots.get(draftKey) ?? EMPTY).token !== null || !canSend) return;
     const token = ++nextRequest;
     const started = { key: draftKey, text, files, pastes, linked };
-    const typed = !!text.trim() && !slots.get(draftKey)?.hasPaste && !pastes.length && !files.length;
+    const typed = hasText && !slots.get(draftKey)?.hasPaste && !pastes.length && !files.length;
     const release = () => change(started.key, (s) => (s.token === token ? { ...s, token: null } : s));
     change(draftKey, (s) => ({ ...s, token }));
-    // What was typed, then every paste in full, in the order pasted.
-    const body = [...(text.trim() ? [text] : []), ...pastes.map((p) => p.text)].join("\n");
+    const body = compactBody ?? parts.join("\n");
     setError(null);
     try {
-      await onSend({ text: body, files: files.map(({ name, data_base64 }) => ({ name, data_base64 })), mentions: mentionsIn(body, people),
-        here: /(^|[^\w@])@here(?![\w-])/.test(body), typed });
+      const addressed = compact ? chatMentionText(body) : body;
+      await onSend({ text: body, files: files.map(({ name, data_base64 }) => ({ name, data_base64 })), mentions: mentionsIn(addressed, people),
+        here: !namesIn(addressed, (name) => name === "here").next().done, typed });
       // What was sent leaves the draft, whichever box (if any) is showing it; later edits stay.
       change(started.key, (s) => ({
         text: s.text === started.text ? "" : s.text,
@@ -272,6 +303,9 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
         pastes: s.pastes.filter((p) => !started.pastes.includes(p)),
         linked: s.linked === started.linked ? null : s.linked,
         token: s.token === token ? null : s.token,
+        expanded: (s.text !== started.text || s.files.some((f) => !started.files.includes(f))
+          || s.pastes.some((p) => !started.pastes.includes(p)) || s.linked !== started.linked) && s.expanded,
+        reading: s.reading,
       }));
       if (still(started.key)) setPreview(null);
     } catch (e) {
@@ -280,20 +314,95 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
       release();
     }
   };
+  const replaceSelection = (el: HTMLTextAreaElement, { from, to, insert, selection }: ChatFormatEdit) => {
+    el.focus({ preventScroll: true });
+    const next = el.value.slice(0, from) + insert + el.value.slice(to);
+    if (next === el.value) {
+      el.setSelectionRange(...selection);
+      return;
+    }
+    caret.current = selection;
+    if (!insert && typeof document.execCommand === "function") {
+      el.setSelectionRange(from, to);
+      if (document.execCommand("delete")) {
+        el.setSelectionRange(...selection);
+        return;
+      }
+    } else if (typeInto(el, insert, from, to)) {
+      el.setSelectionRange(...selection);
+      return;
+    }
+    onText(next);
+  };
+  const applyFormat = (command: FormatCommand) => {
+    const el = editor.current;
+    if (el && !disabled) replaceSelection(el, editChatFormat(el.value, el.selectionStart, el.selectionEnd, command));
+  };
+  const pickEmoji = (emoji: string) => {
+    setEmojiAnchor(null);
+    const el = editor.current;
+    if (!el || disabled) return;
+    const { selectionStart: from, selectionEnd: to } = el;
+    const end = from + emoji.length;
+    replaceSelection(el, { from, to, insert: emoji, selection: [end, end] });
+    markPasted();
+  };
+  const toggleFormat = () => {
+    const next = !formatOpen;
+    setFormatOpen(next);
+    try { localStorage.setItem(FORMAT_KEY, next ? "open" : "closed"); } catch { /* Use the current box's state. */ }
+    editor.current?.focus({ preventScroll: true });
+  };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (mentions.onKeyDown(e)) return;
-    if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return;
+    const composing = e.nativeEvent.isComposing || e.keyCode === 229;
+    if (composing || mentions.onKeyDown(e)) return;
+    const modified = e.metaKey || e.ctrlKey;
+    const newline = isNewline(e, expanded);
+    if (compact && !disabled && !e.altKey) {
+      const el = e.currentTarget;
+      const command = commandKey(e) && !e.shiftKey ? formatShortcut(e.key.toLowerCase()) : undefined;
+      if (command) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) applyFormat(command);
+        return;
+      }
+      if (e.key === "Enter" && newline && !modified) {
+        const edit = continueList(el.value, el.selectionStart, el.selectionEnd);
+        if (edit) {
+          e.preventDefault();
+          replaceSelection(el, edit);
+          return;
+        }
+      }
+    }
+    if (e.key !== "Enter" || newline) return;
     e.preventDefault();
     void submit();
   };
 
-  const addFiles = async (list: File[], pasted = false) => {
-    if (!list.length) return;
+  const addFiles = async (list: File[], pasted = false, editing?: { code: CodeDraft; file?: Attached }) => {
+    if (!list.length) return false;
     const key = draftKey;
-    const { added, error } = await readAttached(list, pasted);
-    if (!still(key)) return;
-    if (added.length) setFiles((now) => [...now, ...added]);
-    setError(error);
+    change(key, (s) => ({ ...s, reading: s.reading + 1 }));
+    const started = clearings;
+    const { added, error } = await readAttached(list, pasted, teamChatFiles);
+    if (started !== clearings) return false;   // the drafts were cleared meanwhile: a new account's takes nothing of the last one's
+    let saved = false;
+    const previous = editing?.file;
+    const replacement = editing && added[0] && { ...added[0], id: previous?.id ?? added[0].id, code: editing.code };
+    change(key, (s) => {
+      let files = s.files;
+      if (previous && replacement && files.includes(previous)) {
+        files = files.map((file) => file === previous ? replacement : file);
+      } else if (!previous && added.length) {
+        files = [...files, ...(replacement ? [replacement] : added)];
+      }
+      saved = files !== s.files;
+      return { ...s, reading: s.reading - 1, files };
+    });
+    if (still(key)) setError(error ?? (previous && !saved ? "This attachment changed while you were editing it." : null));
+    return saved;
   };
   const consumed = useRef<File[] | null>(null);
   useEffect(() => {
@@ -311,7 +420,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     if (typeof document.execCommand === "function" && document.execCommand("insertText", false, pasted)) return;
     const from = el.selectionStart ?? el.value.length;
     const to = el.selectionEnd ?? from;
-    caret.current = from + pasted.length;
+    caret.current = [from + pasted.length, from + pasted.length];
     onText(el.value.slice(0, from) + pasted + el.value.slice(to));
   };
   useImperativeHandle(typing, () => ({
@@ -339,7 +448,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     e.preventDefault();
     const lines = lineCount(pasted);
     const bytes = byteCount(pasted);
-    if (lines > PASTE_LINES || bytes > PASTE_BYTES) setPastes((now) => [...now, { id: ++nextChipId, text: pasted, lines, bytes }]);
+    if (!expanded && (lines > PASTE_LINES || bytes > PASTE_BYTES)) setPastes((now) => [...now, { id: ++nextChipId, text: pasted, lines, bytes }]);
     else {
       insert(pasted);
       markPasted();
@@ -385,12 +494,12 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
       style={{
         overflowY: "auto",
         resize: "none",
-        minHeight: native ? 24 : 22,
-        ...(compact ? { maxHeight: compactDraftHeight } : {}),
+        minHeight: expanded ? "min(170px, 48vh)" : native ? 24 : 22,
+        ...(compact ? { maxHeight: expanded ? "48vh" : compactDraftHeight } : {}),
         // The top line fades while there is more above it.
         ...(scrolled ? { maskImage: "linear-gradient(to bottom, transparent, #000 26px)", WebkitMaskImage: "linear-gradient(to bottom, transparent, #000 26px)" } : {}),
       }}
-      className={`block shrink bg-transparent text-ink outline-none ${dropping ? "placeholder:text-ink" : "placeholder:text-ink-3"} ${compact ? "min-w-0 flex-1" : "mt-3 w-full px-4"} ${native ? "text-[15px] leading-[24px]" : "text-sm leading-[22px]"}`}
+      className={`block shrink bg-transparent text-ink outline-none ${dropping ? "placeholder:text-ink" : "placeholder:text-ink-3"} ${expanded ? "order-first min-w-0 basis-full px-2 py-1" : compact ? "min-w-0 flex-1" : "mt-3 w-full px-4"} ${native ? "text-[15px] leading-[24px]" : "text-sm leading-[22px]"}`}
     />
   );
   const closeAdd = () => {
@@ -454,12 +563,21 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
       }}
     >
       {opened && <PastePreview paste={opened} onClose={closePreview} />}
+      {codeOpen && codeDraft && <Suspense fallback={<span role="status" className="absolute bottom-full left-0">Opening code editor…</span>}>
+        <CodeEditor initial={codeDraft.initial} onAttach={(file, code) => addFiles([file], false, { code, file: codeDraft.file })}
+          onClose={() => {
+            if (!still(draftKey) || generation !== clearings) return;
+            setCodeDraft(undefined);
+            editor.current?.focus();
+          }} />
+      </Suspense>}
       {/* Mounted before any drag, so the drop word is announced as it starts; the box's own name stays put. */}
       <span role="status" className="sr-only" data-testid="chat-drop-live">{dropping ? dropWord : ""}</span>
       {mentions.list}
       <div
+        ref={frame}
         data-testid="chat-composer"
-        style={{ maxHeight: "40vh" }}
+        style={{ maxHeight: expanded ? undefined : "40vh" }}
         className={`flex min-h-0 flex-col border bg-field transition-[border-color,box-shadow] duration-150 ${compact
           ? "rounded-[4px] border-line-strong focus-within:border-ink-2"
           // Files over the session: the box's edge says where they land, in place of its own focus edge: one firm line, no halo.
@@ -485,7 +603,13 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
             {documents.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {documents.map((f) => (
-                  <FileChip key={f.id} file={f} onRemove={() => setFiles((now) => now.filter((x) => x !== f))} />
+                  <FileChip key={f.id} file={f} onRemove={() => setFiles((now) => now.filter((x) => x !== f))}
+                    onEdit={f.code && !disabled && !codeOpen && pending === null ? () => {
+                      if (f.code) {
+                        setPreview(null);
+                        setCodeDraft({ generation, file: f, initial: { ...f.code, name: f.name } });
+                      }
+                    } : undefined} />
                 ))}
               </div>
             )}
@@ -528,8 +652,9 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
             )}
           </div>
         )}
+        {compact && (formatOpen || expanded) && <FormatBar disabled={disabled} apply={applyFormat} />}
         {compact ? (
-          <div className={`flex min-h-10 shrink-0 items-center gap-1.5 py-[5px] pr-[5px] ${attach || addSlot ? "pl-[5px]" : "pl-3"}`}>
+          <div className={`flex min-h-10 shrink-0 items-center gap-1.5 py-[5px] pr-[5px] ${expanded ? "flex-wrap" : ""} ${attach || addSlot ? "pl-[5px]" : "pl-3"}`}>
             {(attach || addSlot) && (
               <div ref={add} className="relative shrink-0">
                 <button type="button" aria-label="Add to message" aria-expanded={addOpen} disabled={disabled}
@@ -539,13 +664,32 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
                 <div hidden={!addOpen} data-popover={addOpen ? "" : undefined}
                   className="absolute bottom-full left-0 z-20 mb-2 w-max rounded-[4px] border border-line-strong bg-surface p-1 shadow-lg">
                   {attachButton}
+                  {teamChatFiles && attach && <button type="button" className={addChoice} disabled={disabled || codeOpen}
+                    onClick={() => {
+                      setAddOpen(false);
+                      setPreview(null);
+                      setCodeDraft({ generation });
+                    }}><Code size={15} aria-hidden />Code</button>}
                   {addSlot?.(addOpen, closeAdd)}
                 </div>
               </div>
             )}
             {fileInput}
             {draft}
+            {expanded && <ExpandedKeys action="send" />}
             {actions}
+            <FormatToggle open={formatOpen || expanded} disabled={disabled || expanded} toggle={toggleFormat} />
+            <ExpandToggle open={expanded} disabled={disabled} toggle={() => {
+              change(draftKey, (s) => ({ ...s, expanded: !s.expanded }));
+              editor.current?.focus({ preventScroll: true });
+            }} />
+            <button type="button" className={formatButtonClass} aria-label="Add emoji" title="Add emoji"
+              aria-haspopup="dialog" aria-expanded={!!emojiAnchor} disabled={disabled}
+              onMouseDown={(e) => e.preventDefault()} onClick={(e) => setEmojiAnchor(emojiAnchor ? null : e.currentTarget)}>
+              <Smile size={17} strokeWidth={1.75} aria-hidden />
+            </button>
+            {emojiAnchor && <EmojiPicker anchor={emojiAnchor} boundary={emojiAnchor.closest<HTMLElement>('[data-testid="thread-panel"]') ?? undefined}
+              onPick={pickEmoji} onDismiss={() => setEmojiAnchor(null)} />}
             {send}
           </div>
         ) : (
@@ -562,6 +706,9 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
         )}
       </div>
       {compact && status && <div className="min-w-0 px-3 pt-1 text-[13px]">{status}</div>}
+      {remaining <= 1024 && <p role={remaining < 0 ? "alert" : undefined} className={`px-3 pt-1 text-xs ${remaining < 0 ? "text-fail" : "text-ink-3"}`}>
+        {chatBudgetLabel(remaining)}
+      </p>}
     </div>
   );
 }
@@ -569,15 +716,21 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
 export const addChoice = "flex w-full items-center gap-2 rounded-[4px] px-2 py-1 text-sm text-ink hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ink-2 disabled:opacity-[var(--dim)]";
 
 /* Dropped, picked or pasted files read for their chips, and what to say of any that can't be. */
-export async function readAttached(list: File[], pasted = false): Promise<{ added: Attached[]; error: string | null }> {
-  const read = await Promise.allSettled(list.map(fileAttachment));
+export async function readAttached(list: File[], pasted = false, teamChat = false): Promise<{ added: Attached[]; error: string | null }> {
+  const fitted = teamChat ? await Promise.all(list.map(fitChatFile)) : list;
+  const read = await Promise.allSettled(fitted.map((file) => file && fileAttachment(file)));
   const added = read.flatMap((r, i): Attached[] => {
-    if (r.status !== "fulfilled") return [];
-    const type = list[i].type;
-    return [{ id: ++nextChipId, ...r.value, bytes: list[i].size, image: type.startsWith("image/") ? `data:${type};base64,${r.value.data_base64}` : null, pasted }];
+    const file = fitted[i];
+    if (r.status !== "fulfilled" || !r.value || !file) return [];
+    const image = teamChat ? isChatImage(file.type) : file.type.startsWith("image/");
+    return [{ id: ++nextChipId, ...r.value, bytes: file.size, image: image ? `data:${file.type};base64,${r.value.data_base64}` : null, pasted }];
   });
   const unread = list.filter((_, i) => read[i].status === "rejected").map((f) => f.name);
-  return { added, error: unread.length ? `Couldn't read ${unread.join(", ")}.` : null };
+  const oversized = list.filter((_, i) => fitted[i] === null).map((f) => f.name);
+  return { added, error: [
+    oversized.length ? `Files must be 8 MB or smaller: ${oversized.join(", ")}.` : "",
+    unread.length ? `Couldn't read ${unread.join(", ")}.` : "",
+  ].filter(Boolean).join(" ") || null };
 }
 
 /* The files a paste is of, none when it is text. */
@@ -589,7 +742,7 @@ export function pastedFiles(data: DataTransfer): File[] {
 }
 
 /* A file waiting for Send: its name, or for an image its thumbnail, pixel size and weight. */
-export function FileChip({ file, onRemove, locked = false }: { file: Attached; onRemove(): void; locked?: boolean }) {
+export function FileChip({ file, onRemove, onEdit, locked = false }: { file: Attached; onRemove(): void; onEdit?(): void; locked?: boolean }) {
   const [pixels, setPixels] = useState<string | null>(null);
   return (
     <span data-testid="attachment-chip" className={`${chipClass} border-line-strong ${file.image ? "h-8" : ""}`}>
@@ -599,6 +752,13 @@ export function FileChip({ file, onRemove, locked = false }: { file: Attached; o
           <span className="truncate text-[13px] font-semibold">{file.pasted ? "Pasted screenshot" : file.name}</span>
           <span className="shrink-0 font-mono text-ink-3">{pixels ? `${pixels} · ` : ""}{sized(file.bytes)}</span>
         </>
+      ) : file.code ? (
+        <button type="button" disabled={!onEdit} onClick={onEdit}
+          className="inline-flex min-w-0 items-center gap-2 rounded-sm focus-visible:outline-2 focus-visible:outline-ink-2">
+          <Code size={14} className="shrink-0 text-ink-2" />
+          <span className="truncate font-mono">{file.name}</span>
+          <span className="shrink-0 text-ink-3">{plural(lineCount(file.code.text), "line")}</span>
+        </button>
       ) : (
         <>
           <FileIcon size={14} className="shrink-0 text-ink-2" />

@@ -18,6 +18,7 @@
    when brindle could give back over 5 GB of disk, to Settings › Storage. */
 
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useTimeFormat } from "../../lib/timeFormat";
 import { PageOnTop } from "../../lib/inFront";
 import type { DaemonClient } from "../../api/client";
 import { openExternal, type OpenUrl } from "../../api/open";
@@ -90,6 +91,7 @@ function KeyHints() {
 }
 
 export function InboxScreen({ client, refresh, onOpen, onNavigate, session = null, workRequest, visit, onShowAll, onOpenRule, appUpdates, openUrl = openExternal }: InboxScreenProps) {
+  useTimeFormat();
   const updateStatus = useAppState((s) => s.appUpdate);
   // The app's own item belongs to no session: shown on the whole Inbox only.
   const update = session === null && appUpdates ? appUpdateItem(updateStatus) : null;

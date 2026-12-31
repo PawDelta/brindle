@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
+from conftest import AMBIENT_BRINDLE_ENV
 from typer.testing import CliRunner
 
 from brindle import agents, config, identity_lock, keystore, rewind, signin_pause, tasks, view, workspaces
@@ -59,6 +60,8 @@ def worker(db, ws, agent_id="w1", *, recorded=ACME, status="processing", parent=
 def test_a_thread_that_outlives_its_test_never_finds_the_persons_own_login(monkeypatch):
     """One did, and the next test ran with their real team's licence."""
     monkeypatch.undo()      # what a test's end does while such a thread still runs
+    for name in AMBIENT_BRINDLE_ENV:        # ... and then the next test's start
+        monkeypatch.delenv(name, raising=False)
     assert config.brindle_home() != Path.home() / ".brindle"
     assert keystore.backend_name() == "file"
 

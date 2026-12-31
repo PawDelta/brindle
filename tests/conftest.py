@@ -229,8 +229,8 @@ AMBIENT_BRINDLE_ENV = (
     "BRINDLE_AIRGAP",
     "BRINDLE_SESSION_DAYS",
     # credential selection and the Pro account
-    "BRINDLE_PRO_TOKEN", "BRINDLE_PRO_DEV", "BRINDLE_PRO_BASE_URL",
-    "BRINDLE_PRO_CREDENTIAL_STORE", "BRINDLE_CODEX_AUTH",
+    # (not BRINDLE_PRO_CREDENTIAL_STORE: unset even for a moment, a leftover thread reads the real keychain)
+    "BRINDLE_PRO_TOKEN", "BRINDLE_PRO_DEV", "BRINDLE_PRO_BASE_URL", "BRINDLE_CODEX_AUTH",
     # identity of the agent (and its workspace) that launched this run
     "BRINDLE_AGENT_ID", "BRINDLE_WORKSPACE_ID", "BRINDLE_WORKSPACE_NAME",
     "BRINDLE_WORKSPACE_PATH", "BRINDLE_ROOT_PATH", "BRINDLE_BRANCH", "BRINDLE_BASE_BRANCH",

@@ -1775,7 +1775,8 @@ def test_c2_partial_read_keeps_mentions_until_the_head(db, monkeypatch):
 
 @pytest.mark.variant("your own messages and edits from another computer marked a read conversation unread")
 def test_c2_unread_messages_counts_what_someone_else_said_and_did_not_take_back(db, monkeypatch):
-    signed_in(monkeypatch, MarksApi(convs={"d_jon": []}))
+    api = MarksApi(convs={"d_jon": []})
+    signed_in(monkeypatch, api)
     jon = {"kind": "person", "sub": "usr_jon"}
     client = TestClient(Starlette(routes=CHAT_ROUTES))
 
@@ -1802,6 +1803,14 @@ def test_c2_unread_messages_counts_what_someone_else_said_and_did_not_take_back(
         assert row()["unread"] is False
     synced(db, "d_jon", [{"t": "thread", "seq": 9, "at": 9, "by": jon, "root": 5, "thread_seq": 2}])
     assert row()["unread"] is True
+
+    client.put("/v1/chat/conversations/d_jon/read", json={"seq": 9}).raise_for_status()
+    chat_cache.set_person(db, api.org, "features", ["reactions"])
+    incoming = {"t": "message", "seq": 10, "at": 10, "by": jon, "text": "new while the link is down"}
+    api.log["d_jon"].append(incoming)
+    chat_cache.note_head(db, api.org, "d_jon", incoming["seq"])
+    pending = row()
+    assert (pending["behind"], pending["unread"], pending["unread_messages"]) == (True, True, 0)
 
 
 @pytest.mark.parametrize(("rule", "unread"), [

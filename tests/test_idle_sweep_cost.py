@@ -68,6 +68,7 @@ def test_clients_share_liveness_read_and_keep_repo_filters(monkeypatch, tmp_path
     assert feeds[1].tick(3 * LIVENESS_SECONDS) == []
 
 
+@pytest.mark.variant("each idle sweep once reread a finished checkout's Git pointers and history; other tests cover its lines, not its reads")
 def test_finished_checkout_sweep_reuses_status_until_branch_moves(monkeypatch, tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()

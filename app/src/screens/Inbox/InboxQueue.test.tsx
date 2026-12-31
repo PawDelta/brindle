@@ -5,6 +5,7 @@ import { DaemonClient, DaemonError } from "../../api/client";
 import { scopesFor } from "../../api/permissions";
 import type { AskGroupDTO, InboxItemDTO, SessionDTO, SharedDesignDTO } from "../../api/schema";
 import { Sidebar } from "../../components/Sidebar";
+import { setTimeFormat } from "../../lib/timeFormat";
 import { sidebarWaitingCount } from "../../store/appUpdates";
 import { createAppStore, type AppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
@@ -18,7 +19,7 @@ import { InboxScreen } from "./InboxScreen";
 import { itemKey } from "./items";
 import { watchInbox } from "./notify";
 import { QuietThreads } from "./QuietThreads";
-import { resetTriage } from "./queue";
+import { laterTimes, resetTriage } from "./queue";
 
 afterEach(() => {
   cleanup();
@@ -811,6 +812,13 @@ describe("the Inbox queue", () => {
     view();
     const done = await screen.findByTestId("done-today");
     expect(within(done).getAllByTestId("done-entry").map((d) => [d.dataset.key, d.dataset.what])).toEqual([[expect.stringContaining("review_requested"), "Done"]]);
+    // Its time, and the ones Later offers, follow the time format while the Inbox is open.
+    const times = () => [within(done).getByTestId("done-entry").querySelector(".at")!.textContent, laterTimes()[0].time];
+    onTestFinished(() => act(() => setTimeFormat("system")));
+    act(() => setTimeFormat("12-hour"));
+    expect(times()).toEqual([expect.stringMatching(/[ap]\.?m/i), expect.stringMatching(/[ap]\.?m/i)]);
+    act(() => setTimeFormat("24-hour"));
+    expect(times()).toEqual([expect.stringMatching(/^\d\d:\d\d$/), expect.stringMatching(/^\d\d:\d\d$/)]);
   });
 
   it("lets a person without an account reach the last of 30 local items", async () => {
@@ -1114,12 +1122,12 @@ describe("the Inbox queue", () => {
       kind, reason: "said", inbox_group: group, item_key: key, read: false, excerpt: "the cache is warm",
       chat: { key, org: "o_acme", conv: "c_general", conv_name: "general", seq: 4, sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person", ...fields },
     });
-    const mentionItem = { ...chat("chat_mention", "chat:c_general:4"), excerpt: "@sam, look at sam@example.org" };
+    const mentionItem = { ...chat("chat_mention", "chat:c_general:4"), excerpt: "@sam, **look**:\n~~~\n**kept**\n~~~" };
     const dmItem = chat("chat_direct", "chat-dm:c_dm", { conv: "c_dm", conv_name: null });
     const shownItems = [
       chat("chat_thread_reply", "chat-thread:c_general:2", { root: 2, thread_seq: 3 }),
       chat("chat_answer", "chat:c_general:6", { seq: 6 }),
-      { ...chat("chat_told", "chat:c_general:7", { seq: 7 }), excerpt: "@sam, look at sam@example.org" },
+      { ...chat("chat_told", "chat:c_general:7", { seq: 7 }), excerpt: "@sam, look at sam@example.org and `@code`" },
       chat("chat_question", "chat:c_general:8", { seq: 8, waiting: true }, "needs_you"),
       chat("chat_work_request", "chat-req:r_9", { waiting: true, request: "r_9", sender: { kind: "agent", sub: "a_1", handle: "planner-bot" }, sender_kind: "agent" }, "needs_you"),
       chat("permission", "chat-perm:s_1:p_2", { waiting: true, session: "s_1", id: "p_2", sender: { kind: "supervisor", sub: "u_me" }, sender_kind: "own_supervisor" }, "needs_you"),
@@ -1142,6 +1150,7 @@ describe("the Inbox queue", () => {
     expect(notify.mock.calls.map(([, , link]) => link)).toEqual([
       "brindle://chat/o_acme/c_general?seq=4", "brindle://chat/o_acme/c_dm?seq=4",
     ]);
+    expect(notify.mock.calls[0][1]).toMatch(/@sam, look:\s+\*\*kept\*\*/);   // code keeps its own characters
     expect(counts.at(-1)).toBe(items.length);
     expect(document.querySelectorAll("[data-testid=chat-row]")).toHaveLength(shownItems.length);
     const chatRow = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="chat-row"][data-kind="${kind}"]`)!;
@@ -1245,7 +1254,7 @@ describe("the Inbox queue", () => {
     let hold = false;
     const chatPrefs = vi.fn(async () => { followed = [2]; return { conv: "c_general" }; });
     const chatThreads = async () => {
-      const threads = followed.map((root) => ({ conv: "c_general", conv_name: "general", root, excerpt: "quiet", replies: 0 }));
+      const threads = followed.map((root) => ({ conv: "c_general", conv_name: "general", root, excerpt: "<u>See</u> [notes](https://example.com)", replies: 0 }));
       if (hold) { hold = false; await new Promise<void>((done) => { late = done; }); }
       return { threads };
     };
@@ -1258,6 +1267,7 @@ describe("the Inbox queue", () => {
     expect([...group.querySelectorAll<HTMLElement>("[data-key]")].map((r) => r.dataset.key)).toEqual(["c_general:9"]);   // 2 is in the rows above
     expandThreads();
     const summary = within(group).getByTestId("row-summary");
+    expect(summary.textContent).toContain("See notes");
     summary.focus();
     fireEvent.click(summary);
     fireEvent.keyDown(summary, { key: "Enter" });

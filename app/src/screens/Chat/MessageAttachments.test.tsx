@@ -4,7 +4,7 @@ import type { DaemonClient } from "../../api/client";
 import type { ChatPostDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
-import { MessageAttachments } from "./MessageAttachments";
+import { hasFileNamesAsBody, MessageAttachments } from "./MessageAttachments";
 import { ChatPeopleProvider } from "./people";
 
 afterEach(() => {
@@ -41,6 +41,27 @@ it("download_actor cancels the download and ignores a late blob after signout", 
   await act(async () => { resolve(new Blob(["private"])); });
   expect(save).not.toHaveBeenCalled();
   expect(cancelled).toBe(true);
+});
+
+it("keeps the file line and download when the preview cannot be decoded", async () => {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: { on: true, org: "org", me: { sub: "one" }, conversations: [] } });
+  const revoked: string[] = [];
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL() { return "blob:invalid"; }
+    static revokeObjectURL(url: string) { revoked.push(url); }
+  });
+  const client = { chatFileBytes: async () => new Blob(["invalid image"]) } as unknown as DaemonClient;
+  const save = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const message = { files: [{ file: "broken", name: "broken.png", type: "image/png" }] } as ChatPostDTO;
+  render(<StoreContext.Provider value={store}>
+    <MessageAttachments message={message} client={client} navigate={() => undefined} />
+  </StoreContext.Provider>);
+  fireEvent.error(await screen.findByRole("img", { name: "broken.png" }));
+  expect(screen.queryByRole("img", { name: "broken.png" })).toBeNull();
+  expect(revoked).toEqual(["blob:invalid"]);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Download broken.png" })); });
+  expect(save).toHaveBeenCalledOnce();
 });
 
 function docCards() {
@@ -150,6 +171,13 @@ it.each([
   </StoreContext.Provider>); });
   expect(screen.getAllByTestId("chat-library-card").map((c) => c.dataset.access)).toEqual(["open", "open"]);
   expect([chatLibraryLinksMany.mock.calls.length, chatLibraryLinks.mock.calls.length]).toEqual([1, batches ? 0 : 1]);
+});
+
+it("keeps a body of file names when its masking note only counts the files", () => {
+  const files = [{ file: "f1", name: "a.txt" }, { file: "f2", name: "b.txt" }];
+  const body = (which: string) => hasFileNamesAsBody({ files,
+    text: `a.txt\nb.txt\n\n(${which}: secrets were masked before upload)` } as ChatPostDTO);
+  expect([body("b.txt"), body("2 of the files")]).toEqual([true, false]);
 });
 
 it("marks the files the message says were masked, and no other", () => {

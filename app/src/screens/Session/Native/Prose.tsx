@@ -1,18 +1,20 @@
 /* What an agent or a person said, as Markdown at the drawn view's reading size
    (15/24, paragraphs 12px apart). The grammar is the Library's (Knowledge/Markdown):
-   React elements only, raw HTML stays text, images and links are never fetched or followed. */
+   React elements only. Chat opts into underline and links opened outside the app. */
 
-import type { ReactNode } from "react";
-import { BULLET, FENCE, HEADING, NUMBERED, RULE, inline } from "../../Knowledge/Markdown";
+import { Fragment, type ReactNode } from "react";
+import { BULLET, FENCE, HEADING, NUMBERED, RULE, fenceEnd, inline } from "../../Knowledge/Markdown";
 
 /* Inline code sits with 15px prose at 13px, on a 4px radius. */
 export const code = "rounded-[4px] bg-[color-mix(in_srgb,var(--surface-2)_80%,transparent)] px-1 py-px font-mono text-[13px] text-ink";
 
-export function Prose({ text, tail, renderText, compact = false }: {
+export function Prose({ text, tail, renderText, renderCode, compact = false, openChatLink }: {
   text: string;
   tail?: ReactNode;
   renderText?(text: string, key: string): ReactNode;
+  renderCode?(text: string, language: string, key: string): ReactNode;
   compact?: boolean;
+  openChatLink?(href: string): void;
 }) {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   let end = lines.length;
@@ -20,19 +22,23 @@ export function Prose({ text, tail, renderText, compact = false }: {
   const blocks: ReactNode[] = [];
   let i = 0;
   const key = () => `b${blocks.length}`;
-  const span = (text: string, key: string, atEnd: boolean) => inline(text, key, code, !!tail && atEnd, renderText);
+  const span = (text: string, key: string, atEnd: boolean) => inline(text, key, code, !!tail && atEnd,
+    openChatLink ? (plain, k) => plain.split("\n").map((line, i) => (
+      <Fragment key={`${k}.${i}`}>{i > 0 && <br />}{renderText ? renderText(line, `${k}.${i}`) : line}</Fragment>
+    )) : renderText, openChatLink);
+  const separator = openChatLink ? "\n" : " ";
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) {
       i++;
       continue;
     }
-    const fence = FENCE.exec(line);
-    if (fence) {
-      const body: string[] = [];
-      for (i++; i < lines.length && !lines[i].trim().startsWith(fence[1]); i++) body.push(lines[i]);
-      i++;
+    const closes = fenceEnd(lines, i);
+    if (closes !== undefined) {
+      const body = lines.slice(i + 1, closes);
+      i = closes + 1;
       blocks.push(
+        renderCode?.(body.join("\n"), line.trim().replace(/^(`+|~+)/, "").trim().split(/\s+/)[0], key()) ??
         <pre key={key()} className="overflow-x-auto rounded-ctl bg-field px-3 py-2 font-mono text-[12.5px] leading-[20px] text-ink">
           {body.join("\n")}
         </pre>,
@@ -68,7 +74,7 @@ export function Prose({ text, tail, renderText, compact = false }: {
     if (line.trimStart().startsWith(">")) {
       const quoted: string[] = [];
       for (; i < lines.length && lines[i].trimStart().startsWith(">"); i++) quoted.push(lines[i].trimStart().replace(/^>\s?/, ""));
-      blocks.push(<blockquote key={key()} className="border-l-2 border-line-strong pl-3 text-ink-2">{span(quoted.join(" "), key(), i === end)}</blockquote>);
+      blocks.push(<blockquote key={key()} className="border-l-2 border-line-strong pl-3 text-ink-2">{span(quoted.join(separator), key(), i === end)}</blockquote>);
       continue;
     }
     const para: string[] = [];
@@ -76,9 +82,17 @@ export function Prose({ text, tail, renderText, compact = false }: {
     if (para.length === 0) para.push(lines[i++].trim());
     // The caret of a reply still arriving sits at the end of its last paragraph.
     const last = i === end;
-    blocks.push(<p key={key()}>{span(para.join(" "), key(), last)}{last && tail}</p>);
+    blocks.push(<p key={key()}>{span(para.join(separator), key(), last)}{last && tail}</p>);
     if (last) tail = undefined;
   }
   if (tail) blocks.push(<p key="tail">{tail}</p>);
   return <div className={`flex flex-col text-ink ${compact ? "gap-1.5 text-sm leading-[21px] [overflow-wrap:anywhere]" : "gap-3 text-[15px] leading-[24px]"}`}>{blocks}</div>;
+}
+
+/* The parts of a chat message shown as text, one a line: where its @names are. Read from the drawing itself, so
+   that nobody is notified by code, an address or a name the message doesn't show as one. */
+export function chatMentionText(text: string): string {
+  const shown: string[] = [];
+  Prose({ text, compact: true, openChatLink: () => {}, renderText: (part) => { shown.push(part); return part; } });
+  return shown.join("\n");
 }

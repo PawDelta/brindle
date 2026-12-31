@@ -67,6 +67,8 @@ DYNAMIC_IMPORTS = {
     pytest.param("infer", PYTEST,
                  {"app/package-lock.json": "{}\n", "app/src-tauri/Cargo.lock": "x\n", "app/x.tsx": "x\n"}, [],
                  marks=pytest.mark.variant("an app-only branch adding an npm or cargo package once ran every Python test")),
+    pytest.param("infer", PYTEST, {"rust/Cargo.lock": "x\n"}, [PYTEST],
+                 marks=pytest.mark.variant("a Python package's own Rust extension: its lockfile was taken for an app's")),
     ("infer", PYTEST, {".brindle/rules/learned.md": "- a rule\n"}, []),   # rules and notes change no test
     ("infer", PYTEST, {".brindle/config.json": json.dumps({"checks": [PYTEST, "true"]})}, [PYTEST]),   # the checks did
     ("cap", PYTEST, {"src/pkg/mod.py": MOD.replace("return 1", "return 3"), **OTHER},
@@ -77,7 +79,7 @@ DYNAMIC_IMPORTS = {
                      "A package module nothing imports must fail closed to the full suite, not run no tests")),
 ], ids=["deleted-function", "lookup-failed", "fallback-unmapped",
         "import-fromlist", "import-dynamic-fromlist", "import-relative-level", "import-dynamic-level", "quoted-name",
-        "script", "infer-selects", "empty-diff", "non-python-only", "lockfile", "app-lockfiles", "brindle-rules", "brindle-checks",
+        "script", "infer-selects", "empty-diff", "non-python-only", "lockfile", "app-lockfiles", "rust-extension", "brindle-rules", "brindle-checks",
         "cap", "cap-empty", "no-importers"])
 def test_scoped_checks(db, repo, tmp_path, monkeypatch, where, cmd, changes, ran):
     config = {"checks": [cmd], "scoped_checks": "off" if where == "off" else "infer"}
@@ -89,7 +91,7 @@ def test_scoped_checks(db, repo, tmp_path, monkeypatch, where, cmd, changes, ran
             write(repo, {"tests/test_mod.py": "def test_m(): pass\n", "tests/test_mod_extra.py": "def test_e(): pass\n"})
     write(repo, {".brindle/config.json": json.dumps(config), "src/pkg/mod.py": MOD, "docs/guide.md": "doc\n",
                  "src/pkg/__init__.py": "", "src/pkg/pro/__init__.py": "",
-                 "app/src/view.ts": "export const v = 1\n", "tests/conftest.py": "X = 1\n",
+                 "app/src/view.ts": "export const v = 1\n", "app/package.json": "{}\n", "tests/conftest.py": "X = 1\n",
                  "tests/test_direct.py": "import pkg.pro.status\n__import__('pkg.pro.status')\n",
                  "tests/test_from.py": "from pkg.pro import status\n",
                  "tests/test_member.py": "from pkg.pro.status import X\n",
