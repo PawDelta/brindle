@@ -2075,16 +2075,23 @@ def _replied_question(db: DB, root_id: str) -> dict | None:
     return json.loads(value) if value else None
 
 
-def reopen_question(db: DB, root_id: str, ref: str) -> tuple[str, str | None] | None:
-    """Ask question ``ref`` again if only the person's typing closed it, and return
-    its new binding (inbox_question). ``user_spoke`` takes whatever they type as
-    their reply, but "visualize please" is no answer: the agent showing them that
-    same question says so. None once it was answered, dismissed or replaced."""
+def linked_question(db: DB, root_id: str, ref: str) -> tuple[str, str | None] | None:
+    """The binding (inbox_question) of question ``ref``, asked again if only the
+    person's typing closed it. ``user_spoke`` takes whatever they type as their
+    reply, but "visualize please" is no answer: the agent showing them that same
+    question says so. The question keeps the references it had before (``refs``),
+    the only ones its agent knows. None once it was answered, dismissed or replaced."""
+    def named(occurrence: str, memory: dict) -> bool:
+        return ref in [f"{root_id}:{o}" for o in (occurrence, *memory.get("refs", ()))]
+
+    if current := inbox_question(db, root_id):
+        return (inbox_question(db, root_id, asked_only=True)
+                if named(current[0], _question_memory(db, root_id, current[0])) else None)
     replied = _replied_question(db, root_id)
-    if (not replied or ref != f"{root_id}:{replied['occurrence']}" or not replied["question"]
-            or inbox_question(db, root_id) is not None):
+    if not replied or not replied["question"] or not named(replied["occurrence"], replied["memory"]):
         return None
-    need_user(db, root_id, replied["question"], ask=True, asked_by=replied["asked_by"], memory=replied["memory"])
+    memory = {**replied["memory"], "refs": [*replied["memory"].get("refs", ()), replied["occurrence"]]}
+    need_user(db, root_id, replied["question"], ask=True, asked_by=replied["asked_by"], memory=memory)
     return inbox_question(db, root_id, asked_only=True)
 
 

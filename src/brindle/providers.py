@@ -203,6 +203,26 @@ def _codex_config(home: str | None = None) -> dict:
         return {}
 
 
+def _codex_layer_file(home: str, agent_id: str) -> Path:
+    return Path(home) / f"brindle-{agent_id}.config.toml"
+
+
+def _codex_instructions_layer(ctx: LaunchContext, text: str) -> list[str] | None:
+    """Flags that load ``text`` as Codex's developer instructions from a config file of
+    the agent's own, for a command line that can't hold it. None when this Codex has no
+    such files (``--profile`` named a table in config.toml before)."""
+    from brindle import private_file, spawn
+
+    try:
+        if "config.toml on top of" not in " ".join(spawn.read([codex_binary(), "--help"], timeout=15).stdout.split()):
+            return None
+        path = _codex_layer_file((ctx.profile.env or {}).get("CODEX_HOME") or codex_home(), ctx.agent_id)
+        private_file.write_text(path, f"developer_instructions = {json.dumps(text, ensure_ascii=False)}\n")
+    except Exception:  # noqa: BLE001 - the caller has another way to deliver them
+        return None
+    return ["--profile", path.name.removesuffix(".config.toml")]
+
+
 def _active_codex_profile(config: dict) -> dict:
     profiles = config.get("profiles")
     name = config.get("profile")
@@ -213,8 +233,21 @@ def _active_codex_profile(config: dict) -> dict:
 def _codex_own_instructions(ctx: LaunchContext) -> str | None:
     """The ``developer_instructions`` the person configured for Codex in ``ctx``'s
     folder: the project's, else their active profile's, else their config's."""
-    user = _codex_config((ctx.profile.env or {}).get("CODEX_HOME"))
-    project = _codex_config(os.path.join(ctx.cwd, ".codex")) if ctx.cwd else {}
+    from brindle import codex_hook
+
+    home = (ctx.profile.env or {}).get("CODEX_HOME") or codex_home()
+    user = _codex_config(home)
+    project: dict = {}
+    if ctx.cwd and _codex_config(os.path.join(ctx.cwd, ".codex")).get("developer_instructions"):
+        # Codex ignores the settings of a project the person doesn't trust, so it says what applies.
+        try:
+            server = codex_hook._AppServer(codex_binary(), [], cwd=ctx.cwd, env={**os.environ, "CODEX_HOME": home})
+            try:
+                project = server.call("config/read", {"includeLayers": False, "cwd": ctx.cwd})["config"]
+            finally:
+                server.close()
+        except Exception:  # noqa: BLE001 - Codex can't say: trust isn't known, so the project's stay out
+            project = {}
     for config in (project, _active_codex_profile(user), user):
         own = config.get("developer_instructions")
         if isinstance(own, str) and own.strip():
@@ -3716,11 +3749,14 @@ class Codex(Provider):
             # Room for the task, or the pointer to its file, and the read grants added below.
             if (pidctl.WINDOWS and ctx.mode != "doc_question"
                     and not _fits_windows(ctx.agent_id, [*instructed(standing), "x" * 2000])):
-                path = _system_prompt_file(ctx.agent_id, standing)
-                argv = readable(instructed(
-                    "Your standing instructions are in the file below: they were too long for Windows' command "
-                    "line. Read all of it before anything else, and again whenever the conversation has been "
-                    f"compacted. They apply for the whole session.\n\n{path}"), path)
+                if layer := _codex_instructions_layer(ctx, standing):
+                    argv = [argv[0], *layer, *argv[1:]]
+                else:
+                    path = _system_prompt_file(ctx.agent_id, standing)
+                    argv = readable(instructed(
+                        "Your standing instructions are in the file below: they were too long for Windows' command "
+                        "line. Read all of it before anything else, and again whenever the conversation has been "
+                        f"compacted. They apply for the whole session.\n\n{path}"), path)
             else:
                 argv = instructed(standing)
 

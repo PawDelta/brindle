@@ -51,7 +51,7 @@ def test_copilot_launch_and_turn_delivery(launch, monkeypatch, capsys):
     agent = Agent("agent", "workspace", "copilot", "copilot", None, "assign", "processing", "", None, 0)
     db.add_agent(agent)
     startup = tool.spec.hook_main(db, agent.id, "copilot-sessionStart", '{"sessionId":"s"}')
-    assert startup is None
+    assert launch.profile.prompt in startup["additionalContext"]
     db.enqueue(agent.id, "Check the queue", None)
     monkeypatch.setattr(cli, "DB", lambda: db)
     monkeypatch.setattr(cli.sys, "stdin", io.StringIO('{"sessionId":"s","stop_hook_active":false}'))

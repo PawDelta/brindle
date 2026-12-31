@@ -452,7 +452,13 @@ def test_question_ref_still_links_after_the_person_asks_to_see_the_question(db, 
 
     assert db.get_autopilot(boss.id).question == "Which flow?"      # open again, in the visual only
     assert [i.kind for i in inbox.items(db, None, panes={}) if i.root_id == boss.id] == ["visual"]
-    visuals.answer(db, v["id"], 1, "A")
+    # The agent only knows the first reference: for a retry whose reply was lost, and after more typing.
+    again = visuals.publish(db, boss, "Release flow", "<p>flow</p>", "Which flow?", OPTIONS, question_ref=ref,
+                            asked="visualize please")
+    assert (again["id"], again["rev"]) == (v["id"], 1)
+    autopilot.user_spoke(db, boss, "make it bigger", complete=True)
+    visuals.publish(db, boss, "Release flow", "<p>bigger</p>", "Which flow?", OPTIONS, visual_id=v["id"], question_ref=ref)
+    visuals.answer(db, v["id"], 2, "A")
     with pytest.raises(ServiceError, match="no longer available"):      # really answered: stays closed
         visuals.publish(db, boss, "Release flow", "<p>again</p>", "Which flow?", OPTIONS, question_ref=ref,
                         asked="visualize please")

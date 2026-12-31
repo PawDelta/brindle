@@ -482,11 +482,7 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
             raise ServiceError("invalid", "question_ref requires a choice visual", 400)
         binding = None
         if question_ref is not None:
-            binding = autopilot.inbox_question(db, root.id, asked_only=True)
-            if binding is not None and question_ref != f"{root.id}:{binding[0]}":
-                binding = None
-            elif binding is None:
-                binding = autopilot.reopen_question(db, root.id, question_ref)
+            binding = autopilot.linked_question(db, root.id, question_ref)
             if (binding is None
                     or (binding[1] is not None and not supervisor and caller.id != binding[1])):
                 raise ServiceError("conflict", "that question is no longer available to link to this visual", 409)
