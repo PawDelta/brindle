@@ -863,7 +863,10 @@ def test_caller_probe_can_finish_after_five_seconds(monkeypatch):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("missing_pid", [False, pytest.param(True, marks=pytest.mark.variant("an unresolved split pane must fail the caller check closed"))])
+@pytest.mark.parametrize("missing_pid", [
+    pytest.param(False, marks=pytest.mark.variant("one tmux listing resolves both window and pane targets, including splits")),
+    pytest.param(True, marks=pytest.mark.variant("an unresolved split pane must fail the caller check closed")),
+])
 def test_agent_panes_batches_owned_windows(monkeypatch, missing_pid):
     monkeypatch.setattr(tmux, "current_server", lambda: None)
     db = DB(":memory:")
