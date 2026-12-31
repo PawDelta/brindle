@@ -42,8 +42,8 @@ import json
 import math
 import os
 import re
-import selectors
 import ssl
+import selectors
 import subprocess
 import sys
 import threading
@@ -115,6 +115,7 @@ _FAILURES = {
     "platform": "Bounded discovery requires macOS, Linux or Windows; verify the model in the provider's console.",
     "failed": "Could not read a complete model catalog; check the CLI installation, login or endpoint and retry.",
     "unreachable": "Nothing answered at the model endpoint; check that its server is running.",
+    "connection_refused": "Nothing answered at the model endpoint; check that its server is running.",
 }
 
 
@@ -224,7 +225,9 @@ class ModelAvailabilityChecker:
             except (TimeoutError, subprocess.TimeoutExpired):
                 result = Availability("unverified", _FAILURES["timeout"], "timeout")
             except _DiscoveryError as exc:
-                name = str(exc) if str(exc) in _FAILURES else "failed"
+                name = "unreachable" if str(exc) == "connection_refused" else str(exc)
+                if name not in _FAILURES:
+                    name = "failed"
                 result = Availability("unverified", _FAILURES[name], name)
             except Exception:  # Discovery must not break provisioning, nor echo secrets from errors.
                 result = Availability("unverified", _FAILURES["failed"])
@@ -278,10 +281,10 @@ def reportable_models(signed_in: list[str]) -> dict[str, list[str]] | None:
         try:
             catalog = _isolated_discovery(request, PROVISIONING_TIMEOUT)
         except Exception as exc:  # A provider's catalog must never break entitlement refresh.
-            # A conventional port with no answer and no CLI is optional. A saved
+            # A conventional port that refused the connection and has no CLI is optional. A saved
             # address is still checked separately and can make the result inconclusive.
             if (name == "ollama" and not legacy_ollama and isinstance(exc, _DiscoveryError)
-                    and exc.args == ("unreachable",)):
+                    and exc.args == ("connection_refused",)):
                 continue
             empty_snapshot = False
             continue
@@ -702,7 +705,13 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 
 
 def _get_json(url: str, headers: Mapping[str, str], timeout: float) -> dict:
-    opener = urllib.request.build_opener(_NoRedirects())
+    try:
+        loopback = ipaddress.ip_address(urllib.parse.urlsplit(url).hostname or "").is_loopback
+    except ValueError:
+        loopback = False
+    # For literal loopback addresses, a refusal must come from the endpoint, not a proxy.
+    handlers = [urllib.request.ProxyHandler({})] if loopback else []
+    opener = urllib.request.build_opener(*handlers, _NoRedirects())
     try:
         with opener.open(urllib.request.Request(url, headers=dict(headers), method="GET"),
                          timeout=timeout) as response:
@@ -710,7 +719,8 @@ def _get_json(url: str, headers: Mapping[str, str], timeout: float) -> dict:
     except urllib.error.HTTPError as exc:
         raise _DiscoveryError("auth" if exc.code in (401, 403) else "failed") from None
     except urllib.error.URLError as exc:
-        # A TLS failure means something is there; any other, that nothing answered.
+        if loopback and isinstance(exc.reason, ConnectionRefusedError):
+            raise _DiscoveryError("connection_refused") from None
         raise _DiscoveryError("failed" if isinstance(exc.reason, ssl.SSLError) else "unreachable") from None
     if len(body) > MAX_BYTES:
         raise _DiscoveryError("failed")

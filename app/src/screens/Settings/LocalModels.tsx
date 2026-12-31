@@ -200,7 +200,6 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
   const fileId = models?.models.find((m) => m.name === "custom-gguf")?.file_id ?? null;
   const state = unreadable ? "Couldn't check" : !status || !models ? "Checking…" : status.refusal ? ({ disabled: "Turned off", policy: "Not allowed", unsupported: "Not available on this computer", settings: "Couldn't check" }[status.refusal.code] ?? "Unavailable") : runningModels.length ? "Running" : runningJob ? jobText(runningJob) : startingModel ? "Starting" : status.running ? "Running" : job?.state === "failed" && job.kind === "download" ? "Download stopped" : there ? "Not running" : "No models yet";
   const summary = runningJob ? `${runningJob.model} · ${jobText(runningJob)}${runningJob.total ? ` · ${gb(runningJob.received ?? 0)} of ${gb(runningJob.total)}` : ""}` : job?.state === "failed" ? job.reason ?? job.code : startingModel ? `${startingModel.name} · loading into memory` : runningModels.length ? `${modelCount(runningModels.length)} running${usedMemory != null ? ` · ${gb(usedMemory)} memory` : ""}` : countOnDisk ? `${modelCount(countOnDisk)} on disk` : "brindle's own runtime downloads and runs models on this computer.";
-  const ownServersBlocked = sourceBlocked(policy, "local-server");
   return <section id="local-models" className="flex flex-col gap-s1" data-testid="local-models">
     <header className="flex flex-wrap items-baseline gap-x-s2"><h2 className={h2}>Local models</h2><span className="text-xs text-ink-3">Runtimes on this computer, and the tasks that use them.</span></header>
     {policy?.applies && <PolicySummary policy={policy} />}
@@ -243,8 +242,8 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
           {settingsOpen && configurable && settings && <>{status?.overrides && Object.keys(status.overrides).length > 0 && <p className="text-xs text-ink-3">This project overrides: {Object.entries(status.overrides).map(([key, value]) => `${key}: ${String(value)}`).join(", ")}.</p>}<RuntimeSettings settings={settings} busy={!!busy} client={client} run={run} engine={status?.engine} /></>}
         </>}
       </RuntimeRow>
-      {servers?.map((server) => <ServerRow key={`discovered:${server.base_url}`} client={client} server={server} saved={saved} repo={repo} reload={reload} blockedByOrg={ownServersBlocked} />)}
-      {savedServers.map((server) => <ServerRow key={`saved:${server.base_url}`} client={client} server={server} saved={saved} repo={repo} reload={reload} remote />)}
+      {servers?.map((server) => <ServerRow key={`discovered:${server.base_url}`} client={client} server={server} saved={saved} repo={repo} reload={reload} blockedByOrg={server.blocked_by_org} />)}
+      {savedServers.map((server) => <ServerRow key={`saved:${server.base_url}`} client={client} server={server} saved={saved} repo={repo} reload={reload} blockedByOrg={server.blocked_by_org} remote />)}
       <AnotherServer client={client} repo={repo} reload={reload} />
     </div>
   </section>;

@@ -1,9 +1,17 @@
 """The brindle-local and local-server entries of the available_models report
 (design/org-local-models.md)."""
 
+import io
+import json
+from types import SimpleNamespace
+from urllib.error import URLError
+
 import pytest
 
 from brindle import model_availability as ma
+from brindle.model_availability import reportable_models
+from brindle import providers
+from brindle.native import local_models, runtime
 
 GGUF = "gguf-" + "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
@@ -17,3 +25,32 @@ def test_local_report_names_brindle_models_the_own_file_and_own_server_models():
                       "local-server": ["qwen/qwen3-coder-30b", "qwen3-coder:30b"]}
     # A server that couldn't be listed makes an empty answer inconclusive, not "none".
     assert ma.local_report([], None, [None]) is None
+
+
+@pytest.mark.parametrize("error, expected", [
+    pytest.param(ConnectionRefusedError, {}, marks=pytest.mark.variant(
+        "a definite refusal still permits a complete empty snapshot")),
+    (TimeoutError, None),
+])
+def test_default_server_probe_only_reports_empty_on_refusal(monkeypatch, error, expected):
+    class Opener:
+        def open(self, request, **kwargs):
+            raise URLError(error())
+
+    def discover(request, wait):
+        payload = {"provider": request.provider, "base_url": request.base_url,
+                   "api": request.api, "api_key_env": request.api_key_env, "timeout": wait}
+        out = io.StringIO()
+        with monkeypatch.context() as worker:
+            worker.setattr(ma.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(payload).encode())))
+            worker.setattr(ma.sys, "stdout", out)
+            ma._worker()
+        raise ma._DiscoveryError(json.loads(out.getvalue())["error"])
+
+    monkeypatch.setattr(ma.urllib.request, "build_opener", lambda *handlers: Opener())
+    monkeypatch.setattr(ma, "_isolated_discovery", discover)
+    monkeypatch.setattr(providers, "which_cli", lambda name: None)
+    monkeypatch.setattr(runtime, "supported", lambda: False)
+    monkeypatch.setattr(local_models, "saved_servers", lambda **kwargs: [])
+
+    assert reportable_models([]) == expected
