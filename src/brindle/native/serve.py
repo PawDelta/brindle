@@ -24,6 +24,7 @@ started) is never stopped, nor is a process that has since taken the pid.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import secrets
@@ -44,6 +45,8 @@ from brindle.config import RepoConfig, brindle_home, load_repo_config
 from brindle.native import runtime
 from brindle.native.client import Endpoint
 from brindle.profiles import list_profiles
+
+log = logging.getLogger(__name__)
 
 LOG_NAME = "ollama.log"
 PIDS_NAME = "ollama-pids.json"  # Shared with earlier versions of brindle.
@@ -424,8 +427,8 @@ def llama_server_present(host: str, answered: bool) -> bool:
     return answered or bool(prior and prior[1] and procs.birth_of(prior[0], steady=True) == prior[1])
 
 
-def _launch_policy(repo_root: str | None, model: str, profiles: list[str], choice: runtime.Selection) -> bool:
-    """Recheck settings and policy at admission. Return whether it needed a digest grant."""
+def _launch_policy(repo_root: str | None, model: str, profiles: list[str], choice: runtime.Selection) -> str | None:
+    """Recheck settings and policy at admission. Return the digest grant it needed."""
     from brindle import config
     from brindle.pro import team_policy
 
@@ -439,8 +442,40 @@ def _launch_policy(repo_root: str | None, model: str, profiles: list[str], choic
     if not any(access.allows_native(profile, team_policy.LOCAL_RUNTIME, model, choice.file_id)
                for profile in checked_profiles):
         raise LaunchDenied("policy", access.native_denial(team_policy.LOCAL_RUNTIME, model, choice.file_id))
-    return bool(choice.file_id) and not any(
-        access.allows_native(profile, team_policy.LOCAL_RUNTIME, model) for profile in checked_profiles)
+    return access.native_digest_grant(team_policy.LOCAL_RUNTIME, model, choice.file_id)
+
+
+def require_model_verification(base_url: str, choice: runtime.Selection, file_id: str) -> None:
+    """Enroll an owned server when sending it work authorized by a digest grant."""
+    try:
+        with filelock.locked(_server_lock(), blocking=False):
+            _require_model_verification_locked(_host(base_url), choice, file_id)
+    except BlockingIOError:
+        raise LaunchDenied("busy", "The local runtime is busy updating its server record") from None
+
+
+def _require_model_verification_locked(host: str, choice: runtime.Selection, file_id: str) -> None:
+    from brindle import procs
+
+    data = _record_data(strict=True)
+    entry = data.get(host)
+    records = _records(strict=True, data=data)
+    pid, birth = records.get(host, (None, None))
+    if (not isinstance(entry, dict) or choice.weights is None or choice.file_id != file_id
+            or entry.get("alias") != choice.alias or pid is None or birth is None
+            or entry.get("verification_failed") or procs.birth_of(pid, steady=True) != birth):
+        raise LaunchDenied("policy", "Could not verify the running model's identity. Stop it and start it again.")
+    grant = entry.get("digest_grant")
+    if isinstance(grant, dict) and grant.get("required"):
+        if grant.get("id") != file_id or grant.get("path") != str(choice.weights):
+            raise LaunchDenied("policy", "The authorized model file changed. Stop it and start it again.")
+        return
+    # The recorded alias includes the path and fingerprint, including on older servers.
+    if runtime.selection(runtime.CUSTOM_MODEL) != choice:
+        raise LaunchDenied("changed", "The local runtime selection changed before reuse")
+    _save_started(records, launch=(host, {"digest_grant": {
+        "path": str(choice.weights), "id": file_id, "required": True,
+    }}))
 
 
 def start_llama(server: Server, *, context_tokens: int, parallel: int,
@@ -477,6 +512,10 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
                 raise ValueError("the local runtime selection changed during the server check")
             if served is not True and choice.alias != model:
                 raise ValueError("the running llama-server has not confirmed the selected runtime configuration")
+            if model == runtime.CUSTOM_MODEL:
+                grant = _launch_policy(repo_root, model, server.profiles, choice)
+                if grant is not None:
+                    _require_model_verification_locked(host, choice, grant)
             return None
         if problem := endpoint_memory_problem(host, model, None, choice, context=context):
             raise ValueError(problem)
@@ -493,7 +532,8 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
             required = _launch_policy(repo_root, model, server.profiles, choice)
             if runtime.selection(model) != choice:
                 raise LaunchDenied("changed", "the local runtime selection changed before launch")
-            digest_grant = {"path": str(choice.weights), "id": choice.file_id} if required else None
+            if choice.weights is not None and choice.file_id is not None:
+                digest_grant = {"path": str(choice.weights), "id": choice.file_id, "required": required is not None}
 
         launch_guard()
         key_path.parent.mkdir(parents=True, exist_ok=True)
@@ -989,6 +1029,7 @@ class ModelVerification:
         self.clock = clock
         self.checked_at = None
         self.checked = None
+        self.pending = None
 
     def sweep(self) -> None:
         from brindle import procs
@@ -996,8 +1037,8 @@ class ModelVerification:
         host = _host(llama_base_url(runtime.CUSTOM_MODEL))
         entry = _record_data().get(host)
         grant = entry.get("digest_grant") if isinstance(entry, dict) else None
-        if not isinstance(grant, dict):
-            self.checked = self.checked_at = None
+        if not isinstance(grant, dict) or grant.get("required") is not True:
+            self.checked = self.checked_at = self.pending = None
             return
         path_value, file_id = grant.get("path"), grant.get("id")
         if not isinstance(path_value, str) or not Path(path_value).is_absolute():
@@ -1017,17 +1058,20 @@ class ModelVerification:
             return
         if procs.birth_of(pid, steady=True) != birth:
             return
+        digest = None
         if not failed:
-            digest = None
-            if fingerprint is not None:
+            if self.pending is not None and self.pending[0] == check:
+                digest = self.pending[1]
+            elif fingerprint is not None:
                 try:
                     with runtime.model_hash_priority():
-                        digest, opened = runtime._hash_model_file(path)
+                        digest, opened = runtime.hash_model_file(path)
                 except (OSError, ValueError):
                     pass  # A stable file that could not be read loses its identity.
                 else:
                     if opened != fingerprint:
                         return
+            self.pending = (check, digest)
             failed = digest is None or "gguf-" + digest != file_id
         with filelock.locked(_server_lock(), blocking=False):
             data = _record_data(strict=True)
@@ -1038,13 +1082,16 @@ class ModelVerification:
                 return
             if not current.get("verification_failed"):
                 if not runtime.reconcile_model_identity(path, fingerprint, digest):
+                    self.pending = None
                     return
+                self.pending = None
                 if not failed:
                     self.checked, self.checked_at = check, self.clock()
                     return
                 _save_started(records, launch=(host, {"verification_failed": True}))
             # A revoked file admission applies even to a server with active clients.
-            _stop_llama_locked(None, host, invalid=True)
+            for line in _stop_llama_locked(None, host, invalid=True):
+                log.warning("%s", line)
 
 
 def _stop_unused(db, grace: float, locks: ExitStack, *, only: set[str] | None = None,

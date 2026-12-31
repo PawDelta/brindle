@@ -78,10 +78,15 @@ def test_registered_gguf_is_named_by_its_digest_until_the_file_changes(tmp_path,
     pytest.param("changed", marks=pytest.mark.variant("a changed fingerprint triggers a check before the deadline")),
     pytest.param("unreadable", marks=pytest.mark.variant("a missing file must lose its recorded identity")),
     pytest.param("replaced-server", marks=pytest.mark.variant("an old hash result cannot stop a newer launch")),
+    pytest.param("tightened-client", marks=pytest.mark.variant("requests can reuse a server after a catch-all is removed")),
+    pytest.param("tightened-reuse", marks=pytest.mark.variant("explicit setup can reuse a server after policy changes")),
+    pytest.param("busy-record", marks=pytest.mark.variant("a busy server lock must not discard a finished hash")),
 ])
 def test_running_custom_model_digest_verification(case, tmp_path, monkeypatch):
-    from brindle import config, local_setup, procs
-    from brindle.native import local_models, runner, serve
+    import io
+
+    from brindle import agents, config, local_setup, procs, profiles
+    from brindle.native import client, local_models, runner, serve
 
     monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
     monkeypatch.setattr(runtime, "supported", lambda: True)
@@ -106,9 +111,10 @@ def test_running_custom_model_digest_verification(case, tmp_path, monkeypatch):
     path.write_bytes(b"approved")
     config.set_user("local_runtime_model_path", str(path))
     granted = runtime.register_model_file(path)
-    allowed = (granted, model) if case == "catch-all" else (granted,)
+    tightened = case.startswith("tightened-")
+    allowed = (granted, model) if case == "catch-all" or tightened else (granted,)
     monkeypatch.setattr(tp, "access", lambda root: tp.Access(org_id="org_1", allowed_models=allowed))
-    if case in ("forged", "catch-all", "replaced-server"):
+    if case in ("forged", "catch-all", "replaced-server") or tightened:
         path.write_bytes(b"different")
         record_path = runtime._root() / "custom-gguf.json"
         record = runtime._read_record(record_path)
@@ -117,11 +123,27 @@ def test_running_custom_model_digest_verification(case, tmp_path, monkeypatch):
     monkeypatch.setattr(serve, "hosts_in_use", lambda db: {host})
     server = serve.Server(host, models=[model])
     serve.start_llama(server, context_tokens=4096, parallel=1, repo_root=None)
+    if tightened:
+        allowed = (granted,)
+        monkeypatch.setattr(runner, "llama_status", lambda *args: (True, True))
+        if case == "tightened-client":
+            # A server that predates verification still has its launch alias.
+            records = serve._record_data(strict=True)
+            del records[host]["digest_grant"]
+            serve.private_file.write_text(serve.pids_path(), json.dumps(records))
+            profile = profiles.load_profile(f"dev.{model}")
+            endpoint = runner.endpoint_for(profile)
+            endpoint.file_id = agents._check_launch_model("", profile.provider, model, profile)
+            monkeypatch.setattr(client, "_opener", lambda **kwargs: SimpleNamespace(
+                open=lambda *args, **kwargs: io.BytesIO(b"{}")))
+            client.Client(endpoint)._post({})
+        else:
+            assert serve.start_llama(server, context_tokens=4096, parallel=1, repo_root=None) is None
     if case == "unreadable":
         path.unlink()
 
     hashes = []
-    hash_model_file = runtime._hash_model_file
+    hash_model_file = runtime.hash_model_file
 
     def observe_hash(weights):
         nonlocal pid
@@ -134,9 +156,21 @@ def test_running_custom_model_digest_verification(case, tmp_path, monkeypatch):
             serve.start_llama(server, context_tokens=4096, parallel=1, repo_root=None)
         return result
 
-    monkeypatch.setattr(runtime, "_hash_model_file", observe_hash)
+    monkeypatch.setattr(runtime, "hash_model_file", observe_hash)
     now = 0.0
     watch = serve.ModelVerification(clock=lambda: now)
+    if case == "busy-record":
+        locked = serve.filelock.locked
+
+        def busy(path, **kwargs):
+            if path == serve._server_lock():
+                raise BlockingIOError
+            return locked(path, **kwargs)
+
+        with monkeypatch.context() as contention:
+            contention.setattr(serve.filelock, "locked", busy)
+            with pytest.raises(BlockingIOError):
+                watch.sweep()
     watch.sweep()
     if case == "changed":
         assert serve.started_servers() == {host: 4242}
@@ -149,7 +183,7 @@ def test_running_custom_model_digest_verification(case, tmp_path, monkeypatch):
         watch.sweep()
         assert hashes == [path, path]
 
-    if case in ("forged", "changed", "unreadable"):
+    if case in ("forged", "changed", "unreadable") or tightened:
         assert not serve.started_servers() and stopped == [4242]
         row = next(row for row in local_models.runtime_models() if row.name == model)
         assert row.refused
@@ -161,6 +195,8 @@ def test_running_custom_model_digest_verification(case, tmp_path, monkeypatch):
             assert not hashes
         if case == "replaced-server":
             assert runtime.model_file_id(path) == granted
+        if case == "busy-record":
+            assert hashes == [path]
 
 
 @pytest.mark.variant("a newly added key pick must not silently become a member's own server")

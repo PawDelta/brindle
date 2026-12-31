@@ -565,7 +565,8 @@ def engine_path() -> Path | None:
     return _installed_engine(root / _ENGINE_ARCHIVE, root / _ENGINE_RELEASE)
 
 
-def _hash_model_file(path: Path, progress: OnProgress | None = None) -> tuple[str, list[int]]:
+def hash_model_file(path: Path, progress: OnProgress | None = None) -> tuple[str, list[int]]:
+    """Read a resolved regular file and return its digest and opening fingerprint."""
     if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError("Choose a regular model file")
     digest = hashlib.sha256()
@@ -637,7 +638,7 @@ def register_model_file(path: Path, progress: OnProgress | None = None, *,
     _require_platform()
     configured = path
     path = _resolved_file(path)
-    digest, fingerprint = _hash_model_file(path, progress)
+    digest, fingerprint = hash_model_file(path, progress)
     private_file.make_dir(_root())
     if progress:
         progress(Progress("install", path.name))

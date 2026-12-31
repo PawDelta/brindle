@@ -630,6 +630,13 @@ class Client:
                         raise ClientError("could not resolve the local runtime selection") from None
                     if current != selection:
                         raise ClientError("the local runtime selection changed before the request")
+                    if self.endpoint.file_id:
+                        try:
+                            serve.require_model_verification(self.endpoint.base_url, current, self.endpoint.file_id)
+                        except serve.LaunchDenied as e:
+                            raise ClientError(str(e)) from None
+                        except (OSError, ValueError):
+                            raise ClientError("Could not record the authorized model file") from None
                 if llama and not serve.llama_owned(self.endpoint.base_url):
                     raise ClientError("unowned llama-server on the reserved port; refusing to send credentials or prompts")
                 opener = _opener(loopback=True) if llama else _opener()
