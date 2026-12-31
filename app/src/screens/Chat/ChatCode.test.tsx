@@ -9,6 +9,7 @@ import { clearChatDrafts, Composer } from "../Session/Chat/Composer";
 import { ChatProse } from "./ChatProse";
 import { MessageAttachments } from "./MessageAttachments";
 import { useChatSend } from "./Pending";
+import "./codeLanguages";   // loaded before the tests: the first preview would wait for it
 
 const noop = () => {};
 const conv = { conv: "c", type: "channel" as const, name: "general" };
