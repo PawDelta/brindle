@@ -1,10 +1,10 @@
 # Org policy for local models: brindle's runtime and members' own servers
 
-Status: design, with engine stubs and failing (strict xfail) tests. Contract:
+Status: implemented in the engine. The org settings website rolls out separately. Contract:
 [`org-local-models.contract.json`](org-local-models.contract.json). It is the
 only copy of the policy cases: `tests/test_org_local_models.py` runs each
-once (`test_contract_classify`, `test_contract`, `test_contract_website_edit`,
-and the older-engine rows), and each row's `why` names the bug it catches.
+once (`test_contract_classify`, `test_contract`, and the older-engine rows),
+and each row's `why` names the bug it catches.
 
 ## Context
 

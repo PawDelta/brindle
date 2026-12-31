@@ -683,6 +683,17 @@ def test_routing_is_saved_only_for_what_was_confirmed(repo, machine, monkeypatch
     assert config.user_settings()["routing_light"] == "claude-haiku"
 
 
+@pytest.mark.variant("a built-in download can start and finish with a missing launch adapter")
+def test_download_ignores_a_missing_launch_adapter(repo, machine, monkeypatch):
+    model, queued, fetched = runtime.SMALL_MODEL, [], []
+    config.set_user("local_runtime_lora_path", str(repo / "missing.gguf"))
+    monkeypatch.setattr(runtime, "ensure_model", lambda name, *args, **kwargs: fetched.append(name))
+
+    local_models.start_download(str(repo), model, background=queued.append)
+    queued.pop()()
+    assert local_models.setup_job().state == "done" and fetched == [model]
+
+
 def test_a_chosen_model_is_downloaded_set_up_and_routed(repo, machine, monkeypatch):
     root, small, queued, started = str(repo), runtime.SMALL_MODEL, [], []
     fetched = []
@@ -1212,7 +1223,14 @@ def test_the_identify_job_returns_the_own_files_id_and_the_row_shows_it(repo, ma
     assert told[-1].file_id == expected and custom().file_id == expected
 
 
-def test_identifying_a_previous_selection_preserves_the_selected_files_id(repo, machine):
+@pytest.mark.parametrize("retarget", [
+    False,
+    pytest.param(True, marks=[
+        pytest.mark.skipif(sys.platform == "win32", reason="Creating symlinks can require privileges"),
+        pytest.mark.variant("retargeting the configured symlink must preserve the selected file's record"),
+    ]),
+])
+def test_identifying_a_previous_selection_preserves_the_selected_files_id(repo, machine, retarget):
     first, selected = repo / "a.gguf", repo / "b.gguf"
     first.write_bytes(b"A")
     selected.write_bytes(b"B")
@@ -1220,16 +1238,27 @@ def test_identifying_a_previous_selection_preserves_the_selected_files_id(repo, 
     local_models.start_identify(background=lambda run: run())
     selected_id = local_models.setup_job().file_id
     assert selected_id
-    local_models.save_runtime_settings({"model_path": str(first)})
+    choice = first
+    if retarget:
+        choice = repo / "choice.gguf"
+        choice.symlink_to(first)
+    local_models.save_runtime_settings({"model_path": str(choice)})
 
     def changed(job):
         if job.phase == "install" and job.state == "running":
-            local_models.save_runtime_settings({"model_path": str(selected)})
+            if retarget:
+                choice.unlink()
+                choice.symlink_to(selected)
+            else:
+                local_models.save_runtime_settings({"model_path": str(selected)})
 
     local_models.start_identify(on_change=changed, background=lambda run: run())
     custom = next(m for m in local_models.runtime_models() if m.name == runtime.CUSTOM_MODEL)
     assert custom.file_id == selected_id
-    assert local_models.setup_job().code == "changed"
+    assert local_models.setup_job().state == "failed"
+    assert local_models.setup_job().file_id is None
+    if not retarget:
+        assert local_models.setup_job().code == "changed"
 
 
 def test_remove_own_model_through_the_settings_route_with_an_invalid_adapter(repo):

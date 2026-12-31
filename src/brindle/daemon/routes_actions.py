@@ -2641,10 +2641,14 @@ def _validate_profile_model(repo: str, profile) -> None:
     access = routing.access
     if provider == "native":
         try:
+            persisted = urlsplit(profile.base_url or "")
+            # Accessing port validates its syntax and range.
+            if persisted.port == 0 or "@" in persisted.netloc:
+                raise ValueError
             resolved = profiles.launch_profile((profile, False), repo)
-            why = routing.refusal(resolved)
             effective = managed_models.apply_profile(routing.managed, resolved)
             endpoint = urlsplit(effective.base_url or "")
+            why = routing.refusal(resolved)
         except profiles.ProfileError as e:
             raise ServiceError("invalid", str(e)) from e
         except ValueError:

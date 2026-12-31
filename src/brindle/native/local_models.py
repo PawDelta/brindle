@@ -545,17 +545,19 @@ def save_server(url: str, *, confirmed: bool = False, repo_root: str | None = No
     return offered_server(found, team_policy.access(repo_root))
 
 
-def saved_servers() -> list[LocalServer]:
+def saved_servers(*, include_unreadable: bool = False) -> list[LocalServer]:
     """The kept servers, each looked at now. One that may no longer be contacted
-    (an air gap) is listed with why, and isn't asked."""
+    (an air gap) is listed with why, and isn't asked. Reports can include
+    unreadable entries without their addresses."""
 
     def look(url: str) -> LocalServer | None:
         try:
             base, host = _server_url(url, True)     # kept servers were confirmed when saved
         except ServiceError as e:
             # An address edited in by hand may hold a password: it is never repeated.
-            return None if e.code == "invalid_url" else LocalServer(urlsplit(url).hostname or "", url,
-                                                                    problem=e.message, code=e.code)
+            if e.code == "invalid_url":
+                return LocalServer("", "", problem=e.message, code=e.code) if include_unreadable else None
+            return LocalServer(urlsplit(url).hostname or "", url, problem=e.message, code=e.code)
         return _look(host, base)
 
     urls = _servers()
@@ -685,7 +687,8 @@ def _sizes_of(model: str) -> tuple[str, ...]:
 
 
 def _allowed(repo_root: str | None, model: str | None,
-             fitting: Callable[[float], runtime.ModelSpec | None]) -> tuple[runtime.ModelSpec, runtime.Selection]:
+             fitting: Callable[[float], runtime.ModelSpec | None], *,
+             launch: bool = False) -> tuple[runtime.ModelSpec, runtime.Selection | None]:
     """The built-in model ``fitting`` finds for this machine's memory, once the
     platform, the person's settings and the org's policy allow it."""
     if not runtime.supported():
@@ -704,17 +707,19 @@ def _allowed(repo_root: str | None, model: str | None,
                            f"This model needs {runtime.MODELS[model].min_memory_gb:g} GB of memory.", 409)
     pick, access = _pick(spec.name), team_policy.access(repo_root)
     with _told():
-        choice = runtime.selection(spec.name, user)
+        choice = runtime.selection(spec.name, user) if launch else None
+    file_id = choice.file_id if choice else None
     profile = pick.profile if pick else f"dev.{spec.name}"
-    if not access.allows_native(profile, team_policy.LOCAL_RUNTIME, spec.name, choice.file_id):
-        raise ServiceError("policy", access.native_denial(team_policy.LOCAL_RUNTIME, spec.name, choice.file_id), 403)
+    if not access.allows_native(profile, team_policy.LOCAL_RUNTIME, spec.name, file_id):
+        raise ServiceError("policy", access.native_denial(team_policy.LOCAL_RUNTIME, spec.name, file_id), 403)
     return spec, choice
 
 
 def _offered(repo_root: str | None, model: str | None = None) -> tuple[worker_models.Model, runtime.Selection]:
     """What would run for ``model`` (None: the one for this machine): its pick, and
     the person's files and flags for it."""
-    spec, choice = _allowed(repo_root, model, lambda memory: runtime.setup_model(memory, model))
+    spec, choice = _allowed(repo_root, model, lambda memory: runtime.setup_model(memory, model), launch=True)
+    assert choice is not None
     pick = _pick(spec.name)
     if pick is None:
         raise ServiceError("no_agent", "brindle has no agent for this model yet, so it can only be downloaded.", 409)

@@ -8,6 +8,28 @@ from brindle.service.routing import RoutingPolicy
 from test_daemon_actions import _send
 
 
+@pytest.mark.parametrize("endpoint", [
+    pytest.param("http://localhost:65536/v1", marks=pytest.mark.variant(
+        "an out-of-range port in a persisted endpoint must take precedence over a policy denial")),
+    pytest.param("http://user:secret@localhost:11434/v1", marks=pytest.mark.variant(
+        "userinfo must be rejected even when a managed endpoint would replace the persisted endpoint")),
+])
+def test_native_profile_create_rejects_invalid_persisted_endpoint(repo, monkeypatch, endpoint):
+    managed = managed_models.Managed("acme", team_policy.ProviderConfig(
+        "openai-compatible", endpoint="https://gateway.example/v1", model_ids=("effective",)), False)
+    policy = team_policy.OrgPolicy("acme", 1, allowed_models=("other",))
+    monkeypatch.setattr(team_policy.ProPolicy, "policy", lambda self: policy)
+    monkeypatch.setattr(managed_models, "current", lambda repo: managed)
+    monkeypatch.setattr(providers, "unusable", lambda provider: None)
+    body = {"repo": str(repo), "name": "my-server", "provider": "native",
+            "model": "requested", "base_url": endpoint}
+
+    status, out = _send("POST", "/v1/profiles", body)
+    assert status == 400
+    assert endpoint not in str(out)
+    assert not (config.user_profiles_dir() / "my-server.md").exists()
+
+
 @pytest.mark.variant("an allowed explicit endpoint must survive serialization and resolve at launch")
 def test_native_profile_create_preserves_the_authorized_endpoint(repo, monkeypatch):
     endpoint = "http://localhost:11434/v1"
