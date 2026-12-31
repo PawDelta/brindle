@@ -144,6 +144,8 @@ def started(repo, monkeypatch):
 
     monkeypatch.setattr(agents, "spawn", fake_spawn)
     monkeypatch.setattr(git, "require_user_identity", lambda path: None)
+    # Not this machine's sign-ins, which a busy one can fail to report in time.
+    monkeypatch.setattr(cli, "_resolve_supervisor", lambda *a, **kw: "claude")
     for name in ("_attach", "_cull_detached", "_local_models_detached", "_settings_sync_detached",
                  "_preflight", "_trust_codex_hook"):
         monkeypatch.setattr(cli, name, lambda *a, **kw: None)
