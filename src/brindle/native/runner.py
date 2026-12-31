@@ -228,6 +228,7 @@ def llama_status(endpoint: Endpoint, timeout: float) -> tuple[bool, bool | None]
 
 
 def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] | None, str]:
+    import http.client
     import json
     import urllib.error
     import urllib.request
@@ -253,7 +254,7 @@ def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] |
     except urllib.error.HTTPError as e:
         e.close()
         return True, None, f"reachable (HTTP {e.code} from {endpoint_address(url)}; couldn't list models)"
-    except (urllib.error.URLError, TimeoutError, OSError, CredentialError, ValueError) as e:
+    except (urllib.error.URLError, TimeoutError, OSError, CredentialError, ValueError, http.client.InvalidURL) as e:
         address = endpoint_address(base)
         reason = str(getattr(e, "reason", e)).replace(url, endpoint_address(url))
         if base:

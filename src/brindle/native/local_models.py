@@ -125,11 +125,11 @@ def _look(name: str, base_url: str) -> LocalServer:
     return LocalServer(name, base_url, problem=found.explanation, code=_PROBLEMS.get(found.code, "unknown"))
 
 
-def _server_refusal(access: team_policy.Access, base_url: str, model: str | None = None) -> str | None:
+def _server_refusal(access: team_policy.Access, base_url: str) -> str | None:
     if access.managed is None:
         return None
     asked = profiles.Profile(name="local model", description="", provider="native", prompt="",
-                             api="openai", base_url=base_url, model=model)
+                             api="openai", base_url=base_url)
     return managed_models.refusal(access.managed, asked)
 
 
@@ -227,7 +227,7 @@ def try_tool_call(url: str, model: str, *, confirmed: bool = False, repo_root: s
         profile = name
     else:
         profile = None
-        if why := _server_refusal(access, base, model):
+        if why := _server_refusal(access, base):
             raise ServiceError("policy", why, 403)
     if not access.allows_native(profile, kind, model):
         raise ServiceError("policy", access.native_denial(kind, model), 403)

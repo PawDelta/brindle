@@ -1212,6 +1212,7 @@ def native_checks(repo_root: str | None) -> list[Check]:
     never run."""
     from brindle.native import runner, serve
     from brindle.profiles import list_profiles
+    from brindle.redact import endpoint_address
 
     out: list[Check] = []
     seen: dict[tuple[str, str], list[str]] = {}
@@ -1231,13 +1232,14 @@ def native_checks(repo_root: str | None) -> list[Check]:
         ep = runner.Endpoint(base_url, model)
         ok, detail = runner.probe(ep)
         who = ", ".join(names)
+        address = endpoint_address(base_url)
         if ok:
             reachable.add((base_url, model))
-            out.append(Check(OK if "is available" in detail else WARN, f"model {model}", f"{base_url}: {detail} (for {who})"))
+            out.append(Check(OK if "is available" in detail else WARN, f"model {model}", f"{address}: {detail} (for {who})"))
         else:
             hint = ("Run `brindle -s`, then use the workers screen to set up the local runtime."
                     if serve.is_llama(base_url) else f"For Ollama: `ollama serve`, then `ollama pull {model}`")
-            out.append(Check(WARN, f"model {model}", f"{base_url} {detail}: only needed for {who}. {hint}"))
+            out.append(Check(WARN, f"model {model}", f"{address} {detail}: only needed for {who}. {hint}"))
     # Ollama silently drops the start of a conversation that outgrows its context.
     # Group profiles by endpoint to avoid duplicate warnings.
     endpoint_profiles: dict[tuple[str, str], list[tuple[object, runner.Endpoint]]] = {}
@@ -1253,14 +1255,15 @@ def native_checks(repo_root: str | None) -> list[Check]:
         ep = profile_eps[0][1]  # Use the first profile's endpoint for context check
         ctx = runner.server_context(ep)
         profile_names = ", ".join(p.name for p, _ in profile_eps)
+        address = endpoint_address(base_url)
         if ctx is None:
             out.append(Check(WARN, f"context {profile_names}",
-                             f"{ep.base_url} doesn't report its context length; Ollama truncates "
+                             f"{address} doesn't report its context length; Ollama truncates "
                              f"silently past it, so it must be at least {max_context_tokens} "
                              f"(context_tokens): {fix}"))
         elif ctx < max_context_tokens:
             out.append(Check(WARN, f"context {profile_names}",
-                             f"{ep.base_url} runs {ep.model} with a {ctx}-token context, less than "
+                             f"{address} runs {ep.model} with a {ctx}-token context, less than "
                              f"the profile's context_tokens ({max_context_tokens}); Ollama truncates "
                              f"silently. Restart with: {fix}"))
     return out
