@@ -457,8 +457,28 @@ it("keeps Remove enabled on a refused own file, without Start", async () => {
   const item = within(row);
   expect(row.querySelector("[data-refused]")).toBeTruthy();
   expect(item.queryByRole("button", { name: "Start" })).toBeNull();
+  expect(item.queryByRole("button", { name: "Choose file…" })).toBeNull();   // the policy hides choosing, not removing
   const remove = item.getByRole("button", { name: "Remove" }) as HTMLButtonElement;
   expect(remove.disabled).toBe(false);
   fireEvent.click(remove);
   await waitFor(() => expect(path).toBeNull());
+});
+
+it("lets a refused saved model give a task back but take no new one", async () => {
+  const url = "http://127.0.0.1:11434/v1";
+  let profile = { base_url: url, model: "one", profile: "one", sizes: ["light", "medium"], context_tokens: null, refused: "Not allowed" };
+  const client = {
+    localRuntime: async () => ({ refusal: null }), localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
+    localServers: async () => ({ servers: [{ name: "Ollama", base_url: url, models: ["one"] }] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [profile] }), localSetupJob: async () => ({ job: null }),
+    saveLocalModel: async (body: { sizes: string[] }) => { profile = { ...profile, sizes: body.sizes }; return profile; },
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+  const use = await screen.findByRole("button", { name: "Use" }) as HTMLButtonElement;
+  expect((screen.getByLabelText("heavy") as HTMLInputElement).disabled).toBe(true);
+  expect(use.disabled).toBe(true);    // nothing given back yet
+  fireEvent.click(screen.getByLabelText("medium"));
+  expect(use.disabled).toBe(false);
+  fireEvent.click(use);
+  await waitFor(() => expect(profile.sizes).toEqual(["light"]));
 });

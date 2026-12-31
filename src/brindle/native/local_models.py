@@ -362,8 +362,16 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
         raise ServiceError("invalid_model", "This model's name can't be written to an agent file.")
     access = team_policy.access(repo_root)
     kind = team_policy.native_kind(parsed.api, base, access.managed_endpoint)
-    if not access.allows_native(name, kind, model):
-        raise ServiceError("policy", access.native_denial(kind, model), 403)
+    refusal = None if access.allows_native(name, kind, model) else access.native_denial(kind, model)
+
+    def gives_back() -> None:
+        """A refused model may only give tasks back: nothing new is chosen for it."""
+        current = _saved(name)
+        if refusal is not None and (current is None or not set(sizes) <= set(_sizes(name))
+                                    or context_tokens not in (None, current[0].context_tokens)):
+            raise ServiceError("policy", refusal, 403)
+
+    gives_back()
     if why := agents.protection(repo_root or "", name):
         raise ServiceError("profile_exists", why, 409)
     _settings()     # settings that can't be read fail here, before a file is made
@@ -395,6 +403,7 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
         return config.KEEP_SETTING if rules == before else rules or config.DROP_SETTING
 
     with _SAVE:
+        gives_back()    # again, now no other save can change it
         path = _path(name)
         if seen is not None:
             was, now = seen.get(name), _saved(name)
@@ -802,9 +811,11 @@ def runtime_models(db=None, repo_root: str | None = None) -> list[RuntimeModel]:
     if chosen or (servers and name in servers) or assigned(name):
         custom_size = None
         if chosen:
+            # The file's id doesn't depend on the adapter or flags being usable.
+            if isinstance(path := user["local_runtime_model_path"], str):
+                file_id = runtime.model_file_id(Path(path))
             with suppress(ValueError):
-                choice = runtime.selection(name, user)
-                custom_size, file_id = choice.size, choice.file_id
+                custom_size = runtime.selection(name, user).size
         models.append(RuntimeModel(
             name, custom_size or 0, 0, custom_size < memory_gb * 2**30 if custom_size and memory_gb else None,
             found and found.engine and bool(custom_size), custom_size,

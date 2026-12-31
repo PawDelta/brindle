@@ -1066,9 +1066,13 @@ def test_policy_keeps_saved_and_downloaded_models_for_removal(tiny, asked, monke
     path.parent.mkdir(parents=True)
     path.write_bytes(payload)
     server = local_models.save_server(SERVER)
-    local_models.save_model(SERVER, "a", ["light"])
+    local_models.save_model(SERVER, "a", ["light", "medium"])
     access = team_policy.Access(org_id="org", allowed_providers=("claude",))
     monkeypatch.setattr(team_policy, "access", lambda root: access)
+    # Refused, it can give a task back but take no new one, nor a new context size.
+    assert refused(local_models.save_model, SERVER, "a", ["light", "heavy"]) == "policy"
+    assert refused(local_models.save_model, SERVER, "a", ["light"], context_tokens=999) == "policy"
+    assert local_models.save_model(SERVER, "a", ["light"]).sizes == ("light",)
     saved, = local_models.saved_models()
     downloaded, = local_models.runtime_models()
     assert saved.refused and downloaded.refused and downloaded.installed
@@ -1128,9 +1132,11 @@ def test_removal_deletes_only_the_confirmed_files(machine, monkeypatch):
 
 
 def test_the_identify_job_returns_the_own_files_id_and_the_row_shows_it(repo, machine):
-    weights = repo / "mine.gguf"
+    weights, adapter = repo / "mine.gguf", repo / "adapter.gguf"
     weights.write_bytes(b"weights")
-    local_models.save_runtime_settings({"model_path": str(weights)})
+    adapter.write_bytes(b"adapter")
+    local_models.save_runtime_settings({"model_path": str(weights), "lora_path": str(adapter)})
+    adapter.unlink()    # the model can't be launched now, but its file can still be named
     custom = lambda: next(m for m in local_models.runtime_models() if m.name == runtime.CUSTOM_MODEL)  # noqa: E731
     assert custom().file_id is None
     queued, told = [], []
