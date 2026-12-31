@@ -2625,6 +2625,7 @@ def _validate_profile_model(repo: str, profile) -> None:
     from urllib.parse import parse_qsl, urlsplit
 
     from brindle import config, profiles, providers
+    from brindle.native import serve
     from brindle.pro import managed_models, team_policy
     from brindle.service.routing import RoutingPolicy
 
@@ -2640,17 +2641,22 @@ def _validate_profile_model(repo: str, profile) -> None:
     routing = RoutingPolicy.load(repo)
     access = routing.access
     if provider == "native":
-        try:
-            persisted = urlsplit(profile.base_url or "")
-            # Accessing port validates its syntax and range.
-            if profile.base_url and (persisted.scheme not in ("http", "https") or not persisted.hostname
-                                     or persisted.port == 0 or "@" in persisted.netloc or "#" in profile.base_url
-                                     or any(key != "api-version" for key, _ in
-                                            parse_qsl(persisted.query, keep_blank_values=True))):
+        def has_query(base_url: str) -> bool:
+            serve.endpoint_hostname(base_url)
+            endpoint = urlsplit(base_url)
+            if (endpoint.port == 0 or "@" in endpoint.netloc or "#" in base_url
+                    or any(key != "api-version" for key, _ in
+                           parse_qsl(endpoint.query, keep_blank_values=True))):
                 raise ValueError
+            return "?" in base_url
+
+        try:
+            persisted_query = bool(profile.base_url and has_query(profile.base_url))
             resolved = profiles.launch_profile((profile, False), repo)
             effective = managed_models.apply_profile(routing.managed, resolved)
-            endpoint = urlsplit(effective.base_url or "")
+            effective_query = bool(effective.base_url and has_query(effective.base_url))
+            if (persisted_query or effective_query) and (effective.api or "openai").lower() != "azure":
+                raise ValueError
             why = routing.refusal(resolved)
         except profiles.ProfileError as e:
             raise ServiceError("invalid", str(e)) from e
@@ -2658,7 +2664,7 @@ def _validate_profile_model(repo: str, profile) -> None:
             raise ServiceError("invalid", "Invalid model endpoint") from None
         if why:
             raise ServiceError("forbidden", why, 403)
-        if not effective.model or endpoint.scheme not in ("http", "https") or not endpoint.hostname:
+        if not effective.model or not effective.base_url:
             raise ServiceError("invalid", "A native profile requires a model and an HTTP(S) endpoint")
         return
     if access.org_id is not None or access.error:
