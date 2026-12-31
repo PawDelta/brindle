@@ -143,9 +143,15 @@ def offered_server(server: LocalServer, access: team_policy.Access) -> LocalServ
     kind = team_policy.native_kind("openai", server.base_url, access.managed_endpoint)
     if _server_refusal(access, server.base_url, kind):
         return replace(server, models=(), blocked_by_org=True)
-    return replace(server, models=tuple(
-        model for model in server.models
-        if access.allows_native(_profile(server.base_url, model)[0], kind, model)), blocked_by_org=False)
+
+    def offered(model: str) -> bool:
+        name, _ = _profile(server.base_url, model)
+        asked = profiles.Profile(name=name, description="", provider="native", prompt="",
+                                 api="openai", base_url=server.base_url, model=model)
+        effective, effective_kind = team_policy.effective_native(asked, access.managed)
+        return effective.model == model and access.allows_native(name, effective_kind, model)
+
+    return replace(server, models=tuple(model for model in server.models if offered(model)), blocked_by_org=False)
 
 
 def _places(name: str) -> list[Path]:
