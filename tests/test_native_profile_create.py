@@ -1,3 +1,5 @@
+import pytest
+
 from brindle import config, profiles, providers
 from brindle.native import runner
 from brindle.pro import managed_models, team_policy
@@ -6,6 +8,7 @@ from brindle.service.routing import RoutingPolicy
 from test_daemon_actions import _send
 
 
+@pytest.mark.variant("an allowed explicit endpoint must survive serialization and resolve at launch")
 def test_native_profile_create_preserves_the_authorized_endpoint(repo, monkeypatch):
     endpoint = "http://localhost:11434/v1"
     access = team_policy.Access(org_id="acme", allowed_providers=(team_policy.OWN_SERVER,))
@@ -22,6 +25,7 @@ def test_native_profile_create_preserves_the_authorized_endpoint(repo, monkeypat
     assert RoutingPolicy.load(str(repo)).refusal(saved) is None
 
 
+@pytest.mark.variant("a managed endpoint can change an allowed request into a forbidden hosted route")
 def test_native_profile_create_refuses_the_effective_managed_endpoint(repo, monkeypatch):
     managed = managed_models.Managed("acme", team_policy.ProviderConfig(
         "openai-compatible", endpoint="https://gateway.example/v1"), False)
