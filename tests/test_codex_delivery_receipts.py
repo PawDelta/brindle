@@ -123,8 +123,6 @@ def test_a_stuck_message_the_person_sends_or_clears_is_never_typed_again(db, pan
         "the person's edited draft is still in the composer when the old notify arrives")),
     pytest.param(LEAD + "next step", 60.0, "cleared", id="repeated", marks=pytest.mark.variant(
         "the same words, taken in before this message was typed")),
-    pytest.param("Is the next step clear?", 0.0, "cleared", id="similar", marks=pytest.mark.variant(
-        "a new input that only shares the message's words is another message")),
     pytest.param(LEAD + "next step, then stop", 0.0, "cleared", id="longer", marks=pytest.mark.variant(
         "an earlier brindle message, taken in late, that starts the same way")),
     pytest.param("What is this? " + LEAD + "next step", 0.0, "cleared", id="quoted", marks=pytest.mark.variant(

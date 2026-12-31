@@ -6274,7 +6274,8 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
     from brindle import identity_lock
 
     server = server_of(agent)
-    confirm = confirm and message_id is not None and get_provider(agent.provider).confirms_enter
+    provider = get_provider(agent.provider)
+    confirm = confirm and message_id is not None and provider.confirms_enter
     state = {"message_id": message_id, "pane": agent.tmux_window, "server": server,
              "provider": agent.provider, "body": text, "lead": lead, "stage": resume,
              **({"typed_at": time.time()} if resume is None else {})}
@@ -6323,14 +6324,14 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
 
     def _authorize(write):
         fresh = current()
-        if write and state["stage"] == "body" and (message_id is not None or confirm):
-            # Right before Enter, in either mode, and first, so the input and
+        if write and state["stage"] == "body" and message_id is not None and provider.confirms_enter:
+            # Right before Codex's Enter, and first, so the input and
             # ownership checks below sample the pane after this capture: a
             # dialog the CLI raised since the body went in (an approval
             # mid-turn) would take the key. Judged outside the draft, which
             # may quote an approval's words.
             screen = tmux.capture(fresh.tmux_window, lines=200, escapes=True, server=server_of(fresh))
-            if _live_dialog(get_provider(fresh.provider), screen):
+            if _codex_live_dialog(provider, screen):
                 raise _PasteBlocked
             fresh = current()   # the capture can itself block across a pane or sign-in change
         if message_id is not None and fresh.mode == "interactive":
@@ -6460,22 +6461,19 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
 ENTER_TAKEN_WITHIN = 2.0
 
 
-def _live_dialog(provider, screen: str) -> bool:
-    """Whether ``screen`` shows a dialog (an approval) waiting for a key, its
+def _codex_live_dialog(provider, screen: str) -> bool:
+    """Whether Codex shows an approval waiting for a key, its
     composer's draft left out: text the person or brindle typed can quote one."""
     from brindle import prompt_answer
 
     plain, styled = prompt_answer.plain(screen).splitlines(), screen.splitlines()
     start, end = provider._draft_bounds(screen, plain)
-    codex = isinstance(provider, providers.Codex)
-    if len(plain) == len(styled) and 0 <= start < end <= len(styled):
-        if not (codex and provider.MENU_CHOICE.match(plain[start])):
-            # Blank only draft words and keep the prompt mark and layout.
-            rows = [*styled[:start], "› ", *([""] * (end - start - 1)), *styled[end:]]
-            screen = "\n".join(rows) + ("\n" if screen.endswith("\n") else "")
-    if codex:
-        return provider.paste_blocked(screen, False) == "approval"
-    return provider.screen_state(screen) == "waiting"
+    if (len(plain) == len(styled) and 0 <= start < end <= len(styled)
+            and not provider.MENU_CHOICE.match(plain[start])):
+        # Preserve the nonempty prompt that identifies a plain detached status line.
+        rows = [*styled[:start], "› x", *([""] * (end - start - 1)), *styled[end:]]
+        screen = "\n".join(rows) + ("\n" if screen.endswith("\n") else "")
+    return provider.paste_blocked(screen, False) == "approval"
 
 
 def _typed_text(state: dict) -> str:

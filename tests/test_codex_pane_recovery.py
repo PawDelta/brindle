@@ -129,6 +129,8 @@ def _delivers(db, pane, message):
 @pytest.mark.parametrize("status, footer", [
     pytest.param("idle", FOOTER, id="idle", marks=pytest.mark.variant(
         "Approval text above a recovered idle composer must not strand its message")),
+    pytest.param("idle", SGR.sub("", FOOTER), id="plain-status", marks=pytest.mark.variant(
+        "The final Enter check must preserve the detached plain status line when masking the draft")),
     pytest.param("processing", WRAPPED_FOOTER, id="mid-turn", marks=pytest.mark.variant(
         "mid-turn, a status line that wraps is recognized only with the capture's colours")),
 ])
@@ -140,6 +142,19 @@ def test_an_answered_approval_above_the_composer_holds_nothing_back(db, pane, st
     assert agents.flush(db, "c1") or db.message_delivered(message)
     assert pane.submitted == [LEAD + "next step"]
     assert pane.draft == "" and db.message_delivered(message)
+
+
+def test_a_claude_worker_can_receive_an_answer_to_a_transcript_question(db, pane, monkeypatch):
+    worker = Agent("w1", db.get_agent("c1").workspace_id, "developer", "claude", "c1", "worker",
+                   "idle", "@0", None, time.time())
+    db.add_agent(worker)
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: (
+        f"● Do you want to proceed?\n\n❯ {pane.draft}\n────────────────\n  ? for shortcuts\n"))
+
+    message = db.enqueue(worker.id, "yes", None)
+
+    assert agents.flush(db, worker.id)
+    assert pane.submitted == [LEAD + "yes"] and db.message_delivered(message)
 
 
 @pytest.mark.variant("an approval drawn after the lead must hold the body until it is answered")
