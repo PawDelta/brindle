@@ -48,12 +48,27 @@ function ImagePreview({ file, type, name, client }: { file: string; type: string
   const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
   const [url, setUrl] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  // Read once the row comes near: a channel's loaded messages can hold far more than fits in memory.
+  const [near, setNear] = useState(typeof IntersectionObserver === "undefined");
+  const [waiting, setWaiting] = useState(true);
+  const space = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = space.current;
+    if (near || !el) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setNear(true);
+    }, { root: el.closest('[role="log"]'), rootMargin: "800px 0px" });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [near]);
   const trigger = useRef<HTMLButtonElement>(null);
   const fail = useRef<() => void>(undefined);
   useLayoutEffect(() => {
     setUrl(null);
     setOpen(false);
-    if (!store || !account || !chatAccountFresh(store.getState().chat, account)) return;
+    const allowed = !!store && !!account && chatAccountFresh(store.getState().chat, account);
+    setWaiting(allowed);
+    if (!near || !allowed) return;
     const controller = new AbortController();
     const fresh = () => !controller.signal.aborted && chatAccountFresh(store.getState().chat, account);
     let objectUrl: string | undefined;
@@ -65,6 +80,7 @@ function ImagePreview({ file, type, name, client }: { file: string; type: string
     };
     const hide = () => {
       dispose();
+      setWaiting(false);
       setUrl(null);
       setOpen(false);
     };
@@ -90,13 +106,17 @@ function ImagePreview({ file, type, name, client }: { file: string; type: string
         if (!fresh()) return;
         // Not here yet: read it again when chat is back, which may have been while this read failed.
         if (asked !== "live" && link === "live") void load();
-        else missing = true;
+        else {
+          missing = true;
+          setWaiting(false);
+        }
       }
     };
     void load();
     return dispose;
-  }, [account, client, file, store, type]);
-  if (!url) return null;
+  }, [account, client, file, near, store, type]);
+  // The space most previews take, so that one arriving above the reader doesn't move what they read.
+  if (!url) return waiting ? <div ref={space} aria-hidden className="mb-1 h-60 w-96 max-w-full rounded-md border border-line bg-surface-2" /> : null;
   const close = () => {
     setOpen(false);
     trigger.current?.focus();

@@ -96,8 +96,8 @@ export async function postChat(store: ReturnType<typeof useStore>, client: Daemo
         if (/^[\uD800-\uDFFF]$/u.test(character)) throw new Error("Remove invalid Unicode characters before sending.");
       }
     };
-    // Validate typed text before staging files. For a file-only message the daemon supplies the names.
-    if (!fileOnly) validate(draftText);
+    // Validate before staging files: for a file-only message its names, which the daemon may still change.
+    validate(fileOnly ? files.map((f) => f.name).join("\n") : draftText);
     // Before the post nothing was sent: refuse, so the composer keeps the draft (it stays under the
     // account it was typed under) instead of clearing text that went nowhere.
     const changed = () => new Error("The account changed before this was sent.");
