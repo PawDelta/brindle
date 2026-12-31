@@ -12,7 +12,8 @@ import { mono } from "../../components/ui";
 /* `code`, ![alt](src), [text](href), **strong**, *em* or _em_, in that order of precedence. */
 export const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|!\[([^\]]*)\]\(([^)\s]*)[^)]*\)|\[([^\]]+)\]\(([^)\s]*)[^)]*\)|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|\*([^*\s][^*]*?)\*|\b_([^_\s][^_]*?)_\b/g;
 
-const CHAT_INLINE = new RegExp(INLINE.source.replace(
+/* In chat `__init__.py` is a file's name, and a label may hold paired brackets. */
+const CHAT_INLINE = new RegExp(INLINE.source.replace("__([\\s\\S]+?)__", String.raw`(?<!\w)(?!__\w+__\.\w)__([\s\S]+?)__`).replace(
   String.raw`\[([^\]]+)\]\(([^)\s]*)[^)]*\)`,
   String.raw`\[((?:[^[\]\n]|\[[^[\]\n]*\])+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)`,
 )

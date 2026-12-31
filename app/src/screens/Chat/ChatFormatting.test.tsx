@@ -38,7 +38,19 @@ it("opens an address with characters the desktop's open_url refuses in their enc
 it("reduces live and clipped preview formatting to visible text", () => {
   expect(chatPlainText("…notes](https://example.com) <u>and [the agenda](https://example.com)</u> and [the debrief](https://exa…"))
     .toBe("…notes and the agenda and the debrief…");
+  expect(chatPlainText("__init__.py and __this__.")).toBe("__init__.py and this.");
   expect(chatPlainText("handlers[name](event) [spec](docs/spec.md)")).toBe("handlers[name](event) [spec](docs/spec.md)");
+});
+
+it("leaves a Mac's own Ctrl+K to the text field", () => {
+  const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  render(<Draft initial="words" />);
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+  fireEvent.keyDown(box, { key: "k", ctrlKey: true });
+  expect(box.value).toBe("words");
+  fireEvent.keyDown(box, { key: "k", metaKey: true });
+  expect(box.value).not.toBe("words");
+  platform.mockRestore();
 });
 
 function Draft({ initial = "" }: { initial?: string }) {
