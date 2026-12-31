@@ -354,6 +354,7 @@ def test_daemon_save_server_checks_policy_before_discovery(asked, repo, monkeypa
         assert not config.user_settings().get("local_model_servers")
 
 
+@pytest.mark.variant("a managed endpoint mismatch must hide offers from an otherwise allowed server kind")
 def test_managed_gateway_blocks_server_offers(asked, monkeypatch):
     managed = managed_models.Managed("org", team_policy.ProviderConfig(
         "openai-compatible", endpoint="https://gateway.example/v1"), False)
