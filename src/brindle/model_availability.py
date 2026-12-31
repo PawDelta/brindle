@@ -42,8 +42,8 @@ import json
 import math
 import os
 import re
-import selectors
 import ssl
+import selectors
 import subprocess
 import sys
 import threading
@@ -54,7 +54,7 @@ import urllib.request
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Literal, Mapping, TYPE_CHECKING
+from typing import Callable, Iterable, Literal, Mapping, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from brindle.profiles import Profile
@@ -115,6 +115,7 @@ _FAILURES = {
     "platform": "Bounded discovery requires macOS, Linux or Windows; verify the model in the provider's console.",
     "failed": "Could not read a complete model catalog; check the CLI installation, login or endpoint and retry.",
     "unreachable": "Nothing answered at the model endpoint; check that its server is running.",
+    "connection_refused": "Nothing answered at the model endpoint; check that its server is running.",
 }
 
 
@@ -224,7 +225,9 @@ class ModelAvailabilityChecker:
             except (TimeoutError, subprocess.TimeoutExpired):
                 result = Availability("unverified", _FAILURES["timeout"], "timeout")
             except _DiscoveryError as exc:
-                name = str(exc) if str(exc) in _FAILURES else "failed"
+                name = "unreachable" if str(exc) == "connection_refused" else str(exc)
+                if name not in _FAILURES:
+                    name = "failed"
                 result = Availability("unverified", _FAILURES[name], name)
             except Exception:  # Discovery must not break provisioning, nor echo secrets from errors.
                 result = Availability("unverified", _FAILURES["failed"])
@@ -249,37 +252,104 @@ class ModelAvailabilityChecker:
             raise
 
 
+def _report_ids(models: Iterable[str]) -> list[str]:
+    return sorted(model for model in models if len(model) <= 128 and _MODEL_ID.fullmatch(model))[:64]
+
+
 def reportable_models(signed_in: list[str]) -> dict[str, list[str]] | None:
     """A machine-level snapshot for an org entitlement refresh.
 
     None leaves the previous report alone when the result is inconclusive.
     An empty snapshot requires a complete, empty answer from every probe.
     """
-    from brindle import provider_homes, providers, providers_install
+    from brindle import config, provider_homes, providers, providers_install
+    from brindle.native import local_models, runtime
+    from brindle.pro import team_policy
 
     requests = {
         name: Request(name, env={**os.environ, **provider_homes.launch_env(name)}, cwd=str(Path.home()))
         for name in ("codex", "antigravity", "opencode")
         if name in signed_in and not providers_install.turned_off(name)
     }
-    if providers.which_cli("ollama"):
-        requests["ollama"] = Request("native", base_url="http://127.0.0.1:11434", env=os.environ)
+    requests["ollama"] = Request("native", base_url="http://127.0.0.1:11434", env=os.environ)
+    legacy_ollama = bool(providers.which_cli("ollama"))
 
     # Claude's model listing is used in the context of an individual launch.
     report = {}
-    empty_snapshot = bool(requests)
+    empty_snapshot = True
+    servers: list[Catalog | None] = []
     for name, request in requests.items():
         try:
             catalog = _isolated_discovery(request, PROVISIONING_TIMEOUT)
-        except Exception:  # A provider's catalog must never break entitlement refresh.
+        except Exception as exc:  # A provider's catalog must never break entitlement refresh.
+            # A conventional port that refused the connection and has no CLI is optional. A saved
+            # address is still checked separately and can make the result inconclusive.
+            if (name == "ollama" and not legacy_ollama and isinstance(exc, _DiscoveryError)
+                    and exc.args == ("connection_refused",)):
+                continue
             empty_snapshot = False
             continue
-        ids = sorted(model for model in catalog.models if len(model) <= 128 and _MODEL_ID.fullmatch(model))
-        if ids:
-            report[name] = ids[:64]
+        if name == "ollama":
+            servers.append(catalog)
+        ids = _report_ids(catalog.models)
+        if ids and (name != "ollama" or legacy_ollama):
+            report[name] = ids
         if not catalog.complete or catalog.models:
             empty_snapshot = False
-    return report if report or empty_snapshot else None
+    try:
+        for server in local_models.saved_servers(include_unreadable=True):
+            # Entitlement refresh cannot load managed policy here.
+            if server.base_url and team_policy.native_kind("openai", server.base_url) != team_policy.OWN_SERVER:
+                continue
+            servers.append(Catalog(frozenset(server.models), "compatible", complete=server.complete)
+                           if server.base_url and server.problem is None else None)
+    except Exception:  # Saved server settings or discovery may be unreadable.
+        servers.append(None)
+
+    downloaded = []
+    own_file_id = None
+    if runtime.supported():
+        downloaded = [name for name in runtime.MODELS if runtime.model_path(name) is not None]
+        try:
+            weights, _ = runtime._custom_file(config.user_settings().get("local_runtime_model_path"),
+                                              "local_runtime_model_path")
+            if weights is not None:
+                own_file_id = runtime.model_file_id(weights)
+        except (ValueError, OSError, NotImplementedError):
+            empty_snapshot = False
+
+    local = local_report(downloaded, own_file_id, servers)
+    if local is not None:
+        report.update(local)
+    return report if report or (empty_snapshot and local is not None) else None
+
+
+def local_report(downloaded: Iterable[str], own_file_id: str | None,
+                 servers: Iterable[Catalog | None]) -> dict[str, list[str]] | None:
+    """The ``brindle-local`` and ``local-server`` entries of the available_models
+    report. ``downloaded``: brindle's catalog models whose files are verified;
+    ``own_file_id``: the person's own GGUF's id (runtime.model_file_id), if known;
+    ``servers``: each own server's catalog (Ollama on 11434 and saved own
+    servers), None for one that couldn't be listed. None when inconclusive."""
+    report = {}
+    installed = sorted(downloaded)
+    if own_file_id is not None:
+        installed.append(own_file_id)
+    if installed:
+        report["brindle-local"] = installed
+
+    models: set[str] = set()
+    complete = True
+    for catalog in servers:
+        if catalog is None:
+            complete = False
+        else:
+            models.update(catalog.models)
+            complete &= catalog.complete
+    ids = _report_ids(models)
+    if ids:
+        report["local-server"] = ids
+    return report if report or (complete and not models) else None
 
 
 def provisioning_context(provider: str, cwd: str, env: Mapping[str, str]) -> str:
@@ -639,7 +709,13 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 
 
 def _get_json(url: str, headers: Mapping[str, str], timeout: float) -> dict:
-    opener = urllib.request.build_opener(_NoRedirects())
+    try:
+        loopback = ipaddress.ip_address(urllib.parse.urlsplit(url).hostname or "").is_loopback
+    except ValueError:
+        loopback = False
+    # For literal loopback addresses, a refusal must come from the endpoint, not a proxy.
+    handlers = [urllib.request.ProxyHandler({})] if loopback else []
+    opener = urllib.request.build_opener(*handlers, _NoRedirects())
     try:
         with opener.open(urllib.request.Request(url, headers=dict(headers), method="GET"),
                          timeout=timeout) as response:
@@ -647,7 +723,8 @@ def _get_json(url: str, headers: Mapping[str, str], timeout: float) -> dict:
     except urllib.error.HTTPError as exc:
         raise _DiscoveryError("auth" if exc.code in (401, 403) else "failed") from None
     except urllib.error.URLError as exc:
-        # A TLS failure means something is there; any other, that nothing answered.
+        if loopback and isinstance(exc.reason, ConnectionRefusedError):
+            raise _DiscoveryError("connection_refused") from None
         raise _DiscoveryError("failed" if isinstance(exc.reason, ssl.SSLError) else "unreachable") from None
     if len(body) > MAX_BYTES:
         raise _DiscoveryError("failed")

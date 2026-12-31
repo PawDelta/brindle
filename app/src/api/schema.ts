@@ -2337,7 +2337,8 @@ export interface LocalCurrentJobDTO {
   job: LocalSetupJobDTO | null;
 }
 /**
- * A background setup or model download; also the payload (``job``) of ``local_models.job`` events.
+ * A background setup, model download or own-file identification; also the payload (``job``) of
+ * ``local_models.job`` events. ``file_id``: a done identify job's.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "LocalSetupJobDTO".
@@ -2346,9 +2347,10 @@ export interface LocalSetupJobDTO {
   cause?: string;
   code?: string;
   file?: string | null;
+  file_id?: string | null;
   free?: number | null;
   id: string;
-  kind: "setup" | "download";
+  kind: "setup" | "download" | "identify";
   model: string;
   needed?: number | null;
   phase: string;
@@ -2393,6 +2395,7 @@ export interface LocalRemovalPlanDTO {
 export interface LocalRuntimeModelDTO {
   agents?: number | null;
   assigned: string[] | null;
+  file_id?: string | null;
   fits: boolean | null;
   in_use: boolean | null;
   installed: boolean | null;
@@ -2400,6 +2403,8 @@ export interface LocalRuntimeModelDTO {
   min_memory_gb: number;
   name: string;
   on_disk: number | null;
+  path?: string | null;
+  refused?: string | null;
   running?: boolean | null;
   size: number;
   sizes: string[];
@@ -2476,6 +2481,7 @@ export interface LocalSavedModelDTO {
   context_tokens?: number | null;
   model: string;
   profile: string;
+  refused?: string | null;
   sizes: string[];
 }
 /**
@@ -2494,6 +2500,7 @@ export interface LocalSavedModelsDTO {
  */
 export interface LocalServerDTO {
   base_url: string;
+  blocked_by_org?: boolean;
   code?: string;
   installed?: boolean | null;
   models?: string[];

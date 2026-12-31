@@ -578,20 +578,29 @@ def test_creating_a_profile_writes_the_user_agent_file_and_refuses_what_is_wrong
     assert (code, path.read_text()) == (409, before)
 
 
-@pytest.mark.parametrize("allowed", [
-    "opus",
-    pytest.param("claude-opus-5-5", marks=pytest.mark.variant(
+@pytest.mark.parametrize("provider, providers, allowed, denied", [
+    pytest.param("claude", None, "opus", "haiku", id="opus"),
+    pytest.param("claude", None, "claude-opus-5-5", "haiku", id="claude-opus-5-5", marks=pytest.mark.variant(
         "profile creation must admit the Opus alias when launch will use an allowed version")),
+    pytest.param("native", ("local-server",), "qwen3-coder:30b", "other", id="local-server",
+                 marks=pytest.mark.variant("a grant for a model on a local server must not admit it on a hosted API")),
 ])
-def test_creating_a_profile_refuses_a_model_the_org_does_not_allow(world, repo, monkeypatch, allowed):
+def test_creating_a_profile_refuses_a_model_the_org_does_not_allow(world, repo, monkeypatch, provider, providers,
+                                                                  allowed, denied):
     from brindle.pro import team_policy
 
-    monkeypatch.setattr(team_policy, "access", lambda repo: Access(org_id="acme", allowed_models=(allowed,)))
-    body = {"repo": str(repo), "name": "my-agent", "description": "", "provider": "claude",
+    access = Access(org_id="acme", allowed_providers=providers, allowed_models=(allowed,))
+    monkeypatch.setattr(team_policy, "access", lambda repo: access)
+    body = {"repo": str(repo), "name": "my-agent", "description": "", "provider": provider,
             "effort": None, "instructions": "x", "rules": []}
-    assert _send("POST", "/v1/profiles", {**body, "model": "haiku"})[0] == 403
+    if provider == "native":
+        body["base_url"] = "http://localhost:11434/v1"
+    assert _send("POST", "/v1/profiles", {**body, "model": denied})[0] == 403
+    if provider == "native":
+        assert _send("POST", "/v1/profiles", {**body, "model": allowed, "base_url": "https://openrouter.ai"})[0] == 403
     assert not (config.user_profiles_dir() / "my-agent.md").exists()
-    assert _send("POST", "/v1/profiles", {**body, "model": "opus"})[0] == 200
+    model = "opus" if provider == "claude" else allowed
+    assert _send("POST", "/v1/profiles", {**body, "model": model})[0] == 200
 
 
 @pytest.fixture

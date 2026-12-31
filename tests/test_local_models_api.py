@@ -2,6 +2,7 @@
 
 import errno
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -9,13 +10,14 @@ import sys
 import time
 import urllib.error
 from types import SimpleNamespace
+from urllib.parse import urlencode
 
 import pytest
 
-from brindle import airgap, cascade, config, local_setup, model_availability, profiles, tmux, worker_models
+from brindle import airgap, cascade, config, doctor, local_setup, model_availability, profiles, tmux, worker_models
 from brindle.db import Agent, Workspace
 from brindle.native import client, local_models, manage, runner, runtime, serve
-from brindle.pro import team_policy
+from brindle.pro import managed_models, team_policy
 from brindle.service.errors import ServiceError
 
 SERVER = "http://127.0.0.1:8080"
@@ -58,12 +60,47 @@ def asked(monkeypatch):
 
 
 def test_finds_servers_and_sends_no_key(asked, monkeypatch):
+    from brindle.daemon.routes_local_models import saved_servers
+
     monkeypatch.setenv("OPENAI_API_KEY", "secret")
     found = {server.name: server for server in local_models.find_servers()}
     assert found["Ollama"].models == ("qwen3-coder:30b",) and found["llama.cpp"].models == ("a", "b")
     assert found["LM Studio"].models == () and found["LM Studio"].problem
     assert local_models.check_server("localhost:9000/").base_url == "http://localhost:9000/v1"
     assert len(asked) == 4 and "secret" not in str(asked)
+    access = team_policy.Access(org_id="org", allowed_providers=("ollama",), allowed_models=("b",))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+    kept = local_models.save_server(SERVER)
+    assert kept.models == ("b",) and not kept.blocked_by_org
+    name, _ = local_models._profile(kept.base_url, "b")
+    access = team_policy.Access(org_id="org", allowed_profiles=(name,))
+    assert local_models.check_server(SERVER).models == ("b",)
+    saved = local_models.save_model(SERVER, "b", [])
+    assert local_models.saved_models() == [saved]
+    access = team_policy.Access(org_id="org", allowed_providers=("brindle-local",))
+    [kept] = saved_servers(None, {}, {})["servers"]
+    assert kept["blocked_by_org"] and kept["base_url"] == SERVER + "/v1"
+    assert local_models.saved_models()[0].refused
+    assert refused(local_models.try_tool_call, SERVER, "b") == "policy"
+
+
+@pytest.mark.variant("a managed gateway must refuse an explicit Ollama endpoint even when all provider kinds are allowed")
+def test_managed_gateway_refuses_explicit_saved_server_profiles(repo, monkeypatch):
+    endpoint = "http://localhost:11434/v1"
+    root = str(repo)
+    saved = local_models.save_model(endpoint, "existing", ["light"], repo_root=root)
+    managed = managed_models.Managed("org", team_policy.ProviderConfig(
+        "openai-compatible", endpoint="https://gateway.example/v1"), False)
+    access = team_policy.Access(org_id="org", managed=managed)
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+
+    assert local_models.saved_models(root)[0].refused
+    assert refused(local_models.try_tool_call, endpoint, saved.model, repo_root=root) == "policy"
+    assert refused(local_models.save_model, endpoint, "new", ["medium"], repo_root=root) == "policy"
+    updated = local_models.save_model(endpoint, saved.model, [], repo_root=root)
+    assert updated.refused and updated.sizes == ()
+    local_models.forget_model(saved.profile, root)
+    assert not local_models.saved_models(root)
 
 
 @pytest.mark.parametrize("url, code", [
@@ -152,6 +189,7 @@ def test_tells_apart_why_a_server_cannot_be_used_and_whether_it_is_installed(mon
     found = {server.name: (server.code, server.installed) for server in local_models.find_servers()}
     assert found == {"Ollama": (code, False), "llama.cpp": (code, True),
                      "LM Studio": (code, False if sys.platform in ("darwin", "win32") else None)}
+    assert local_models.check_server("http://localhost:8000/v1").code == code
     # A place that can't be looked into says nothing either way.
     monkeypatch.setattr(local_models, "_places", lambda name: [os.path.abspath("locked")])
     stat = os.stat
@@ -166,12 +204,19 @@ def test_tells_apart_why_a_server_cannot_be_used_and_whether_it_is_installed(mon
         assert local_models._installed("Ollama") is None
 
 
-def test_the_app_reaches_it_through_the_daemons_routes(asked, machine):
+def test_the_app_reaches_it_through_the_daemons_routes(asked, machine, repo, monkeypatch):
     from test_daemon_actions import _send
 
-    code, out = _send("POST", "/v1/local-models/saved-servers", {"url": "http://127.0.0.1:9000"})
-    assert code == 200 and out["models"] == ["a", "b"], out
-    assert _send("GET", "/v1/local-models/saved-servers")[1]["servers"] == [out]
+    restricted = team_policy.Access(allowed_models=("b",))
+    monkeypatch.setattr(team_policy, "access", lambda root: restricted if root == str(repo) else team_policy.Access())
+    query = urlencode({"repo": str(repo)})
+    code, found = _send("GET", f"/v1/local-models/servers?{query}")
+    assert code == 200
+    assert next(server for server in found["servers"] if server["name"] == "llama.cpp")["models"] == ["b"]
+    code, out = _send("POST", "/v1/local-models/saved-servers", {"url": "http://127.0.0.1:9000", "repo": str(repo)})
+    assert code == 200 and out["models"] == ["b"], out
+    assert _send("GET", f"/v1/local-models/saved-servers?{query}")[1]["servers"] == [out]
+    assert _send("GET", "/v1/local-models/saved-servers")[1]["servers"][0]["models"] == ["a", "b"]
     code, out = _send("GET", "/v1/local-models/runtime")
     assert code == 200 and out["offer"]["model"] == runtime.PREFERRED_MODEL and out["refusal"] is None, out
     # A refusal keeps its code and status, and only a real true confirms another machine.
@@ -179,6 +224,219 @@ def test_the_app_reaches_it_through_the_daemons_routes(asked, machine):
     assert (code, out["error"]["code"]) == (409, "changed")
     remote = {"url": "https://models.example.com", "confirmed": "false"}
     assert _send("POST", "/v1/local-models/servers/check", remote)[0] == 400
+
+
+@pytest.mark.parametrize("save_allowed", [
+    True,
+    pytest.param(False, marks=pytest.mark.variant("an unsaved model uses its generated profile for tool-test admission")),
+])
+def test_daemon_tool_test_checks_the_saved_profile(repo, monkeypatch, save_allowed):
+    from brindle.daemon import routes_actions
+    from test_daemon_actions import _send
+
+    root = str(repo)
+    allowed, _ = local_models._profile(SERVER + "/v1", "a")
+    if save_allowed:
+        local_models.save_model(SERVER, "a", ["light"], repo_root=root)
+    local_models.save_model(SERVER, "b", ["medium"], repo_root=root)
+    if save_allowed:
+        read_exact = profiles._read_exact
+        monkeypatch.setattr(profiles, "_read_exact", lambda name, *args, **kwargs:
+                            None if name == "dev.qwen3-coder" else read_exact(name, *args, **kwargs))
+    access = team_policy.Access(org_id="org", allowed_profiles=(allowed,),
+                                allowed_providers=("ollama",), allowed_models=("a", "b", "unsaved"))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+    monkeypatch.setattr(routes_actions, "_spawn", lambda work: work())
+    events = []
+    monkeypatch.setattr(routes_actions.bus, "publish", lambda db, kind, **fields: events.append((kind, fields)))
+    calls = []
+
+    def complete(self, *args):
+        calls.append(self.endpoint.model)
+        return client.Reply(text="", tool_calls=[client.ToolCall("1", "add_numbers", {"a": 2, "b": 3})],
+                            stop_reason="tool_calls")
+
+    monkeypatch.setattr(client.Client, "complete", complete)
+    for model in ("a", "b", "unsaved"):
+        _send("POST", "/v1/local-models/servers/tool-test",
+              {"url": SERVER.removesuffix("/v1"), "model": model, "repo": root, "profile": allowed})
+    assert calls == ([] if save_allowed else ["a"])
+    first = ("job.failed", "policy") if save_allowed else ("job.done", True)
+    assert [(kind, fields.get("result", {}).get("ok") or fields["error"]["code"])
+            for kind, fields in events] == [first, ("job.failed", "policy"), ("job.failed", "policy")]
+
+
+@pytest.mark.variant("the managed endpoint mismatch must refuse an unsaved model whose kind and model are allowed")
+def test_daemon_tool_test_refuses_unsaved_model_outside_gateway(repo, monkeypatch):
+    from brindle.daemon import routes_actions
+    from test_daemon_actions import _send
+
+    managed = managed_models.Managed("org", team_policy.ProviderConfig(
+        "openai-compatible", endpoint="https://gateway.example/v1"), False)
+    access = team_policy.Access(org_id="org", managed=managed, allowed_providers=("hosted-api",),
+                                allowed_models=("unsaved",))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+    monkeypatch.setattr(routes_actions, "_spawn", lambda work: work())
+    events = []
+    monkeypatch.setattr(routes_actions.bus, "publish", lambda db, kind, **fields: events.append((kind, fields)))
+    calls = []
+
+    def complete(self, *args):
+        calls.append(self.endpoint)
+        return client.Reply(text="5", tool_calls=[], stop_reason="stop")
+
+    monkeypatch.setattr(client.Client, "complete", complete)
+
+    status, _ = _send("POST", "/v1/local-models/servers/tool-test",
+                      {"url": SERVER, "model": "unsaved", "repo": str(repo)})
+    assert status == 202
+    [(kind, fields)] = events
+    assert (kind, fields.get("error", {}).get("code"), calls) == ("job.failed", "policy", [])
+
+
+@pytest.mark.parametrize("saved", [
+    pytest.param(False, id="unsaved", marks=pytest.mark.variant(
+        "an unsaved gateway model must be checked against the gateway's effective model")),
+    pytest.param(True, id="saved", marks=pytest.mark.variant(
+        "a saved gateway model must not be tested after its routing profile is remapped")),
+])
+def test_daemon_tool_test_refuses_gateway_model_substitution(repo, monkeypatch, saved):
+    from brindle.daemon import routes_actions
+    from test_daemon_actions import _send
+
+    endpoint = "https://gateway.example/v1"
+    if saved:
+        local_models.save_model(endpoint, "requested", [], confirmed=True, repo_root=str(repo))
+    managed = managed_models.Managed("org", team_policy.ProviderConfig(
+        "openai-compatible", endpoint=endpoint, model_ids=("effective",)), False)
+    access = team_policy.Access(org_id="org", managed=managed)
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+    monkeypatch.setattr(routes_actions, "_spawn", lambda work: work())
+    events = []
+    monkeypatch.setattr(routes_actions.bus, "publish", lambda db, kind, **fields: events.append((kind, fields)))
+    calls = []
+
+    def complete(self, *args):
+        calls.append(self.endpoint)
+        return client.Reply(text="5", tool_calls=[], stop_reason="stop")
+
+    monkeypatch.setattr(client.Client, "complete", complete)
+    status, _ = _send("POST", "/v1/local-models/servers/tool-test",
+                      {"url": endpoint, "model": "requested", "repo": str(repo), "confirmed": True})
+    assert status == 202
+    [(kind, fields)] = events
+    assert (kind, fields.get("error", {}).get("code"), calls) == ("job.failed", "policy", [])
+    assert all(model in str(fields["error"]) for model in ("requested", "effective"))
+
+
+@pytest.mark.parametrize("policy", [
+    pytest.param("provider-kind", marks=pytest.mark.variant(
+        "the save route must reject a blocked provider kind before discovery or persistence")),
+    pytest.param("managed-endpoint", marks=pytest.mark.variant(
+        "the save route must reject an endpoint outside the managed gateway before discovery or persistence")),
+    pytest.param("unreadable", marks=pytest.mark.variant(
+        "an unreadable policy supplies neither a provider list nor a managed route")),
+])
+def test_daemon_save_server_checks_policy_before_discovery(asked, repo, monkeypatch, policy):
+    from test_daemon_actions import _send
+
+    route = "/v1/local-models/saved-servers"
+    assert _send("POST", route, {"url": "http://localhost:9000", "repo": str(repo)})[0] == 200
+    before = config.user_settings()["local_model_servers"]
+    asked.clear()
+    if policy == "managed-endpoint":
+        managed = managed_models.Managed("org", team_policy.ProviderConfig(
+            "openai-compatible", endpoint="https://gateway.example/v1"), False)
+        access = team_policy.Access(org_id="org", managed=managed, allowed_providers=("ollama",))
+    elif policy == "unreadable":
+        access = team_policy.Access(error="Could not read the organization policy")
+    else:
+        access = team_policy.Access(org_id="org", allowed_providers=("brindle-local",))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+
+    status, out = _send("POST", route, {"url": SERVER, "repo": str(repo)})
+    assert (status, out.get("error", {}).get("code"), config.user_settings()["local_model_servers"], asked) == (
+        403, "policy", before, [])
+    if policy == "unreadable":
+        assert access.error in str(out["error"])
+        status, out = _send("GET", route)
+        server, = out["servers"]
+        assert (status, server["models"], server["blocked_by_org"]) == (200, [], True)
+        assert _send("DELETE", route, {"base_url": before[0]})[0] == 200
+        assert not config.user_settings().get("local_model_servers")
+
+
+@pytest.mark.variant("a managed endpoint mismatch must hide offers from an otherwise allowed server kind")
+def test_managed_gateway_blocks_server_offers(asked, monkeypatch):
+    managed = managed_models.Managed("org", team_policy.ProviderConfig(
+        "openai-compatible", endpoint="https://gateway.example/v1"), False)
+    access = team_policy.Access(org_id="org", managed=managed, allowed_providers=("ollama",))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+
+    server = local_models.check_server(SERVER)
+    assert (server.blocked_by_org, server.models) == (True, ())
+
+    endpoint = "https://gateway.example/v1"
+    managed = managed_models.Managed("org", team_policy.ProviderConfig(
+        "openai-compatible", endpoint=endpoint, model_ids=("b",)), False)
+    access = team_policy.Access(org_id="org", managed=managed, allowed_models=("a", "b"))
+    server = local_models.check_server(endpoint, confirmed=True)
+    assert (server.blocked_by_org, server.models) == (False, ("b",))
+
+
+@pytest.mark.parametrize("failure, reachable", [
+    pytest.param("http", True, marks=pytest.mark.variant(
+        "HTTP errors carry the complete request URL and take the reachable-server diagnostic path")),
+    pytest.param("url", False, marks=pytest.mark.variant(
+        "transport errors may embed a credential-bearing URL in their reason")),
+    pytest.param("connection", False, marks=pytest.mark.variant(
+        "a transport error without a URL retains its diagnostic reason")),
+    pytest.param("query", False, marks=pytest.mark.variant(
+        "a transport error may quote a query without the full endpoint")),
+    pytest.param("userinfo", False, marks=pytest.mark.variant(
+        "http.client can reject a legacy endpoint and quote its user info")),
+])
+def test_probe_hides_query_credentials(monkeypatch, failure, reachable):
+    base_url = ("http://user:secret-value@localhost/v1" if failure == "userinfo"
+                else SERVER + "/v1?api-key=secret-value")
+    profile = profiles.Profile(name="legacy", description="", provider="native", prompt="",
+                               base_url=base_url, model="a")
+
+    reason = "Connection refused by test server"
+
+    def fail(request, **kwargs):
+        if failure == "http":
+            raise urllib.error.HTTPError(request.full_url, 403, "denied", {}, io.BytesIO())
+        if failure == "userinfo":
+            raise http.client.InvalidURL("Invalid port: 'secret-value@localhost'")
+        details = {"url": request.full_url, "connection": ConnectionRefusedError(reason),
+                   "query": "Invalid query: api-key=secret-value"}
+        raise urllib.error.URLError(details[failure])
+
+    monkeypatch.setattr("urllib.request.urlopen", fail)
+    ok, detail = runner.probe(runner.endpoint_for(profile))
+    assert ok is reachable
+    assert "secret-value" not in detail
+    if failure == "connection":
+        assert reason in detail
+
+
+def test_doctor_native_checks_hide_legacy_endpoint_credentials(monkeypatch):
+    base_url = SERVER + "/v1?api-key=secret-value"
+    statuses = {"offline": (False, "Connection refused"), "unknown-context": (True, "is available"),
+                "small-context": (True, "is available")}
+    legacy = [profiles.Profile(name=model, description="", provider="native", prompt="",
+                               base_url=base_url, model=model, context_tokens=8192) for model in statuses]
+    monkeypatch.setattr(profiles, "list_profiles", lambda root: legacy)
+    monkeypatch.setattr(runner, "probe", lambda endpoint: statuses[endpoint.model])
+    monkeypatch.setattr(runner, "is_ollama", lambda endpoint: True)
+    monkeypatch.setattr(runner, "server_context", lambda endpoint: 4096 if endpoint.model == "small-context" else None)
+
+    checks = doctor.native_checks(None)
+    assert {check.name for check in checks} == {
+        "model offline", "model unknown-context", "model small-context", "context unknown-context", "context small-context",
+    }
+    assert all("secret-value" not in check.detail for check in checks)
 
 
 def test_another_server_is_kept_until_it_and_its_models_are_removed(asked, repo, monkeypatch):
@@ -478,6 +736,44 @@ def test_a_policy_change_stops_a_queued_setup_or_download(repo, machine, monkeyp
         assert (local_models.setup_job().code, ran) == ("policy", [])
 
 
+@pytest.mark.parametrize("entry", [
+    pytest.param("status", marks=pytest.mark.variant("a required gateway suppresses an otherwise allowed runtime offer")),
+    pytest.param("setup", marks=pytest.mark.variant("a required gateway blocks setup before it queues installation")),
+    pytest.param("download", marks=pytest.mark.variant("a required gateway blocks fetching otherwise allowed weights")),
+    pytest.param("launch", marks=pytest.mark.variant("a required gateway blocks process admission for an allowed runtime")),
+    pytest.param("listed", marks=pytest.mark.variant("an assigned runtime remains visible with its gateway refusal")),
+])
+def test_required_gateway_refuses_local_runtime(repo, machine, monkeypatch, entry):
+    root = str(repo)
+    offer = local_models.runtime_status(root).offer
+    managed = managed_models.Managed("org", team_policy.ProviderConfig(
+        "openai-compatible", endpoint="https://gateway.example/v1"), False)
+    access = team_policy.Access(org_id="org", managed=managed,
+                                allowed_providers=("brindle-local",), allowed_models=(offer.model,))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+    queued = []
+
+    if entry == "status":
+        status = local_models.runtime_status(root)
+        assert status.offer is None and status.refusal[0] == "policy"
+    elif entry == "setup":
+        assert refused(local_models.start_setup, root, offer.id, background=queued.append) == "policy"
+    elif entry == "download":
+        assert refused(local_models.start_download, root, offer.model, background=queued.append) == "policy"
+    elif entry == "launch":
+        choice = runtime.selection(offer.model, config.user_settings())
+        with pytest.raises(serve.LaunchDenied) as caught:
+            serve._launch_policy(root, offer.model, [], choice)
+        assert caught.value.code == "policy"
+    else:
+        pick = local_models._pick(offer.model)
+        tier = next(iter(pick.tiers))
+        config.set_user(f"routing_{tier}", pick.id)
+        row, = local_models.runtime_models(repo_root=root)
+        assert row.assigned == (tier,) and row.refused
+    assert not queued
+
+
 @pytest.mark.variant("Regression: a download that waited for its lock fetched a model no longer allowed")
 def test_a_download_asks_again_once_it_may_fetch(repo, machine, monkeypatch):
     """The wait for the download lock can be long: permission is taken away during it."""
@@ -626,18 +922,18 @@ def test_unreadable_settings_are_unknown_not_off(repo, machine):
 
 def test_routing_is_saved_only_for_what_was_confirmed(repo, machine, monkeypatch):
     offer = local_models.runtime_status(str(repo)).offer
-    monkeypatch.setattr(worker_models, "ready", lambda m, signed_in: False)
+    monkeypatch.setattr(worker_models, "_ready", lambda m, signed_in: False)
     assert refused(local_models.turn_on_routing, str(repo), offer.id) == "not_ready"
 
     def edited_meanwhile(m, signed_in):
         config.set_user("local_runtime_extra", {"threads": 3})
         return True
 
-    monkeypatch.setattr(worker_models, "ready", edited_meanwhile)
+    monkeypatch.setattr(worker_models, "_ready", edited_meanwhile)
     assert refused(local_models.turn_on_routing, str(repo), offer.id) == "changed"
     assert "routing_light" not in config.user_settings()
     offer = local_models.runtime_status(str(repo)).offer
-    monkeypatch.setattr(worker_models, "ready", lambda m, signed_in: True)
+    monkeypatch.setattr(worker_models, "_ready", lambda m, signed_in: True)
     local_models.turn_on_routing(str(repo), offer.id)
     assert config.load_repo_config(repo).routing["light"] == [runtime.DEVELOPER_PROFILE]
     # The person's own Light choice is neither replaced nor cleared.
@@ -645,6 +941,18 @@ def test_routing_is_saved_only_for_what_was_confirmed(repo, machine, monkeypatch
     assert refused(local_models.turn_on_routing, str(repo), offer.id) == "already_routed"
     local_models.turn_off_routing()
     assert config.user_settings()["routing_light"] == "claude-haiku"
+
+
+@pytest.mark.variant("the brindle-local grant allows a built-in download through the job")
+def test_download_with_brindle_local_grant(repo, machine, monkeypatch):
+    model, queued, fetched = runtime.SMALL_MODEL, [], []
+    access = team_policy.Access(org_id="org", allowed_providers=("brindle-local",))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+    monkeypatch.setattr(runtime, "ensure_model", lambda name, *args, **kwargs: fetched.append(name))
+
+    local_models.start_download(str(repo), model, background=queued.append)
+    queued.pop()()
+    assert local_models.setup_job().state == "done" and fetched == [model]
 
 
 def test_a_chosen_model_is_downloaded_set_up_and_routed(repo, machine, monkeypatch):
@@ -673,7 +981,7 @@ def test_a_chosen_model_is_downloaded_set_up_and_routed(repo, machine, monkeypat
     queued.pop()()
     assert local_models.setup_job().state == "done" and started == [small]
 
-    monkeypatch.setattr(worker_models, "ready", lambda m, signed_in: True)
+    monkeypatch.setattr(worker_models, "_ready", lambda m, signed_in: True)
     config.set_user("routing_light", runtime.PICK_ID)
     assert refused(local_models.turn_on_routing, root, offer.id, model=small, size="medium") == "size_not_offered"
     # Light went to the preferred model since the person looked: neither taken over nor turned off.
@@ -1050,6 +1358,41 @@ def test_one_model_is_deleted_while_a_server_runs_on_another(machine, monkeypatc
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
+def test_policy_keeps_saved_and_downloaded_models_for_removal(tiny, asked, monkeypatch):
+    payload, part = tiny
+    path = part.with_name("model.gguf")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(payload)
+    server = local_models.save_server(SERVER)
+    local_models.save_model(SERVER, "a", ["light", "medium"])
+    access = team_policy.Access(org_id="org", allowed_providers=("claude",))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+    # Refused, it can give a task back but take no new one, nor a new context size.
+    assert refused(local_models.save_model, SERVER, "a", ["light", "heavy"]) == "policy"
+    assert refused(local_models.save_model, SERVER, "a", ["light"], context_tokens=999) == "policy"
+    update, rules = config.update_user, config.user_settings()["routing_rules"]
+    with monkeypatch.context() as edited:     # another edit takes light back just before the save writes
+        edited.setattr(config, "update_user", lambda key, change: (
+            update(key, lambda now: {k: v for k, v in now.items() if k != "light"}), update(key, change)))
+        assert refused(local_models.save_model, SERVER, "a", ["light"]) == "policy"
+    assert "light" not in config.user_settings()["routing_rules"]
+    config.set_user("routing_rules", rules)
+    assert local_models.save_model(SERVER, "a", ["light"]).sizes == ("light",)
+    saved, = local_models.saved_models()
+    downloaded, = local_models.runtime_models()
+    assert saved.refused and downloaded.refused and downloaded.installed
+    access = team_policy.Access(error="policy unavailable")
+    assert local_models.saved_models()[0].refused and local_models.runtime_models()[0].refused
+    access = team_policy.Access(org_id="org", allowed_providers=("claude",))
+    assert refused(local_models.forget_server, server.base_url) == "has_models"
+    local_models.forget_model(saved.profile, expected=saved)
+    local_models.forget_server(server.base_url)
+    local_models.remove_downloads(local_models.plan_removal(downloaded.name).id)
+    assert not local_models.saved_models() and not local_models.saved_servers() and not path.exists()
+    assert not local_models.runtime_models()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
 def test_removal_deletes_only_the_confirmed_files(machine, monkeypatch):
     payload = b"pinned model"
     shard = runtime.ModelFile("model.gguf", hashlib.sha256(payload).hexdigest(), len(payload))
@@ -1093,7 +1436,165 @@ def test_removal_deletes_only_the_confirmed_files(machine, monkeypatch):
     assert not path.exists() and not local_models.runtime_status().removable
 
 
+def test_unsupported_runtime_does_not_identify_or_look_up_a_file(repo, monkeypatch):
+    weights = repo / "mine.gguf"
+    weights.write_bytes(b"weights")
+    config.set_user("local_runtime_model_path", str(weights))
+    monkeypatch.setattr(runtime, "supported", lambda: False)
+    monkeypatch.setattr(runtime, "_root", lambda: pytest.fail("accessed runtime records"))
+    assert runtime.model_file_id(weights) is None
+    assert refused(local_models.start_identify) == "unsupported"
+    with pytest.raises(RuntimeError):
+        runtime.register_model_file(weights)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
+@pytest.mark.parametrize("cancel_before_commit", [
+    pytest.param(False, id="commit", marks=pytest.mark.variant(
+        "a finished identify job must publish the path and file ID together in the model response")),
+    pytest.param(True, id="cancel", marks=pytest.mark.variant(
+        "cancellation before committing identification must leave the model without a file ID")),
+])
+def test_the_identify_job_returns_the_own_files_id_and_the_row_shows_it(repo, machine, cancel_before_commit):
+    from brindle.daemon.routes_local_models import runtime_models
+
+    weights, adapter = repo / "mine.gguf", repo / "adapter.gguf"
+    weights.write_bytes(b"weights")
+    adapter.write_bytes(b"adapter")
+    local_models.save_runtime_settings({"model_path": str(weights), "lora_path": str(adapter)})
+    adapter.unlink()    # the model can't be launched now, but its file can still be named
+    custom = lambda: next(m for m in local_models.runtime_models() if m.name == runtime.CUSTOM_MODEL)  # noqa: E731
+    assert custom().file_id is None
+    queued, told = [], []
+    cancellations = []
+
+    def changed(job):
+        told.append(job)
+        if cancel_before_commit and job.phase == "verify" and job.state == "running" and not cancellations:
+            cancellations.append(local_models.cancel_job(job.id).id)
+        elif not cancel_before_commit and job.phase == "install" and job.state == "running":
+            cancellations.append((runtime.model_file_id(weights), refused(local_models.cancel_job, job.id)))
+
+    job = local_models.start_identify(on_change=changed, background=queued.append)
+    assert (job.kind, job.state) == ("identify", "running")
+    queued.pop()()
+    if cancel_before_commit:
+        assert cancellations == [job.id]
+        assert local_models.setup_job().code == "cancelled" and custom().file_id is None
+        assert "download" not in local_models.setup_job().reason.lower()
+        return
+    assert cancellations == [(None, "not_cancellable")]
+    expected = "gguf-" + hashlib.sha256(b"weights").hexdigest()
+    assert (local_models.setup_job().state, local_models.setup_job().file_id) == ("done", expected)
+    row = next(row for row in runtime_models(None, {}, {})["models"] if row["name"] == runtime.CUSTOM_MODEL)
+    assert told[-1].file_id == expected
+    assert (row["path"], row["file_id"]) == (str(weights), expected)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The file-id record reader is POSIX-only")
+@pytest.mark.parametrize("retarget", [
+    False,
+    pytest.param(True, marks=[
+        pytest.mark.skipif(sys.platform == "win32", reason="Creating symlinks can require privileges"),
+        pytest.mark.variant("retargeting the configured symlink must preserve the selected file's record"),
+    ]),
+])
+def test_identifying_a_previous_selection_preserves_the_selected_files_id(repo, machine, retarget):
+    first, selected = repo / "a.gguf", repo / "b.gguf"
+    first.write_bytes(b"A")
+    selected.write_bytes(b"B")
+    local_models.save_runtime_settings({"model_path": str(selected)})
+    local_models.start_identify(background=lambda run: run())
+    selected_id = local_models.setup_job().file_id
+    assert selected_id
+    choice = first
+    if retarget:
+        choice = repo / "choice.gguf"
+        choice.symlink_to(first)
+    local_models.save_runtime_settings({"model_path": str(choice)})
+
+    def changed(job):
+        if job.phase == "install" and job.state == "running":
+            if retarget:
+                choice.unlink()
+                choice.symlink_to(selected)
+            else:
+                local_models.save_runtime_settings({"model_path": str(selected)})
+
+    local_models.start_identify(on_change=changed, background=lambda run: run())
+    custom = next(m for m in local_models.runtime_models() if m.name == runtime.CUSTOM_MODEL)
+    assert custom.file_id == selected_id
+    assert local_models.setup_job().state == "failed"
+    assert local_models.setup_job().file_id is None
+    if not retarget:
+        assert local_models.setup_job().code == "changed"
+
+
+@pytest.mark.variant("the identify request carries a file selection that can already be stale")
+@pytest.mark.parametrize("running, stale", [
+    (False, True),
+    pytest.param(True, True, marks=pytest.mark.variant("a running identify job must not satisfy a stale request")),
+    pytest.param(True, False, marks=pytest.mark.variant("a current request must not reuse a job for the previous file")),
+])
+def test_identify_refuses_stale_selection(repo, machine, monkeypatch, running, stale):
+    from test_daemon_actions import _send
+
+    first, selected = repo / "a.gguf", repo / "b.gguf"
+    first.write_bytes(b"A")
+    selected.write_bytes(b"B")
+    local_models.save_runtime_settings({"model_path": str(selected if stale else first)})
+    queued = []
+    start = local_models._start
+
+    def queue(kind, model, run, allow, on_change, background, **kwargs):
+        return start(kind, model, run, allow, on_change, queued.append, **kwargs)
+
+    monkeypatch.setattr(local_models, "_start", queue)
+    job = local_models.start_identify() if running else None
+    if not stale:
+        local_models.save_runtime_settings({"model_path": str(selected)})
+    status, body = _send("POST", "/v1/local-models/runtime/identify", {"path": str(first if stale else selected)})
+    assert status == 409 and body["error"]["code"] == "changed"
+    assert local_models.setup_job() == job
+    assert len(queued) == int(running)
+
+
+def test_remove_own_model_through_the_settings_route_with_an_invalid_adapter(repo):
+    from test_daemon_actions import _send
+
+    weights, adapter = repo / "mine.gguf", repo / "missing.gguf"
+    weights.write_bytes(b"weights")
+    config.set_user("local_runtime_model_path", str(weights))
+    config.set_user("local_runtime_lora_path", str(adapter))
+
+    body = {"changes": {"model_path": None}, "expected": {"model_path": str(weights)}}
+    code, out = _send("PUT", "/v1/local-models/runtime/settings", body)
+    assert code == 200 and out["model_path"] is None
+    assert out["lora_path"] == str(adapter) and out["problem"] and weights.exists()
+
+
 def test_a_removed_custom_model_still_lists_its_tasks_to_take_back(repo, machine):
     config.set_user("routing_light", f"local-brindle-{runtime.CUSTOM_MODEL.removesuffix('-gguf')}")
     custom = next(m for m in local_models.runtime_models() if m.name == runtime.CUSTOM_MODEL)
     assert custom.assigned == ("light",)
+
+
+def test_custom_file_removed_during_selection_keeps_inventory(repo, machine, monkeypatch):
+    weights = repo / "mine.gguf"
+    weights.write_bytes(b"weights")
+    config.set_user("local_runtime_model_path", str(weights))
+    read_id = runtime.model_file_id
+    reads = []
+
+    def remove_during_selection(path):
+        file_id = read_id(path)
+        reads.append(path)
+        if len(reads) == 2:
+            weights.unlink()
+        return file_id
+
+    monkeypatch.setattr(runtime, "model_file_id", remove_during_selection)
+    rows = {row.name: row for row in local_models.runtime_models()}
+    assert rows.keys() == {*runtime.MODELS, runtime.CUSTOM_MODEL}
+    assert rows[runtime.CUSTOM_MODEL].on_disk is None
+    assert not weights.exists()

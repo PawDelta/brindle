@@ -242,7 +242,7 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
         key = read_key if raw_keys() else (lambda: typer.prompt("Pick", default="q", show_default=False).strip().lower())
     if is_ready is None:
         signed_in = doctor.signed_in_providers()
-        is_ready = lambda m: worker_models.ready(m, signed_in)      # noqa: E731
+        is_ready = lambda m: worker_models.ready(m, signed_in, os.getcwd())      # noqa: E731
     cli_setup = cli_setup or sign_in
     local_setup = local_setup or (lambda model: local.setup_model(
         model, say=echo, ask=lambda p: typer.confirm(p.replace(" [y/N]", "").strip(), default=False)))

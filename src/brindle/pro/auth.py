@@ -63,6 +63,7 @@ import urllib.response
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from itertools import zip_longest
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -115,6 +116,12 @@ class TransportError(AuthError):
                  unsent: bool = False) -> None:
         super().__init__(message, code=code)
         self.network, self.unsent = network, unsent
+
+
+class _ResponseDecodeError(TransportError):
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class AirGapped(TransportError):
@@ -464,9 +471,9 @@ class UrllibTransport:
         try:
             obj = json.loads(body.decode("utf-8")) if body else {}
         except (UnicodeDecodeError, ValueError):
-            raise TransportError(f"backend returned a non-JSON response (HTTP {status})") from None
+            raise _ResponseDecodeError(f"backend returned a non-JSON response (HTTP {status})", status) from None
         if not isinstance(obj, dict):
-            raise TransportError("backend returned an unexpected response")
+            raise _ResponseDecodeError("backend returned an unexpected response", status)
         return status, obj
 
     def request(self, method: str, url: str, form: dict | None,
@@ -838,6 +845,40 @@ def _fetch_entitlement(client: Client, access: str, now: float | None, org_id: s
     return got
 
 
+_ENTITLEMENT_QUERY_BYTES = 2000
+
+
+def _model_report_query(params: dict, models: dict[str, list[str]]) -> str | None:
+    def encode(report: dict[str, list[str]]) -> str:
+        return urllib.parse.urlencode({**params, "available_models": json.dumps(report, separators=(",", ":"))},
+                                      safe=",")
+
+    query = encode(models)
+    # urlencode returns ASCII, so its length is the byte count on the wire.
+    if len(query) <= _ENTITLEMENT_QUERY_BYTES:
+        return query
+    if "ollama" in models and "local-server" in models and set(models["ollama"]).issubset(models["local-server"]):
+        models = {kind: ids for kind, ids in models.items() if kind != "ollama"}
+        query = encode(models)
+        if len(query) <= _ENTITLEMENT_QUERY_BYTES:
+            return query
+
+    local = ("brindle-local", "local-server", "ollama")
+    kinds = [kind for kind in (*local, *sorted(models.keys() - set(local))) if kind in models]
+    kept: dict[str, list[str]] = {}
+    fitted_query = None
+    # Give each catalog one turn per round, with local catalogs first.
+    for round_ids in zip_longest(*(models[kind] for kind in kinds)):
+        for kind, model_id in zip(kinds, round_ids):
+            if model_id is None:
+                continue
+            candidate = {**kept, kind: [*kept.get(kind, ()), model_id]}
+            encoded = encode(candidate)
+            if len(encoded) <= _ENTITLEMENT_QUERY_BYTES:
+                kept, fitted_query = candidate, encoded
+    return fitted_query
+
+
 def _ask_entitlement(client: Client, access: str, now: float, org_id: str | None, params: dict):
     from brindle import providers
 
@@ -846,17 +887,31 @@ def _ask_entitlement(client: Client, access: str, now: float, org_id: str | None
     names = _signed_in_providers() if asks else []
     if names:
         params["providers"] = ",".join(names)
+        if len(urllib.parse.urlencode(params, safe=",")) > _ENTITLEMENT_QUERY_BYTES:
+            del params["providers"]
+    plain_query = urllib.parse.urlencode(params, safe=",")
+    path = "/entitlement" + ("?" + plain_query if plain_query else "")
+    report_query = None
     if asks and org_id is not None and not airgap.enabled():
         from brindle.model_availability import reportable_models
 
         try:
             models = reportable_models(names)
             if models is not None:
-                params["available_models"] = json.dumps(models, separators=(",", ":"))
+                report_query = _model_report_query(params, models)
         except Exception:  # noqa: BLE001 - reporting models must never break a refresh
             pass
-    path = "/entitlement" + ("?" + urllib.parse.urlencode(params, safe=",") if params else "")
-    status, body = client.get(path, token=access)
+    if report_query is None:
+        status, body = client.get(path, token=access)
+    else:
+        try:
+            status, body = client.get("/entitlement?" + report_query, token=access)
+        except _ResponseDecodeError as e:
+            if e.status not in (403, 413, 414):
+                raise
+            status, body = e.status, {}
+        if status in (413, 414) or (status == 403 and not isinstance(body.get("error"), str)):
+            status, body = client.get(path, token=access)
     if status == 401:
         return 401
     if status != 200:

@@ -1,4 +1,5 @@
 import io
+import sys
 import urllib.error
 from types import SimpleNamespace
 
@@ -116,6 +117,43 @@ def test_picker_sets_up_the_runtime_before_saving_routing(db, repo, monkeypatch)
     assert any(serve.is_llama(s.host) for s in serve.local_servers(root))
 
 
+@pytest.mark.parametrize("path", [
+    "setup",
+    pytest.param("wait", marks=pytest.mark.variant("warmup must reject a still-answering failed server")),
+    pytest.param("request", marks=pytest.mark.variant("the client must withhold a prompt after verification fails")),
+])
+def test_setup_refuses_owned_server_with_failed_identity_check(repo, monkeypatch, path):
+    model = runtime.CUSTOM_MODEL
+    weights = repo / "own.gguf"
+    weights.write_bytes(b"weights")
+    set_user("local_runtime_model_path", str(weights))
+    host = serve.llama_base_url(model).removesuffix("/v1")
+    access = team_policy.Access(org_id="acme", allowed_providers=("brindle-local",), allowed_models=(model,))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+    monkeypatch.setattr(runtime, "supported", lambda: True)
+    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 64)
+    alias = runtime.selection(model).alias
+    monkeypatch.setattr(runner, "llama_status", lambda endpoint, seconds: (True, endpoint.model == alias))
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
+    serve._record_started(host, 4242, alias=alias, identified=True)
+    server = serve.Server(host, models=[model])
+    assert local_setup.setup_runtime(str(repo), model=model).ready
+    # The verifier has marked the record, but the server still answers while shutdown is blocked.
+    serve._save_started(serve._records(), launch=(host, {"verification_failed": True}))
+    if path == "request":
+        monkeypatch.setattr(client, "_opener", lambda **kw: SimpleNamespace(open=lambda req, **kw: io.BytesIO(b"{}")))
+        with pytest.raises(client.ClientError, match="failed its file identity check"):
+            client.Client(server.endpoint)._post({})
+    elif path == "wait":
+        with pytest.raises(serve.LaunchDenied) as failure:
+            serve.wait_reachable(server)
+        assert failure.value.code == "policy"
+    else:
+        result = local_setup.setup_runtime(str(repo), model=model)
+        assert not result.ready and result.fallback and result.code == "policy"
+        assert "failed its file identity check" in result.reason
+
+
 @pytest.mark.variant("the picker must recheck org policy at Popen after downloads finish")
 def test_picker_runtime_launch_rechecks_policy_after_download(repo, monkeypatch):
     root = str(repo)
@@ -183,6 +221,7 @@ def test_direct_setup_protects_the_recorded_server_while_it_loads(db, repo, monk
     monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
     monkeypatch.setattr(serve, "_is_llama_server", lambda pid: True)
     monkeypatch.setattr(serve, "_stop_group", lambda *args: True)
+    monkeypatch.setattr("brindle.procs.alive", lambda pid: False)   # the fake pid may belong to a real process
     host = serve.llama_base_url().removesuffix("/v1")
 
     def start(server, **kw):
@@ -334,3 +373,29 @@ def test_cli_setup_is_refused_by_the_orgs_policy(repo, monkeypatch):
     monkeypatch.setattr(local_setup, "setup_runtime", lambda *a, **kw: pytest.fail("set up despite the policy"))
 
     assert CliRunner().invoke(cli.app, ["local", "setup"], input="y\n").exit_code == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The file-id record reader is POSIX-only")
+@pytest.mark.variant("CLI setup must authorize a custom model using its registered file ID")
+def test_cli_setup_accepts_a_custom_model_allowed_by_file_id(repo, monkeypatch):
+    from typer.testing import CliRunner
+
+    from brindle import cli
+
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(runtime, "supported", lambda: True)
+    monkeypatch.setattr(runtime, "_root", lambda: repo / "runtime")
+    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 64)
+    weights = repo / "own.gguf"
+    weights.write_bytes(b"weights")
+    set_user("local_runtime_model_path", str(weights))
+    file_id = runtime.register_model_file(weights)
+    access = team_policy.Access(org_id="acme", allowed_providers=("brindle-local",), allowed_models=(file_id,))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+
+    def setup(root, *, say, model, expected, authorize):
+        authorize()
+        return local_setup.SetupResult(ready=True, model=model)
+
+    monkeypatch.setattr(local_setup, "setup_runtime", setup)
+    assert CliRunner().invoke(cli.app, ["local", "setup"], input="y\n").exit_code == 0

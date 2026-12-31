@@ -4,20 +4,25 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import platform
 import re
 import shutil
 import stat
+import sys
 import tarfile
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 from brindle import filelock, private_file
+
+log = logging.getLogger(__name__)
 
 PORT = 11535  # llama-server, loopback only
 PREFERRED_MODEL = "qwen3.8-27b"
@@ -140,10 +145,18 @@ class Selection:
     lora: Path | None
     extra: tuple[str, ...]
     size: int | None
+    file_id: str | None = None
 
     @property
     def unverified(self) -> bool:
         return self.weights is not None or self.lora is not None
+
+
+def _resolved_file(value: str | Path) -> Path:
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        raise ValueError("Choose a file by absolute path")
+    return path.resolve(strict=True)
 
 
 def _custom_file(value: object, setting: str) -> tuple[Path | None, os.stat_result | None]:
@@ -152,10 +165,7 @@ def _custom_file(value: object, setting: str) -> tuple[Path | None, os.stat_resu
     try:
         if not isinstance(value, str):
             raise ValueError
-        path = Path(value).expanduser()
-        if not path.is_absolute():
-            raise ValueError
-        path = path.resolve(strict=True)
+        path = _resolved_file(value)
         info = path.stat()
         if (path.suffix.lower() != ".gguf" or not stat.S_ISREG(info.st_mode) or info.st_size <= 0
                 or re.search(r"-\d{5}-of-\d{5}\.gguf$", path.name, re.IGNORECASE)):
@@ -205,7 +215,15 @@ def selection(model: str, user: dict | None = None) -> Selection:
         identity = json.dumps([model, str(weights), _fingerprint(weights_info) if weights_info else None,
                                str(lora), _fingerprint(lora_info) if lora_info else None, args])
         alias = "brindle-" + hashlib.sha256(identity.encode()).hexdigest()
-    return Selection(alias, weights, lora, tuple(args), size)
+    file_id = model_file_id(weights) if weights else None
+    if weights:
+        try:
+            current = weights.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            raise ValueError("The selected model changed") from None
+        if _fingerprint(current) != _fingerprint(weights_info):
+            raise ValueError("The selected model changed")
+    return Selection(alias, weights, lora, tuple(args), size, file_id)
 
 
 def supported() -> bool:
@@ -548,6 +566,142 @@ def engine_path() -> Path | None:
         return None
     root = _root()
     return _installed_engine(root / _ENGINE_ARCHIVE, root / _ENGINE_RELEASE)
+
+
+def hash_model_file(path: Path, progress: OnProgress | None = None) -> tuple[str, list[int]]:
+    """Read a resolved regular file and return its digest and opening fingerprint."""
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("Choose a regular model file")
+    digest = hashlib.sha256()
+    with os.fdopen(private_file.open_no_link(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)), "rb") as source:
+        before = os.fstat(source.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError("Choose a regular model file")
+        last = 0.0
+        while chunk := source.read(1024 * 1024):
+            digest.update(chunk)
+            now = time.monotonic()
+            if progress and now - last >= _PROGRESS_SECONDS:
+                progress(Progress("verify", path.name, source.tell(), before.st_size))
+                last = now
+        if progress:
+            progress(Progress("verify", path.name, source.tell(), before.st_size))
+    return digest.hexdigest(), _fingerprint(before)
+
+
+@contextmanager
+def model_hash_priority():
+    """Give the verifier's hash background CPU and I/O priority on macOS."""
+    if sys.platform != "darwin":
+        yield
+        return
+    import ctypes
+
+    libc = ctypes.CDLL(None)
+    original = libc.qos_class_self() or 0x15  # QOS_CLASS_DEFAULT for an unspecified thread.
+    libc.pthread_set_qos_class_self_np(0x09, 0)  # QOS_CLASS_BACKGROUND
+    try:
+        yield
+    finally:
+        libc.pthread_set_qos_class_self_np(original, 0)
+
+
+def model_fingerprint(path: Path) -> list[int] | None:
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    return _fingerprint(info) if stat.S_ISREG(info.st_mode) else None
+
+
+def _model_identity_path() -> Path:
+    return _root() / "custom-gguf.json"
+
+
+def reconcile_model_identity(path: Path, fingerprint: list[int] | None, digest: str | None) -> bool:
+    """Publish a stable verification result without overwriting another selection's identity."""
+    record_path = _model_identity_path()
+    with filelock.locked(record_path.with_suffix(".lock")):
+        if model_fingerprint(path) != fingerprint:
+            return False
+        record = _read_record(record_path)
+        if isinstance(record, dict) and record.get("path") == str(path):
+            verified = {} if digest is None else {"path": str(path), "fingerprint": fingerprint, "sha256": digest}
+            if verified == record:
+                return True
+            if digest is not None and digest == record.get("sha256"):
+                _write_record(record_path, verified)
+            else:
+                try:
+                    private_file.write_text(record_path, json.dumps(verified))
+                except OSError:
+                    try:
+                        record_path.unlink(missing_ok=True)
+                    except OSError:
+                        # With no separate revocation record, the old approval remains on disk.
+                        # The verifier hashes a relaunched server's file on its first sweep.
+                        log.warning("Could not update or remove the invalid custom model identity record")
+    return True
+
+
+def register_model_file(path: Path, progress: OnProgress | None = None, *,
+                        commit: Callable[[Callable[[], None]], None] | None = None) -> str:
+    """Hash the person's own GGUF at ``path`` and record its sha256 with the file's
+    fingerprint, so :func:`model_file_id` can name it; returns that id. Reads the
+    file only: no grant is needed to identify it. A settings caller can wrap
+    the record write to recheck its selection under the settings writer lock."""
+    _require_platform()
+    configured = path
+    path = _resolved_file(path)
+    digest, fingerprint = hash_model_file(path, progress)
+    private_file.make_dir(_root())
+    if progress:
+        progress(Progress("install", path.name))
+
+    def write() -> None:
+        record_path = _model_identity_path()
+        with filelock.locked(record_path.with_suffix(".lock")):
+            try:
+                unchanged = _resolved_file(configured) == path and model_fingerprint(path) == fingerprint
+            except (OSError, ValueError, RuntimeError):
+                unchanged = False
+            if not unchanged:
+                raise ValueError("The model changed while it was being identified")
+            _write_record(record_path, {"path": str(path), "fingerprint": fingerprint, "sha256": digest})
+
+    if commit is None:
+        write()
+    else:
+        commit(write)
+    file_id = "gguf-" + digest
+    if model_file_id(configured) != file_id:
+        raise OSError("Could not record the model's identity")
+    return file_id
+
+
+def model_file_id(path: Path) -> str | None:
+    """The stable id an org admin allows the person's own GGUF by: ``gguf-`` and
+    its sha256, from :func:`register_model_file`'s record while the file's
+    fingerprint still matches it; None otherwise (never a hash of the whole
+    file on a policy check)."""
+    if not supported():
+        return None
+    try:
+        path = _resolved_file(path)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    record = _read_record(_model_identity_path())
+    if not isinstance(record, dict) or record.get("path") != str(path):
+        return None
+    digest = record.get("sha256")
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if (stat.S_ISREG(info.st_mode) and record.get("fingerprint") == _fingerprint(info)
+            and isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)):
+        return "gguf-" + digest
+    return None
 
 
 def model_path(name: str) -> Path | None:

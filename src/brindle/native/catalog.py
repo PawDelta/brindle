@@ -34,6 +34,8 @@ AZURE_ENV = {
     "azure": ("AZURE_RESOURCE_NAME", "AZURE_API_KEY"),
     "azure-cognitive-services": ("AZURE_COGNITIVE_SERVICES_RESOURCE_NAME", "AZURE_COGNITIVE_SERVICES_API_KEY"),
 }
+AZURE_OPENAI_HOST_SUFFIXES = (".openai.azure.com", ".cognitiveservices.azure.com")
+AZURE_HOST_SUFFIXES = (*AZURE_OPENAI_HOST_SUFFIXES, ".services.ai.azure.com")
 
 
 @dataclass(frozen=True)
@@ -189,10 +191,11 @@ def is_azure_url(spec: str, base_url: str) -> bool:
     """Recognize a Models.dev Azure route even without a cached provider table."""
     if spec.partition("/")[0] not in AZURE_ENV:
         return False
+    from brindle.native import serve
+
     try:
         url = urllib.parse.urlsplit(base_url)
-        return url.scheme == "https" and (url.hostname or "").endswith(
-            (".openai.azure.com", ".cognitiveservices.azure.com"))
+        return url.scheme == "https" and serve.endpoint_hostname(base_url).endswith(AZURE_OPENAI_HOST_SUFFIXES)
     except ValueError:
         return False
 

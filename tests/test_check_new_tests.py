@@ -176,9 +176,13 @@ def test_the_base_tests_collect_against_the_base_source_worth_committing(tmp_pat
     # branch's installed brindle it would be a collection error, not the base's tests
     (tmp_path / "src/brindle").mkdir(parents=True)
     (tmp_path / "src/brindle/__init__.py").write_text("ONLY_IN_BASE = 1\n")
+    (tmp_path / "design").mkdir()
+    (tmp_path / "design/example.contract.json").write_text('["base"]')
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests/test_a.py").write_text(
-        "from brindle import ONLY_IN_BASE\n\n\ndef test_base():\n    assert ONLY_IN_BASE\n")
+        "import json, pytest\nfrom pathlib import Path\nfrom brindle import ONLY_IN_BASE\n"
+        "cases = json.loads(Path('design/example.contract.json').read_text())\n"
+        "@pytest.mark.parametrize('case', cases)\ndef test_base(case):\n    assert ONLY_IN_BASE\n")
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts/x.py").write_text("")
     (tmp_path / "pyproject.toml").write_text("[project]\nname = 'base'\n")
@@ -186,7 +190,8 @@ def test_the_base_tests_collect_against_the_base_source_worth_committing(tmp_pat
     gate._git("add", ".", cwd=tmp_path)
     gate._git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base", cwd=tmp_path)
     monkeypatch.setattr(gate, "ROOT", tmp_path)
-    assert gate.tests_at("HEAD", ["tests/test_a.py"]) == {"tests/test_a.py::test_base": None}
+    (tmp_path / "design/example.contract.json").write_text('["head"]')
+    assert gate.tests_at("HEAD", ["tests/test_a.py"]) == {"tests/test_a.py::test_base[base]": None}
 
 
 @pytest.mark.variant("regression: a session branch judged against a stale local main counted origin's "

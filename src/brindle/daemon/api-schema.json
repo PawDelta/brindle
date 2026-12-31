@@ -14345,7 +14345,7 @@
     "LocalCurrentJobDTO": {
       "$defs": {
         "LocalSetupJobDTO": {
-          "description": "A background setup or model download; also the payload (``job``) of ``local_models.job`` events.",
+          "description": "A background setup, model download or own-file identification; also the payload (``job``) of\n``local_models.job`` events. ``file_id``: a done identify job's.",
           "properties": {
             "cause": {
               "default": "",
@@ -14369,6 +14369,18 @@
               "default": null,
               "title": "File"
             },
+            "file_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "File Id"
+            },
             "free": {
               "anyOf": [
                 {
@@ -14388,7 +14400,8 @@
             "kind": {
               "enum": [
                 "setup",
-                "download"
+                "download",
+                "identify"
               ],
               "title": "Kind",
               "type": "string"
@@ -14579,6 +14592,18 @@
           ],
           "title": "Assigned"
         },
+        "file_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File Id"
+        },
         "fits": {
           "anyOf": [
             {
@@ -14642,6 +14667,30 @@
             }
           ],
           "title": "On Disk"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "refused": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Refused"
         },
         "running": {
           "anyOf": [
@@ -14723,6 +14772,18 @@
               ],
               "title": "Assigned"
             },
+            "file_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "File Id"
+            },
             "fits": {
               "anyOf": [
                 {
@@ -14786,6 +14847,30 @@
                 }
               ],
               "title": "On Disk"
+            },
+            "path": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Path"
+            },
+            "refused": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Refused"
             },
             "running": {
               "anyOf": [
@@ -14948,7 +15033,7 @@
           "type": "object"
         },
         "LocalSetupJobDTO": {
-          "description": "A background setup or model download; also the payload (``job``) of ``local_models.job`` events.",
+          "description": "A background setup, model download or own-file identification; also the payload (``job``) of\n``local_models.job`` events. ``file_id``: a done identify job's.",
           "properties": {
             "cause": {
               "default": "",
@@ -14972,6 +15057,18 @@
               "default": null,
               "title": "File"
             },
+            "file_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "File Id"
+            },
             "free": {
               "anyOf": [
                 {
@@ -14991,7 +15088,8 @@
             "kind": {
               "enum": [
                 "setup",
-                "download"
+                "download",
+                "identify"
               ],
               "title": "Kind",
               "type": "string"
@@ -15274,6 +15372,18 @@
           "title": "Profile",
           "type": "string"
         },
+        "refused": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Refused"
+        },
         "sizes": {
           "items": {
             "type": "string"
@@ -15319,6 +15429,18 @@
               "title": "Profile",
               "type": "string"
             },
+            "refused": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Refused"
+            },
             "sizes": {
               "items": {
                 "type": "string"
@@ -15358,6 +15480,11 @@
         "base_url": {
           "title": "Base Url",
           "type": "string"
+        },
+        "blocked_by_org": {
+          "default": false,
+          "title": "Blocked By Org",
+          "type": "boolean"
         },
         "code": {
           "default": "",
@@ -15416,6 +15543,11 @@
             "base_url": {
               "title": "Base Url",
               "type": "string"
+            },
+            "blocked_by_org": {
+              "default": false,
+              "title": "Blocked By Org",
+              "type": "boolean"
             },
             "code": {
               "default": "",
@@ -15483,7 +15615,7 @@
       "type": "object"
     },
     "LocalSetupJobDTO": {
-      "description": "A background setup or model download; also the payload (``job``) of ``local_models.job`` events.",
+      "description": "A background setup, model download or own-file identification; also the payload (``job``) of\n``local_models.job`` events. ``file_id``: a done identify job's.",
       "properties": {
         "cause": {
           "default": "",
@@ -15507,6 +15639,18 @@
           "default": null,
           "title": "File"
         },
+        "file_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File Id"
+        },
         "free": {
           "anyOf": [
             {
@@ -15526,7 +15670,8 @@
         "kind": {
           "enum": [
             "setup",
-            "download"
+            "download",
+            "identify"
           ],
           "title": "Kind",
           "type": "string"
@@ -40197,6 +40342,10 @@
     {
       "method": "POST",
       "path": "/v1/local-models/runtime/download"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/local-models/runtime/identify"
     },
     {
       "method": "GET",

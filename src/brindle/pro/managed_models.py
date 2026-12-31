@@ -51,6 +51,7 @@ from dataclasses import dataclass, replace
 from brindle import secrets
 from brindle.pro.team_policy import (ANTIGRAVITY_ENDPOINT_ROUTES, CLAUDE_CLOUD_ROUTES,
                                      CODEX_ENDPOINT_ROUTES, AgentSetup, OrgPolicy, ProviderConfig)
+from brindle.redact import endpoint_address
 
 log = logging.getLogger(__name__)
 
@@ -272,8 +273,8 @@ def refusal(m: Managed, profile) -> str | None:
         if not c.endpoint:
             return f"org {m.org_id}'s managed provider has no endpoint for a native profile"
         if profile.base_url and profile.base_url.rstrip("/") != c.endpoint.rstrip("/"):
-            return (f"{who} points at {profile.base_url}, not {c.endpoint}, the endpoint org "
-                    f"{m.org_id} manages; remove its base_url")
+            return (f"{who} points at {endpoint_address(profile.base_url)}, not {endpoint_address(c.endpoint)}, "
+                    f"the endpoint org {m.org_id} manages; remove its base_url")
     else:
         return (f"{who} uses {provider}, which can't run on {where}, the provider org "
                 f"{m.org_id} manages")
@@ -300,8 +301,8 @@ def _route_refusal(m: Managed, profile, who: str) -> str | None:
         # it followed an azure / openai-compatible provider_config.
         want = m.codex.base_url
         if profile.base_url and profile.base_url.rstrip("/") != want.rstrip("/"):
-            return (f"{who} points at {profile.base_url}, not {want}, the endpoint org "
-                    f"{m.org_id} manages; remove its base_url")
+            return (f"{who} points at {endpoint_address(profile.base_url)}, not {endpoint_address(want)}, "
+                    f"the endpoint org {m.org_id} manages; remove its base_url")
         return None
     elsewhere = sorted(k for k in profile.env if k in ROUTING_ENV)
     if elsewhere:

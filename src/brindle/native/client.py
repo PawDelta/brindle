@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -130,6 +131,7 @@ class Endpoint:
     region: str | None = None    # bedrock and vertex
     project: str | None = None   # vertex
     api_key_env: str | None = None
+    file_id: str | None = None    # a launch authorized for one specific custom GGUF
 
     def url(self, stream: bool = False) -> str:
         """Where requests go. Only the cloud routes have a separate streaming URL."""
@@ -175,11 +177,13 @@ class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
     the endpoint's say-so."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        from brindle.native import serve
+
         old = urllib.parse.urlsplit(req.full_url)
         try:
             new = urllib.parse.urlsplit(urllib.parse.urljoin(req.full_url, newurl))
-            same = (old.scheme, (old.hostname or "").lower(), old.port) == \
-                   (new.scheme, (new.hostname or "").lower(), new.port)
+            same = (old.scheme, serve.endpoint_hostname(req.full_url).lower(), old.port) == \
+                   (new.scheme, serve.endpoint_hostname(new.geturl()).lower(), new.port)
         except ValueError:
             same = False
         if not same:
@@ -279,7 +283,11 @@ class Client:
         if serve.is_llama(base):
             return False
         if base not in self._ollama_hosts:
-            kind = serve.is_local(base) and runner.ollama_kind(self.endpoint, TAGS_TIMEOUT)
+            try:
+                local = serve.is_local(base, strict=True)
+            except ValueError:
+                raise ClientError("Invalid model endpoint") from None
+            kind = local and runner.ollama_kind(self.endpoint, TAGS_TIMEOUT)
             if kind is None:
                 return None
             self._ollama_hosts[base] = kind
@@ -291,7 +299,11 @@ class Client:
     def _release_local(self) -> None:
         # Ollama's OpenAI compatibility API can ignore keep_alive. A native
         # request without a prompt applies it even on those server versions.
-        if not self._local_ollama():
+        try:
+            ollama = self._local_ollama()
+        except ClientError:
+            return
+        if not ollama:
             return
         from brindle.native import runner
 
@@ -583,13 +595,17 @@ class Client:
             payload = {k: v for k, v in payload.items() if k != "stream"}
         data = json.dumps(payload).encode("utf-8")
         last: ClientError | None = None
-        url = self.endpoint.url(stream)
         # Defence in depth for air-gap mode: the profile gate at launch is the
         # first line, this refuses an endpoint that still isn't local (a
         # base_url overridden after the gate, or a profile wrongly marked local).
-        from brindle import airgap
+        from brindle import airgap, spawn
         from brindle.native import runner, runtime, serve
 
+        try:
+            url = self.endpoint.url(stream)
+            serve.endpoint_hostname(url)
+        except ValueError:
+            raise ClientError("Invalid model endpoint") from None
         try:
             airgap.guard(url, "model request")
         except airgap.AirGapError as e:
@@ -600,7 +616,10 @@ class Client:
             request_data = data
             if llama:
                 try:
-                    alias = runtime.selection(self.endpoint.model).alias
+                    selection = runtime.selection(self.endpoint.model)
+                    if self.endpoint.file_id and selection.file_id != self.endpoint.file_id:
+                        raise ClientError("The authorized model file changed")
+                    alias = selection.alias
                 except (OSError, ValueError):
                     raise ClientError("could not resolve the local runtime selection") from None
                 if alias != self.endpoint.model:
@@ -621,11 +640,22 @@ class Client:
                     if served is None:
                         raise urllib.error.URLError(f"llama-server model {self.endpoint.model} is unverified")
                     try:
-                        current_alias = runtime.selection(self.endpoint.model).alias
+                        current = runtime.selection(self.endpoint.model)
                     except (OSError, ValueError):
                         raise ClientError("could not resolve the local runtime selection") from None
-                    if current_alias != wire.model:
+                    if current != selection:
                         raise ClientError("the local runtime selection changed before the request")
+                    try:
+                        if self.endpoint.file_id:
+                            serve.require_model_verification(self.endpoint.base_url, current, self.endpoint.file_id)
+                        else:
+                            serve.require_model_identity(self.endpoint.base_url)
+                    except serve.LaunchDenied as e:
+                        raise ClientError(str(e)) from None
+                    except BlockingIOError:
+                        raise urllib.error.URLError("The local runtime is busy updating its server record") from None
+                    except (OSError, ValueError, spawn.Busy, subprocess.SubprocessError):
+                        raise ClientError("Could not verify the running model's identity") from None
                 if llama and not serve.llama_owned(self.endpoint.base_url):
                     raise ClientError("unowned llama-server on the reserved port; refusing to send credentials or prompts")
                 opener = _opener(loopback=True) if llama else _opener()
