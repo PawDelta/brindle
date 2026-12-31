@@ -182,9 +182,9 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
     if (!offer) throw new Error(offers[model]?.refusal?.reason ?? "No model is available.");
     return client.turnOnLocalRouting({ offer_id: offer.id, model, size, repo, expected: models?.models.find((m) => m.assigned?.includes(size))?.name ?? null });
   });
-  const setFile = (key: "model_path" | "lora_path", value: string | null, expected = settings?.[key]) =>
+  const setFile = (key: "model_path" | "lora_path", value: string | null, expected: unknown = settings?.[key]) =>
     run(() => client.saveLocalRuntimeSettings({ [key]: value }, { [key]: expected ?? null }));
-  const chooseFile = async (key: "model_path" | "lora_path", expected = settings?.[key]) => {
+  const chooseFile = async (key: "model_path" | "lora_path", expected: unknown = settings?.[key]) => {
     if (!pickFile) return;
     try { const path = await pickFile("Choose a GGUF file", ["gguf"]); if (path) await setFile(key, path, expected); } catch (e) { setError(message(e)); }
   };
