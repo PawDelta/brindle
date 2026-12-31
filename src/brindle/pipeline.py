@@ -1779,8 +1779,10 @@ def _on_review(db: DB, reviewer: Agent, ws: Workspace, approved: bool,
             _tell(db, parent_id,
                   agents.condense(
                       f"[brindle pipeline] `{ws.branch}` stopped automatic fixes: the same review "
-                      f"findings returned past {cfg.review_rounds} fix round(s). This needs you: "
-                      "choose whether to ship with the known findings, defer, or redesign the approach.",
+                      f"findings returned past {cfg.review_rounds} fix round(s). Choose the next "
+                      "step yourself: redesign the approach, narrow the change, or defer the findings and "
+                      "record why (record_decision). Ask the person only if that leaves a security, "
+                      "data-loss or privacy defect, or changes what they asked for.",
                       f"Latest review ({reviewer.id}):\n{summary}"), worker.id)
         return True, False
     _send_back(db, ws, worker, cfg, summary, has_supervisor_action(summary),
@@ -1811,7 +1813,7 @@ def _send_back(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig, summary: s
             _tell(db, worker.parent_id,
                   f"[brindle pipeline] `{ws.branch}` reached the suggested cap of "
                   f"{cfg.review_rounds} fix round(s); fixes continue. Strongly consider "
-                  "redesigning the approach, deferring, or asking the user; "
+                  "redesigning the approach, narrowing the change or deferring; the choice is yours; "
                   "stop it with remove_workspace.", worker.id)
         progress = (f"round {rounds}, past the suggested {cfg.review_rounds}"
                     if rounds > cfg.review_rounds else f"round {rounds} of {cfg.review_rounds}")

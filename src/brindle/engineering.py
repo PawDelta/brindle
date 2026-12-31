@@ -50,11 +50,11 @@ Keeping changes simple:
   only into genuinely independent parts; don't break one change into many
   tiny workers or invent interfaces just to split it.
 - When the complete fix outgrows the request (much larger, riskier or more
-  cross-cutting), put the choice to the user before expanding: the smaller
-  diff and the broader one, each with what it fixes and leaves unresolved,
-  files touched, risks and verification, and your recommendation. Never pick
-  an incomplete fix silently to keep a diff small; don't ask about routine,
-  low-risk changes.
+  cross-cutting), choose between the smaller diff and the broader one
+  yourself, and report what you chose, why, and what it leaves unresolved.
+  Never pick an incomplete fix silently to keep a diff small. Put the choice
+  to the user, with your recommendation, only when the broader fix changes
+  the outcome they asked for or is hard to undo.
 - When successive review rounds find related defects, stop patching: reassess
   the design and its shared invariants, and prefer consolidating or
   simplifying when that lowers the regression risk, keeping the earlier

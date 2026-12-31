@@ -7455,7 +7455,7 @@ def forget_files(agent: Agent) -> None:
     """Files brindle keeps outside the DB for a removed agent."""
     from brindle.config import brindle_home
 
-    with suppress(OSError):      # Claude Code's system prompt on Windows (providers._system_prompt_file)
+    with suppress(OSError):      # Claude Code's or Codex's instructions on Windows (providers._system_prompt_file)
         (brindle_home() / "system-prompts" / f"{agent.id}.md").unlink()
     providers.forget_tasks(agent.id)     # a task too long for Windows' command line
     if agent.provider == "opencode":
