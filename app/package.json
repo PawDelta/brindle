@@ -44,6 +44,9 @@
     "twitter-text": "3.1.0"
   },
   "devDependencies": {
+    "@iconify-json/flag": "1.2.19",
+    "@iconify-json/fluent-emoji-flat": "1.2.6",
+    "@iconify-json/noto": "1.2.10",
     "@playwright/test": "1.63.0",
     "@tailwindcss/vite": "4.3.3",
     "@tauri-apps/cli": "2.12.3",
