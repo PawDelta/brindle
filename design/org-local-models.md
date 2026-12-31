@@ -65,7 +65,7 @@ Not a goal: a per-server allowlist (by URL). Server URLs are never reported.
 |---|---|---|
 | brindle local | `brindle-local` | brindle's llama-server on its reserved loopback ports (`runtime.MODEL_PORTS`, 11535-11538) |
 | own server | `local-server` | any other non-hosted base_url: Ollama, LM Studio, llama.cpp's own server, vLLM, another machine on the network |
-| hosted API | `hosted-api` | `native/cloud.CLOUD_APIS` (bedrock, vertex) and hosted OpenAI/Anthropic-compatible APIs with a key (OpenRouter, ...) |
+| hosted API | `hosted-api` | `native/cloud.CLOUD_APIS` (bedrock, vertex), known hosted API hosts such as OpenRouter, and Azure OpenAI, Azure Cognitive Services and Azure AI Foundry endpoints |
 
 `native` stays a valid stored slug and means all three (see Compatibility).
 The slugs fit the website's provider pattern (`^[a-z0-9][a-z0-9_-]{0,31}$`).
@@ -86,9 +86,13 @@ in this order:
 2. `serve.is_llama(base_url)` → `brindle-local`. This is exactly the test the
    runtime uses to claim its ports, so a URL with a query, a user name or
    another path is not brindle's runtime.
-3. No `base_url` (the API's own host) or a host on the hosted list
-   (`HOSTED_HOSTS`: the hosts of `worker_models` KEY picks, `openrouter.ai`,
-   `api.openai.com`, `api.anthropic.com`) → `hosted-api`.
+3. No `base_url` (the API's own host), a known hosted API host (such as
+   `openrouter.ai`, `api.openai.com` or `api.anthropic.com`), or a subdomain of
+   `openai.azure.com`, `cognitiveservices.azure.com` or `services.ai.azure.com`
+   → `hosted-api`. Host matching ignores a trailing DNS root dot. The Azure
+   client sends requests to the profile's `base_url`, so that host decides
+   whether the endpoint is hosted. A member can use `api: azure` with their
+   own server.
 4. Anything else → `local-server`.
 
 Rule 4 is deliberate: a URL brindle doesn't know is a server the member set
@@ -297,7 +301,7 @@ Refusal text names the switch: "org X doesn't allow brindle's local runtime" /
 
 - Old engines refuse native entirely under new-slug lists (above). Mitigation:
   the website can show members on an old version from the entitlement refresh.
-- `HOSTED_HOSTS` drift: a new hosted pick whose host isn't listed would be
+- Drift in the hosted host list: a new hosted pick whose host isn't listed would be
   classified `local-server`. Mitigation: derive the list from `worker_models`
   KEY picks, and a test that every KEY pick classifies `hosted-api`.
 - An own GGUF replaced or touched in place loses its id (its fingerprint no

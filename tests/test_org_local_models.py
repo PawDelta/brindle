@@ -304,6 +304,37 @@ def test_own_server_admission_and_frozen_route(monkeypatch):
     assert not tp.Access().allows_native(None, "unknown", profile.model)
 
 
+def test_catalog_azure_admission_uses_the_resolved_host(repo, monkeypatch):
+    from brindle import policy
+    from brindle.config import RepoConfig
+    from brindle.native import catalog
+
+    folder = repo / ".brindle/agents"
+    folder.mkdir(parents=True, exist_ok=True)
+    name = "my-azure"
+    (folder / f"{name}.md").write_text("---\nprovider: native\nmodel: azure/gpt-4o\n---\n")
+    monkeypatch.setenv("AZURE_RESOURCE_NAME", "my-resource")
+    monkeypatch.setenv("AZURE_API_KEY", "test-key")
+    monkeypatch.setattr(catalog, "refresh_async", lambda: None)
+    monkeypatch.setattr(catalog, "load", lambda: {"azure": {"models": {"gpt-4o": {}}}})
+    p = tp.OrgPolicy("org_1", 1, allowed_providers=(tp.OWN_SERVER,))
+    monkeypatch.setattr(tp.ProPolicy, "policy", lambda self: p)
+    monkeypatch.setattr(policy, "plugin", lambda cfg, root: tp.ProPolicy(root))
+
+    local = policy.assign_decision(RepoConfig(), str(repo), name, "task", "assign")
+    p = tp.OrgPolicy("org_1", 2, allowed_providers=(tp.HOSTED_API,))
+    hosted = policy.assign_decision(RepoConfig(), str(repo), name, "task", "assign")
+    assert (local.allowed, hosted.allowed) == (False, True)
+
+
+def test_invalid_native_endpoint_explains_the_refusal():
+    kind = tp.native_kind("openai", "gpu-box.lan:8000/v1")
+    access = tp.Access()
+    assert not access.allows_native(None, kind, "test-model")
+    assert access.native_denial(kind, "test-model") == "Invalid model endpoint"
+    assert tp.Access(error="Policy unavailable").native_denial(kind, "test-model") == "Policy unavailable"
+
+
 def test_managed_model_and_endpoint_are_judged_together(monkeypatch):
     from brindle import profiles, worker_models
     from brindle.pro import managed_models

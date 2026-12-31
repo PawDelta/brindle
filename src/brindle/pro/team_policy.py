@@ -1374,7 +1374,11 @@ def native_kind(api: str | None, base_url: str | None, managed_endpoint: str | N
         return HOSTED_API
     if serve.is_llama(base_url):
         return LOCAL_RUNTIME
+    host = host.removesuffix(".")
     if host in {urlsplit(url).hostname for url in (*catalog.DEFAULT_BASE_URLS.values(), OPENROUTER_URL)}:
+        return HOSTED_API
+    # Foundry is hosted, but its inference URLs aren't all Azure OpenAI routes.
+    if not host.startswith(".") and host.endswith(catalog.AZURE_HOST_SUFFIXES):
         return HOSTED_API
     return OWN_SERVER
 
@@ -1665,6 +1669,8 @@ class Access:
     def native_denial(self, kind: str, model: str | None, file_id: str | None = None, **kwargs) -> str:
         if self.error:
             return self.error
+        if kind == "unknown":
+            return "Invalid model endpoint"
         if not kind_allowed(self.allowed_providers, kind):
             return f"org {self.org_id} doesn't allow {KIND_NAMES.get(kind, 'this model source')}"
         if not local_model_allowed(self.allowed_models, kind, model, file_id):

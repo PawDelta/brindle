@@ -34,6 +34,8 @@ AZURE_ENV = {
     "azure": ("AZURE_RESOURCE_NAME", "AZURE_API_KEY"),
     "azure-cognitive-services": ("AZURE_COGNITIVE_SERVICES_RESOURCE_NAME", "AZURE_COGNITIVE_SERVICES_API_KEY"),
 }
+AZURE_OPENAI_HOST_SUFFIXES = (".openai.azure.com", ".cognitiveservices.azure.com")
+AZURE_HOST_SUFFIXES = (*AZURE_OPENAI_HOST_SUFFIXES, ".services.ai.azure.com")
 
 
 @dataclass(frozen=True)
@@ -191,8 +193,7 @@ def is_azure_url(spec: str, base_url: str) -> bool:
         return False
     try:
         url = urllib.parse.urlsplit(base_url)
-        return url.scheme == "https" and (url.hostname or "").endswith(
-            (".openai.azure.com", ".cognitiveservices.azure.com"))
+        return url.scheme == "https" and (url.hostname or "").endswith(AZURE_OPENAI_HOST_SUFFIXES)
     except ValueError:
         return False
 
