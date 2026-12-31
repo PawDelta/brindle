@@ -231,6 +231,7 @@ def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] |
     import json
     import urllib.error
     import urllib.request
+    from urllib.parse import parse_qsl, unquote, urlsplit
 
     from brindle.native import serve
 
@@ -252,8 +253,21 @@ def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] |
     except urllib.error.HTTPError as e:
         e.close()
         return True, None, f"reachable (HTTP {e.code} from {endpoint_address(url)}; couldn't list models)"
-    except (urllib.error.URLError, TimeoutError, OSError, CredentialError, ValueError):
-        return False, None, f"not reachable: {endpoint_address(base)}"
+    except (urllib.error.URLError, TimeoutError, OSError, CredentialError, ValueError) as e:
+        address = endpoint_address(base)
+        reason = str(getattr(e, "reason", e)).replace(url, endpoint_address(url))
+        if base:
+            reason = reason.replace(base, address)
+        try:
+            parts = urlsplit(base)
+        except ValueError:
+            return False, None, f"not reachable: {address}"
+        private = (parts.username, parts.password, parts.query, parts.fragment,
+                   *(value for _, value in parse_qsl(parts.query, keep_blank_values=True)))
+        decoded = unquote(reason)
+        if any(part and (part in reason or unquote(part) in decoded) for part in private):
+            reason = address
+        return False, None, f"not reachable: {reason or address}"
     try:
         data = json.loads(body)
         items = data.get("data") if isinstance(data, dict) else data

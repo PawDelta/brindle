@@ -47,10 +47,11 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, replace
+
 from brindle import secrets
-from brindle.redact import endpoint_address
 from brindle.pro.team_policy import (ANTIGRAVITY_ENDPOINT_ROUTES, CLAUDE_CLOUD_ROUTES,
                                      CODEX_ENDPOINT_ROUTES, AgentSetup, OrgPolicy, ProviderConfig)
+from brindle.redact import endpoint_address
 
 log = logging.getLogger(__name__)
 

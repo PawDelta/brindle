@@ -289,24 +289,34 @@ def test_managed_gateway_blocks_server_offers(asked, monkeypatch):
     assert (server.blocked_by_org, server.models) == (True, ())
 
 
-@pytest.mark.parametrize("error, reachable", [
-    (urllib.error.HTTPError, True),
-    pytest.param(urllib.error.URLError, False, marks=pytest.mark.variant(
+@pytest.mark.parametrize("failure, reachable", [
+    ("http", True),
+    pytest.param("url", False, marks=pytest.mark.variant(
         "transport errors may embed a credential-bearing URL in their reason")),
+    pytest.param("connection", False, marks=pytest.mark.variant(
+        "a transport error without a URL retains its diagnostic reason")),
+    pytest.param("query", False, marks=pytest.mark.variant(
+        "a transport error may quote a query without the full endpoint")),
 ])
-def test_probe_hides_query_credentials(monkeypatch, error, reachable):
+def test_probe_hides_query_credentials(monkeypatch, failure, reachable):
     profile = profiles.Profile(name="legacy", description="", provider="native", prompt="",
                                base_url=SERVER + "/v1?api-key=secret-value", model="a")
 
+    reason = "Connection refused by test server"
+
     def fail(request, **kwargs):
-        if reachable:
-            raise error(request.full_url, 403, "denied", {}, io.BytesIO())
-        raise error(request.full_url)
+        if failure == "http":
+            raise urllib.error.HTTPError(request.full_url, 403, "denied", {}, io.BytesIO())
+        details = {"url": request.full_url, "connection": ConnectionRefusedError(reason),
+                   "query": "Invalid query: api-key=secret-value"}
+        raise urllib.error.URLError(details[failure])
 
     monkeypatch.setattr("urllib.request.urlopen", fail)
     ok, detail = runner.probe(runner.endpoint_for(profile))
     assert ok is reachable
     assert "secret-value" not in detail
+    if failure == "connection":
+        assert reason in detail
 
 
 def test_another_server_is_kept_until_it_and_its_models_are_removed(asked, repo, monkeypatch):
