@@ -6288,7 +6288,48 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
         return fresh
 
     def authorize(write=True):
+        entering = confirm and write and state["stage"] == "body"
+        before = state.get("entered")    # an earlier attempt's Enter, which may yet go in
+        # The body's writes (load-buffer, paste-buffer): noted before them, so
+        # a process that ends after the paste but before progress("body") leaves
+        # a draft that may be whole, and perhaps sent by hand, never "lead only".
+        body_next = (write and message_id is not None
+                     and (state["stage"] == "lead" or (state["stage"] is None and not state["lead"])))
+        if body_next and not state.get("body_writing"):
+            record(body_writing=True)
+        if entering:
+            # Before the key itself: a process that ends right after it must
+            # not leave a message that may have gone in to be typed again.
+            # Written first: the write can wait behind another writer, and
+            # every check below must judge the pane as it is after that wait.
+            record(entered=True)
+        try:
+            _authorize(write)
+        except _PasteBlocked:
+            if entering:     # stopped before this key: what was known before it stands
+                try:
+                    record(entered=bool(before))
+                except _PasteBlocked:
+                    pass
+            if body_next:    # stopped before the body's paste: it never went in
+                try:
+                    record(body_writing=False)
+                except _PasteBlocked:
+                    pass
+            raise
+
+    def _authorize(write):
         fresh = current()
+        if write and state["stage"] == "body" and (message_id is not None or confirm):
+            # Right before Enter, in either mode, and first, so the input and
+            # ownership checks below sample the pane after this capture: a
+            # dialog the CLI raised since the body went in (an approval
+            # mid-turn) would take the key. Judged outside the draft, which
+            # may quote an approval's words.
+            screen = tmux.capture(fresh.tmux_window, lines=200, escapes=True, server=server_of(fresh))
+            if _live_dialog(get_provider(fresh.provider), screen):
+                raise _PasteBlocked
+            fresh = current()   # the capture can itself block across a pane or sign-in change
         if message_id is not None and fresh.mode == "interactive":
             if not write:
                 baseline[0] = _pane_input(fresh)
@@ -6328,10 +6369,6 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
             # The pane or sign-in can change while the chat transaction waits for its locks.
             with dispatch():
                 current()
-        if confirm and write and state["stage"] == "body":
-            # Before the key itself: a process that ends right after it must
-            # not leave a message that may have gone in to be typed again.
-            record(entered=True)
 
     def record(**fields):
         # Merged into the mark as hooks left it (db.record_pane_delivery), and
@@ -6418,6 +6455,21 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
 # How long a CLI may take to take in a message after Enter (Provider.confirms_enter)
 # before it is left to a later flush to look at again.
 ENTER_TAKEN_WITHIN = 2.0
+
+
+def _live_dialog(provider, screen: str) -> bool:
+    """Whether ``screen`` shows a dialog (an approval) waiting for a key, its
+    composer's draft left out: text the person or brindle typed can quote one."""
+    from brindle import prompt_answer
+
+    plain, styled = prompt_answer.plain(screen).splitlines(), screen.splitlines()
+    start, end = provider._draft_bounds(screen, plain)
+    if len(plain) == len(styled) and 0 <= start < end <= len(styled):
+        # The draft's words blanked in place, its prompt mark and the layout
+        # kept: what it quotes isn't on screen as a menu.
+        rows = [*styled[:start], "› ", *([""] * (end - start - 1)), *styled[end:]]
+        screen = "\n".join(rows) + ("\n" if screen.endswith("\n") else "")
+    return provider.screen_state(screen) == "waiting"
 
 
 def _typed_text(state: dict) -> str:
@@ -6683,11 +6735,15 @@ def _retire_orphaned_delivery(db: DB, agent: Agent) -> None:
         state = json.loads(saved)
         if state.get("pane") == agent.tmux_window and state.get("server") == server_of(agent):
             return
-        if (state.get("stage") != "submitted" and state.get("provider") == agent.provider
-                and get_provider(agent.provider).confirms_enter and _recorded_input(db, agent, state)):
+        confirms = state.get("provider") == agent.provider and get_provider(agent.provider).confirms_enter
+        received = _recorded_input(db, agent, state) if confirms and state.get("stage") != "submitted" else None
+        if received:
             db.replace_mark(agent.id, "pane-delivery", saved, json.dumps({**state, "stage": "submitted"}))
             continue
-        if db.settle_pane_delivery(agent.id, saved):
+        # A body written (or whose paste began) with nothing to say whether it went in:
+        # unresolved, as in the same pane (_resume_pane_delivery), never typed into the new one.
+        written = state.get("stage") == "body" or state.get("body_writing")
+        if db.settle_pane_delivery(agent.id, saved, ambiguous=bool(confirms and written and received is None)):
             return
 
 
@@ -6730,7 +6786,13 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
             if received or (received is None and (
                     state.get("entered") or state.get("input") is not None or _pane_input(agent) is not None)):
                 return False  # the person may have sent and recalled this draft
-        if stage == "lead" and not (led and _partial_composer(agent, state, "lead")):
+        # Resuming after the lead pastes at the cursor: in Codex, whose composer
+        # brindle can place the cursor in (_draft_is_whole), only with it still
+        # right behind the lead and, where the input was saved, no key pressed since.
+        resumable = led and _partial_composer(agent, state, "lead") and (
+            agent.provider != "codex"
+            or (_draft_is_whole(agent, state) and (state.get("input") is None or _untouched(agent, state))))
+        if stage == "lead" and not resumable:
             if wrote and provider.confirms_enter and _taken_in(
                     db, agent, state, lambda: state.get("entered") and _untouched(agent, state)):
                 # brindle's Enter, taken in late, or the person's own: even
@@ -6742,7 +6804,8 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
                 return True
             if not _composer_settled(agent):
                 return False  # the person's text and this delivery's are still there: theirs to send or clear
-            if state["stage"] != "lead":
+            # A body whose paste began counts as written: it may have gone in whole.
+            if state["stage"] != "lead" or state.get("body_writing"):
                 # Stopped after the body, and the composer is empty with no
                 # turn running. A prompt carrying it would have acknowledged
                 # it (_acknowledge_submitted: Claude Code, OpenCode; Codex's
@@ -6753,9 +6816,17 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
                 # alike: kept unresolved, neither retyped, offered nor counted.
                 # So is a Codex delivery whose Enter was pressed with no record
                 # that it went in, or whose body was typed with no telling.
+                # One reading of Codex's record decides it: the input can be
+                # appended after an earlier look missed it, and then it went in.
+                received = _recorded_input(db, agent, state) if provider.confirms_enter else None
+                if received:
+                    db.mark_delivered(row["id"])
+                    db.set_mark(agent.id, "pane-delivery", None)
+                    _claim_working(db, agent)
+                    _flush_messages(db, agent.id)
+                    return True
                 if (state.get("turn_started") or state.get("entered")
-                        or (provider.confirms_enter and state["stage"] == "body"
-                            and _recorded_input(db, agent, state) is None)):
+                        or (provider.confirms_enter and received is None)):
                     db.retain_unresolved(row["id"], agent.id)
                 else:
                     db.set_mark(agent.id, "pane-delivery", None)
@@ -10788,15 +10859,25 @@ def _codex_input(entry: dict) -> str | None:
 
 def _codex_inputs_since(path: Path, since: float) -> list[tuple[float, str]] | None:
     """Every input the rollout at ``path`` says Codex took in at or after
-    ``since``, and when, newest first; None if nothing in it can be read."""
-    texts = None
+    ``since``, and when, newest first; None if nothing in it can be read, or
+    if the part read (its last _ABSORBED_READ_MAX bytes) ends before reaching
+    ``since``: an input older than that window would be missed, so no answer."""
+    texts, reached = None, False
     for entry in _entries_newest_first(path):
         texts = texts or []
         at = _transcript_time(entry.get("timestamp"))
         if at is not None and at < since:
+            reached = True
             break
         if at is not None and (text := _codex_input(entry)) is not None:
             texts.append((at, text))
+    if texts is not None and not reached:
+        try:
+            clipped = os.path.getsize(path) > _ABSORBED_READ_MAX
+        except OSError:
+            return None
+        if clipped:
+            return None
     return texts
 
 

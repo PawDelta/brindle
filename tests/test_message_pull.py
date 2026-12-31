@@ -367,3 +367,20 @@ def test_a_message_already_queued_is_never_reported_as_failed(db, pane, monkeypa
     monkeypatch.setattr(agents, "flush", _raises(failure))
     assert agents.send_message(db, "boss", "m", person=True) == "queued"
     assert db.pending_count("boss") == 1
+
+
+@pytest.mark.parametrize("fields, unresolved", [
+    pytest.param({"stage": "lead", "body_writing": True}, True, marks=pytest.mark.variant(
+        "its body's paste began, nothing settles it: may have gone in, never typed into the new window")),
+    pytest.param({"stage": "lead"}, False, marks=pytest.mark.variant(
+        "only the lead typed, no paste begun: back in the queue, not held by the new rule")),
+])
+def test_a_codex_body_pasted_into_a_replaced_pane_is_kept_unresolved(db, boss, fields, unresolved):
+    with db.tx() as c:
+        c.execute("UPDATE agents SET provider='codex', status='idle' WHERE id='boss'")
+    mid = db.enqueue("boss", "m", None)
+    db.record_pane_delivery(mid, "boss", json.dumps({**json.loads(_mark(db, mid, "@gone", "lead")),
+                                                       "provider": "codex", **fields}))
+    agents._retire_orphaned_delivery(db, db.get_agent("boss"))   # no rollout can settle it
+    held = db.conn.execute("SELECT held FROM inbox WHERE id=?", (mid,)).fetchone()["held"]
+    assert (held == 2) is unresolved and db.mark("boss", "pane-delivery") is None

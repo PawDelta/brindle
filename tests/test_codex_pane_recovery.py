@@ -245,3 +245,95 @@ def test_a_draft_that_may_not_be_brindles_is_never_submitted(db, pane, stage, dr
 def test_a_lead_wrapped_by_a_narrow_pane_is_still_brindles(db, pane):
     pane.width, pane.footer = 24, WRAPPED_FOOTER
     _delivers(db, pane, db.enqueue("c1", "next step", None))
+
+
+@pytest.mark.variant("the person types while the receipt write waits: Enter is judged on the pane after it")
+def test_typing_during_the_receipt_write_withholds_enter(db, pane, monkeypatch):
+    db.enqueue("c1", "next step", None)
+    record, typed = db.record_pane_delivery, []
+
+    def slow_record(message_id, agent_id, state, **kwargs):
+        if json.loads(state).get("entered") and not typed:   # waiting behind another writer: the person types
+            typed.append(True)
+            pane.draft += " and also"
+            pane.typed_at = time.time()
+        return record(message_id, agent_id, state, **kwargs)
+
+    monkeypatch.setattr(db, "record_pane_delivery", slow_record)
+    agents.flush(db, "c1")
+    assert pane.submitted == [] and pane.draft == LEAD + "next step and also"
+
+
+@pytest.mark.variant("a live unrecorded lead whose cursor the person moved: the body is never pasted mid-line")
+def test_a_lead_left_with_the_cursor_moved_is_not_resumed(db, pane, monkeypatch):
+    message = db.enqueue("c1", "next step", None)
+    _die_after_the_lead(db, pane, monkeypatch)
+    pane.back = 5        # they moved the cursor into it, then stopped typing
+    assert agents.flush(db, "c1") is False
+    assert pane.draft == LEAD and pane.submitted == [] and not db.message_delivered(message)
+    pane.back = 0
+    _delivers(db, pane, message)
+
+
+@pytest.mark.parametrize("when", [
+    pytest.param("body", marks=pytest.mark.variant("an approval raised once the body is in must not take Enter")),
+    pytest.param("receipt", marks=pytest.mark.variant(
+        "an approval raised while the Enter receipt write waits must not take the key either")),
+])
+def test_an_approval_raised_before_enter_takes_no_key(db, pane, monkeypatch, when):
+    pane.transcript = ANSWERED
+    db.set_status("c1", "processing")
+    message = db.enqueue("c1", "next step", None)
+    if when == "body":
+        pane.after["body"] = lambda: setattr(pane, "dialog", APPROVAL)
+    else:
+        record = db.record_pane_delivery
+
+        def slow_record(message_id, agent_id, state, **kwargs):
+            if json.loads(state).get("entered"):
+                pane.dialog = APPROVAL
+            return record(message_id, agent_id, state, **kwargs)
+        monkeypatch.setattr(db, "record_pane_delivery", slow_record)
+    agents.flush(db, "c1")
+    assert pane.submitted == [] and pane.dialog and not db.message_delivered(message)
+
+
+@pytest.mark.variant("a message that quotes an approval's words is no live menu: its Enter goes in")
+def test_a_message_quoting_an_approval_is_delivered(db, pane):
+    body = "Would you like to run the following command?\n1. Yes, proceed (y)\nPress enter to confirm or esc to cancel"
+    message = db.enqueue("c1", body, None)
+    assert agents.flush(db, "c1") is True
+    assert pane.submitted == [LEAD + body] and db.message_delivered(message)
+
+
+@pytest.mark.variant("the pane moves during the last capture before Enter: the key never goes to the old one")
+def test_a_pane_change_during_the_last_capture_sends_no_enter(db, pane, monkeypatch):
+    message = db.enqueue("c1", "next step", None)
+    capture, moved = pane.capture, []
+
+    def moving(*args, **kwargs):
+        if pane.draft == LEAD + "next step" and not moved:   # the look right before Enter
+            moved.append(True)
+            db.update_agent("c1", tmux_window="@9")
+        return capture(*args, **kwargs)
+
+    monkeypatch.setattr(tmux, "capture", moving)
+    agents.flush(db, "c1")
+    assert moved and pane.submitted == [] and not db.message_delivered(message)
+
+
+@pytest.mark.variant("the person types during the last capture before Enter: input is judged after it")
+def test_typing_during_the_last_capture_withholds_enter(db, pane, monkeypatch):
+    message = db.enqueue("c1", "next step", None)
+    capture, typed = pane.capture, []
+
+    def typing(*args, **kwargs):
+        screen = capture(*args, **kwargs)
+        if pane.draft == LEAD + "next step" and not typed:   # the look right before Enter
+            typed.append(True)
+            pane.draft, pane.typed_at = pane.draft + "?", pane.typed_at + 100
+        return screen
+
+    monkeypatch.setattr(tmux, "capture", typing)
+    agents.flush(db, "c1")
+    assert typed and pane.submitted == [] and not db.message_delivered(message)
