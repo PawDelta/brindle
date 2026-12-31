@@ -2832,7 +2832,8 @@ def routing_model(profile, repo_root: str, *, cwd: str | None = None,
 
 
 def routing_default_model(profile, repo_root: str, *, cwd: str | None = None,
-                          env: dict[str, str] | None = None, root: bool = False) -> str | None:
+                          env: dict[str, str] | None = None, root: bool = False,
+                          library: str | None = _UNREAD) -> str | None:
     """``routing_model`` for a profile that leaves its model unset. ``root``: for a session's
     root (_heavy_root), which takes the heavy fallback where it can run, as its launch does."""
     ws = _preview_workspace(repo_root, cwd)
@@ -2841,7 +2842,7 @@ def routing_default_model(profile, repo_root: str, *, cwd: str | None = None,
         candidate = Agent("preview", ws.id, profile.name, profile.provider, None, "interactive", "starting", "",
                           None, 0)
         route = env if env is not None else {**os.environ, **profile.env}
-        heavy = _heavy_can_run(profile, ws, candidate, route)
+        heavy = _heavy_can_run(profile, ws, candidate, route, library=library)
     return providers.default_launch_model(profile, ws.path, env=env, repo_root=ws.repo_root,
                                           upgrade=_version_upgrade(profile, ws, effective=env), heavy=heavy)
 
@@ -2876,13 +2877,16 @@ def _heavy_root(agent: Agent) -> bool:
     return agent.parent_id is None and agent.mode == "interactive"
 
 
-def _heavy_can_run(profile, ws: Workspace, agent: Agent, env: dict[str, str]) -> Callable[[str], bool]:
+def _heavy_can_run(profile, ws: Workspace, agent: Agent, env: dict[str, str], *,
+                   library: str | None = _UNREAD) -> Callable[[str], bool]:
     """Whether a supervisor's heavy fallback (providers.default_launch_model) can run: the org's
     policy allows the model and it isn't at a limit on the route the pane will take (``env``, its
     resolved environment, and the launch's own CLI home and credential). Anything unsure keeps the
-    everyday one."""
+    everyday one. ``library``: the repo whose profiles ``profile`` is from (None: the person's
+    own); the launch's repo by default."""
     repo_root = ws.repo_root
-    from brindle import provider_health
+    library = repo_root if library is _UNREAD else library
+    from brindle import model_access, provider_health
     from brindle.service.routing import RoutingPolicy
 
     def can(model: str) -> bool:
@@ -2891,8 +2895,11 @@ def _heavy_can_run(profile, ws: Workspace, agent: Agent, env: dict[str, str]) ->
                 return False
             if agent.__dict__.get("_review_route"):    # a definition review: the route policy allows
                 return True
+            # A recorded refusal of this profile, looked up in the library it came from.
+            if model_access.refused(profile.name, library):
+                return False
             return provider_health.check(
-                profile.provider, model=model, profile=profile.name, repo_root=repo_root, env=env,
+                profile.provider, model=model, profile=None, repo_root=repo_root, env=env,
                 auth=profile.auth, installed=False, config_home=agent.config_home,
                 credential=lambda: launch_credential(profile.name, profile.provider, ws, agent=agent)).ok
         except Exception:  # noqa: BLE001 - an unknown answer is a no: the everyday model is the known one

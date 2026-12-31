@@ -141,7 +141,8 @@ def _profile_fields(profile: str | None, repo_root: str, *,
         if not model and default_model(p.provider):
             from brindle.agents import routing_default_model
 
-            model = routing_default_model(p, repo_root, cwd=cwd, env=env, root=root)
+            model = routing_default_model(p, repo_root, cwd=cwd, env=env, root=root,
+                                          library=None if user_library else repo_root)
             if p.provider == "claude":
                 from brindle.autopilot import effective_profile_model
 
