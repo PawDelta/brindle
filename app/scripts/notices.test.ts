@@ -1,9 +1,27 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { collect, render } from "./notices.mjs";
+
+it("ships the artwork licences for the emoji sources installed as dev dependencies", () => {
+  const app = fileURLToPath(new URL("../", import.meta.url));
+  const entries = collect(app, { packages: [], resolve: { nodes: [] } });
+  const expected = [
+    ["@iconify-json/fluent-emoji-flat", "MIT", ["fluentui-emoji-MIT.txt"]],
+    ["@iconify-json/flag", "MIT", ["flag-icons-MIT.txt"]],
+    ["@iconify-json/noto", "Apache-2.0", ["noto-emoji-Apache-2.0.txt", "noto-emoji-svg-NOTICE.txt"]],
+  ] as const;
+  for (const [name, license, files] of expected) {
+    const entry = entries.find((entry) => entry.name === name);
+    const texts = files.map((file) => readFileSync(join(app, "../design/brindle-emoji/licenses", file), "utf8").trim());
+    expect(entry).toMatchObject({ license, texts: expect.arrayContaining(texts) });
+  }
+  const noto = entries.find((entry) => entry.name === "@iconify-json/noto");
+  expect(noto?.texts.some((text) => /brindle.*recolour/i.test(text))).toBe(true);
+});
 
 it("lists what the bundle ships, not dev-only packages or brindle, with each license text once", () => {
   const app = mkdtempSync(join(tmpdir(), "notices-"));
