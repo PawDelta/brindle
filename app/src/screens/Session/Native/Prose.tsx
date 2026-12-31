@@ -8,10 +8,11 @@ import { BULLET, FENCE, HEADING, NUMBERED, RULE, inline } from "../../Knowledge/
 /* Inline code sits with 15px prose at 13px, on a 4px radius. */
 export const code = "rounded-[4px] bg-[color-mix(in_srgb,var(--surface-2)_80%,transparent)] px-1 py-px font-mono text-[13px] text-ink";
 
-export function Prose({ text, tail, renderText, compact = false, openChatLink }: {
+export function Prose({ text, tail, renderText, renderCode, compact = false, openChatLink }: {
   text: string;
   tail?: ReactNode;
   renderText?(text: string, key: string): ReactNode;
+  renderCode?(text: string, language: string, key: string): ReactNode;
   compact?: boolean;
   openChatLink?(href: string): void;
 }) {
@@ -38,6 +39,7 @@ export function Prose({ text, tail, renderText, compact = false, openChatLink }:
       for (i++; i < lines.length && !lines[i].trim().startsWith(fence[1]); i++) body.push(lines[i]);
       i++;
       blocks.push(
+        renderCode?.(body.join("\n"), line.slice(fence[0].length).trim().split(/\s+/)[0], key()) ??
         <pre key={key()} className="overflow-x-auto rounded-ctl bg-field px-3 py-2 font-mono text-[12.5px] leading-[20px] text-ink">
           {body.join("\n")}
         </pre>,

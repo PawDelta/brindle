@@ -1,0 +1,142 @@
+import { EditorView } from "@codemirror/view";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { DaemonClient } from "../../api/client";
+import type { ChatPostDTO } from "../../store/chat";
+import { createAppStore } from "../../store/store";
+import { StoreContext } from "../../store/useStore";
+import { clearChatDrafts, Composer } from "../Session/Chat/Composer";
+import { ChatProse } from "./ChatProse";
+import { MessageAttachments } from "./MessageAttachments";
+import { useChatSend } from "./Pending";
+
+const noop = () => {};
+const conv = { conv: "c", type: "channel" as const, name: "general" };
+const post: ChatPostDTO = { id: "c:1", seq: 1, at: 1, kind: "message" };
+
+function accountStore() {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "org", me: { sub: "me" }, conversations: [conv] } });
+  return store;
+}
+
+afterEach(() => {
+  clearChatDrafts();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it("edits an attached draft and sends the replacement as a normal file", async () => {
+  const uploads = new Map<string, { name: string; text: string }>();
+  let received: { name: string; text: string }[] = [];
+  const client = {
+    chatUpload: async (_: string, file: { name: string; data_base64: string }) => {
+      const id = `file-${uploads.size}`;
+      uploads.set(id, { name: file.name, text: Buffer.from(file.data_base64, "base64").toString("utf8") });
+      return { file: id, name: file.name };
+    },
+    chatPost: async (_: string, body: { files: string[]; client_id: string }) => {
+      received = body.files.map((id) => uploads.get(id)!);
+      return { conv: "c", client_id: body.client_id, state: "waiting" };
+    },
+  } as unknown as DaemonClient;
+  function Draft() {
+    const send = useChatSend(client, "c");
+    return <Composer compact="reply" teamChatFiles value="" onText={noop} onSend={send} placeholder="Reply" draftKey="chat:c:1" />;
+  }
+  render(<StoreContext.Provider value={accountStore()}><Draft /></StoreContext.Provider>);
+  fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
+  fireEvent.click(screen.getByRole("button", { name: "Code" }));
+  const dialog = await screen.findByRole("dialog");
+  const typing = () => within(dialog).getByRole("textbox", { name: "Code" });
+  const replace = (element: HTMLElement, text: string) => {
+    const view = EditorView.findFromDOM(element.closest<HTMLElement>(".cm-editor")!)!;
+    act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }));
+  };
+  fireEvent.change(within(dialog).getByLabelText("File name"), { target: { value: "cafe.py" } });
+  replace(typing(), 'print("before")');
+  fireEvent.keyDown(typing(), { key: "Escape" });
+  expect(screen.getByRole("alertdialog")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+  await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Attach" })); });
+  const chip = await screen.findByTestId("attachment-chip");
+  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Reply" }));
+  fireEvent.click(within(chip).getByRole("button", { name: /^cafe\.py/ }));
+  const reopened = screen.getByRole("dialog");
+  const code = within(reopened).getByRole("textbox", { name: "Code" });
+  expect(code.textContent).toBe('print("before")');
+  replace(code, 'print("café")');
+  await act(async () => { fireEvent.click(within(reopened).getByRole("button", { name: "Attach" })); });
+  const send = await screen.findByRole("button", { name: "Send" });
+  await vi.waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(false));
+  await act(async () => { fireEvent.click(send); });
+  expect(received).toEqual([{ name: "cafe.py", text: 'print("café")' }]);
+  expect(screen.queryByTestId("attachment-chip")).toBeNull();
+});
+
+function files(entries: NonNullable<ChatPostDTO["files"]>, read: DaemonClient["chatFileBytes"]) {
+  return render(<StoreContext.Provider value={accountStore()}>
+    <MessageAttachments message={{ ...post, files: entries }} client={{ chatFileBytes: read } as DaemonClient} navigate={noop} />
+  </StoreContext.Provider>);
+}
+
+it("fetches near the viewport, expands in place, and copies the complete source", async () => {
+  const observers = new Map<Element, IntersectionObserverCallback>();
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(private callback: IntersectionObserverCallback) {}
+    observe(element: Element) { observers.set(element, this.callback); }
+    disconnect() {}
+  });
+  const text = Array.from({ length: 14 }, (_, i) => `line_${i + 1} = True`).join("\n");
+  const reads: string[] = [];
+  const clipboard: string[] = [];
+  vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: {
+    writeText: async (value: string) => { clipboard.push(value); },
+  } }));
+  files([{ file: "source", name: "source.py", size: text.length }], async (file) => {
+    reads.push(file);
+    return new Blob([text]);
+  });
+  expect(reads).toEqual([]);
+  const row = screen.getByTestId("chat-file");
+  act(() => observers.get(row)!([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
+  const card = await screen.findByTestId("chat-code-card");
+  const expand = within(card).getByRole("button", { expanded: false });
+  expect(card.textContent).toContain("line_12 = True");
+  expect(card.textContent).not.toContain("line_13 = True");
+  await act(async () => { fireEvent.click(within(card).getByRole("button", { name: "Copy" })); });
+  expect(clipboard).toEqual([text]);
+  fireEvent.click(expand);
+  expect(within(row).getByTestId("chat-code-card")).toBe(card);
+  expect(card.textContent).toContain("line_14 = True");
+});
+
+it("leaves oversized and binary source files downloadable without previewing them", async () => {
+  const reads: string[] = [];
+  await act(async () => {
+    files([
+      { file: "large", name: "large.py", size: 256 * 1024 + 1 },
+      { file: "binary", name: "binary.py", size: 3 },
+    ], async (file) => {
+      reads.push(file);
+      return new Blob([new Uint8Array([65, 0, 66])]);
+    });
+  });
+  expect(reads).toEqual(["binary"]);
+  expect(screen.getAllByTestId("chat-file")).toHaveLength(2);
+  expect(screen.queryByTestId("chat-code-card")).toBeNull();
+});
+
+it("renders markup in attachments and fenced code as literal text", async () => {
+  const source = '<img src="invalid" onerror="alert(1)">';
+  files([{ file: "html", name: "source.html" }], async () => new Blob([source]));
+  const card = await screen.findByTestId("chat-code-card");
+  expect(card.querySelector("code")?.textContent).toBe(source);
+  expect(card.querySelector("img")).toBeNull();
+  const fence = ["~~~html", ...Array<string>(20).fill("<!-- line -->"), source, "~~~"].join("\n");
+  const { container } = render(<ChatProse text={fence} />);
+  const fenced = within(container).getByTestId("chat-code-card");
+  fireEvent.click(within(fenced).getByRole("button", { expanded: false }));
+  expect(fenced.querySelector("code")?.textContent).toContain(source);
+  expect(fenced.querySelector("img")).toBeNull();
+});
