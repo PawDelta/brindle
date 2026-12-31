@@ -6290,12 +6290,13 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
     def authorize(write=True):
         entering = confirm and write and state["stage"] == "body"
         before = state.get("entered")    # an earlier attempt's Enter, which may yet go in
+        body_before = state.get("body_writing")
         # The body's writes (load-buffer, paste-buffer): noted before them, so
         # a process that ends after the paste but before progress("body") leaves
         # a draft that may be whole, and perhaps sent by hand, never "lead only".
         body_next = (write and message_id is not None
                      and (state["stage"] == "lead" or (state["stage"] is None and not state["lead"])))
-        if body_next and not state.get("body_writing"):
+        if body_next and not body_before:
             record(body_writing=True)
         if entering:
             # Before the key itself: a process that ends right after it must
@@ -6305,7 +6306,9 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
             record(entered=True)
         try:
             _authorize(write)
-        except _PasteBlocked:
+        except BaseException:
+            # Authorization runs before tmux writes, including when the
+            # identity check raises. Retire only the key intent we just added.
             if entering:     # stopped before this key: what was known before it stands
                 try:
                     record(entered=bool(before))
@@ -6313,7 +6316,7 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
                     pass
             if body_next:    # stopped before the body's paste: it never went in
                 try:
-                    record(body_writing=False)
+                    record(body_writing=bool(body_before))
                 except _PasteBlocked:
                     pass
             raise
