@@ -1072,6 +1072,13 @@ def test_policy_keeps_saved_and_downloaded_models_for_removal(tiny, asked, monke
     # Refused, it can give a task back but take no new one, nor a new context size.
     assert refused(local_models.save_model, SERVER, "a", ["light", "heavy"]) == "policy"
     assert refused(local_models.save_model, SERVER, "a", ["light"], context_tokens=999) == "policy"
+    update, rules = config.update_user, config.user_settings()["routing_rules"]
+    with monkeypatch.context() as edited:     # another edit takes light back just before the save writes
+        edited.setattr(config, "update_user", lambda key, change: (
+            update(key, lambda now: {k: v for k, v in now.items() if k != "light"}), update(key, change)))
+        assert refused(local_models.save_model, SERVER, "a", ["light"]) == "policy"
+    assert "light" not in config.user_settings()["routing_rules"]
+    config.set_user("routing_rules", rules)
     assert local_models.save_model(SERVER, "a", ["light"]).sizes == ("light",)
     saved, = local_models.saved_models()
     downloaded, = local_models.runtime_models()

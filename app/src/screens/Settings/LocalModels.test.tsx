@@ -442,12 +442,16 @@ it("identifies the own file and shows its model file id with a copy button", asy
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("gguf-abc"));
 });
 
-it("keeps Remove enabled on a refused own file, without Start", async () => {
+// The whole runtime refused by policy, or its settings broken (which leaves them configurable) while the file is refused.
+it.each([
+  { refusal: "policy", problem: null },
+  { refusal: "settings", problem: "local_runtime_lora_path must name an existing GGUF" },
+])("keeps Remove enabled on a refused own file, without Start or Choose file ($refusal)", async ({ refusal, problem }) => {
   let path: string | null = "/models/own.gguf";
   const client = {
-    localRuntime: async () => ({ offer: null, refusal: { code: "policy", reason: "Not allowed" }, engine: true, installed: true, running: false, routing: {}, job: null }),
+    localRuntime: async () => ({ offer: null, refusal: { code: refusal, reason: "Not allowed" }, engine: true, installed: true, running: false, routing: {}, job: null }),
     localRuntimeModels: async () => ({ models: [{ name: "custom-gguf", size: 1024, min_memory_gb: 0, fits: true, installed: true, on_disk: 1024, in_use: false, sizes: ["light"], assigned: [], running: false, refused: "Your organization doesn't allow this model file." }] }),
-    localRuntimeSettings: async () => ({ model_path: path }),
+    localRuntimeSettings: async () => ({ model_path: path, problem }),
     localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
     saveLocalRuntimeSettings: async (value: { model_path: string | null }) => { path = value.model_path; return value; },
   } as unknown as DaemonClient;

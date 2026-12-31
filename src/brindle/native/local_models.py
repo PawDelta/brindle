@@ -364,11 +364,16 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
     kind = team_policy.native_kind(parsed.api, base, access.managed_endpoint)
     refusal = None if access.allows_native(name, kind, model) else access.native_denial(kind, model)
 
-    def gives_back() -> None:
-        """A refused model may only give tasks back: nothing new is chosen for it."""
+    def gives_back(rules: object = None) -> None:
+        """A refused model may only give tasks back: nothing new is chosen for it.
+        ``rules``: the routing rules the save changes, read under the config's
+        writer lock, to check that each size asked for is still this model's."""
         current = _saved(name)
-        if refusal is not None and (current is None or not set(sizes) <= set(_sizes(name))
-                                    or context_tokens not in (None, current[0].context_tokens)):
+        if refusal is None:
+            return
+        if current is None or context_tokens not in (None, current[0].context_tokens) or (
+                rules is not None and not all(isinstance(rules, dict) and rules.get(size) == {"always": name}
+                                              for size in sizes)):
             raise ServiceError("policy", refusal, 403)
 
     gives_back()
@@ -378,6 +383,7 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
     seen = None if expected is None else {saved.profile: saved for saved in expected}
 
     def prefer(rules):
+        gives_back(rules if rules is not None else {})
         if rules is False and sizes:
             raise ServiceError("already_routed", "Your routing uses fixed lists. Choose this model in Agents.", 409)
         user = _settings()
