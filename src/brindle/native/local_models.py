@@ -651,6 +651,7 @@ class SetupJob:
     free: int | None = None     # for code memory, bytes of memory; for disk_full, of disk
     needed: int | None = None
     file_id: str | None = None  # an identify job's, once done
+    identify_path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1053,22 +1054,25 @@ def start_download(repo_root: str | None, model: str, *, on_change: Callable[[Se
         spec.name, say=lambda line: None, progress=progress, check=allow), allow, on_change, background)
 
 
-def start_identify(*, on_change: Callable[[SetupJob], None] | None = None,
+def start_identify(*, path: str | None = None, on_change: Callable[[SetupJob], None] | None = None,
                    background: Callable[[Callable[[], None]], None] = _in_background) -> SetupJob:
     """Hash the person's own GGUF (their ``model_path`` setting) in the background,
     as :func:`start_download` runs, so its id can be sent to an org admin who
-    allows it. The done job carries ``file_id``. Reading the file needs no grant."""
+    allows it. ``path`` is the selection shown by Settings, optional for older
+    clients. The done job carries ``file_id``. Reading the file needs no grant."""
     if not runtime.supported():
         raise ServiceError("unsupported", "The local runtime requires macOS on Apple Silicon.", 409)
-    if job := _under_way("identify", runtime.CUSTOM_MODEL):
+    if path is None and (job := _under_way("identify", runtime.CUSTOM_MODEL)):
         return job
-    path = _settings().get(_SETTINGS["model_path"])
-    if not isinstance(path, str) or not path:
+    selected = _settings().get(_SETTINGS["model_path"])
+    if path is not None and path != selected:
+        raise _changed("The model file selection")
+    if not isinstance(selected, str) or not selected:
         raise ServiceError("no_model", "Choose a GGUF file for the custom local model.", 409)
 
     def commit(write: Callable[[], None]) -> None:
         def apply(user: dict):
-            if user.get(_SETTINGS["model_path"]) != path:
+            if user.get(_SETTINGS["model_path"]) != selected:
                 raise _changed("The model file selection")
             write()
             return config.KEEP_SETTING
@@ -1076,22 +1080,28 @@ def start_identify(*, on_change: Callable[[SetupJob], None] | None = None,
         config.update_user_together(apply)
 
     def identify(progress: runtime.OnProgress) -> str:
+        if path is not None and _settings().get(_SETTINGS["model_path"]) != path:
+            raise _changed("The model file selection")
         try:
-            return runtime.register_model_file(Path(path), progress, commit=commit)
+            return runtime.register_model_file(Path(selected), progress, commit=commit)
         except (OSError, ValueError) as e:
             raise ServiceError("unreadable", f"The model file couldn't be identified: {e}") from None
 
-    return _start("identify", runtime.CUSTOM_MODEL, identify, lambda: None, on_change, background)
+    return _start("identify", runtime.CUSTOM_MODEL, identify, lambda: None, on_change, background,
+                  identify_path=selected, expected_path=path)
 
 
 def _start(kind: str, model: str, run: Callable[[runtime.OnProgress], local_setup.SetupResult | str],
            allow: Callable[[], object], on_change: Callable[[SetupJob], None] | None,
-           background: Callable[[Callable[[], None]], None]) -> SetupJob:
+           background: Callable[[Callable[[], None]], None], *, identify_path: str | None = None,
+           expected_path: str | None = None) -> SetupJob:
     global _job
     with _LOCK:
         if running := _under_way(kind, model):
+            if expected_path is not None and running.identify_path != expected_path:
+                raise _changed("The model file selection")
             return running
-        _job = job = SetupJob(secrets.token_hex(8), model, kind)
+        _job = job = SetupJob(secrets.token_hex(8), model, kind, identify_path=identify_path)
 
     def keep(**fields) -> None:
         global _job

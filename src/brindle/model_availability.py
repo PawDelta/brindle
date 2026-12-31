@@ -264,6 +264,7 @@ def reportable_models(signed_in: list[str]) -> dict[str, list[str]] | None:
     """
     from brindle import config, provider_homes, providers, providers_install
     from brindle.native import local_models, runtime
+    from brindle.pro import team_policy
 
     requests = {
         name: Request(name, env={**os.environ, **provider_homes.launch_env(name)}, cwd=str(Path.home()))
@@ -296,9 +297,12 @@ def reportable_models(signed_in: list[str]) -> dict[str, list[str]] | None:
         if not catalog.complete or catalog.models:
             empty_snapshot = False
     try:
-        servers.extend(Catalog(frozenset(server.models), "compatible", complete=server.complete)
-                       if server.problem is None else None
-                       for server in local_models.saved_servers(include_unreadable=True))
+        for server in local_models.saved_servers(include_unreadable=True):
+            # Entitlement refresh cannot load managed policy here.
+            if server.base_url and team_policy.native_kind("openai", server.base_url) != team_policy.OWN_SERVER:
+                continue
+            servers.append(Catalog(frozenset(server.models), "compatible", complete=server.complete)
+                           if server.base_url and server.problem is None else None)
     except Exception:  # Saved server settings or discovery may be unreadable.
         servers.append(None)
 
@@ -325,8 +329,8 @@ def local_report(downloaded: Iterable[str], own_file_id: str | None,
     """The ``brindle-local`` and ``local-server`` entries of the available_models
     report. ``downloaded``: brindle's catalog models whose files are verified;
     ``own_file_id``: the person's own GGUF's id (runtime.model_file_id), if known;
-    ``servers``: each own server's catalog (Ollama on 11434 and every saved
-    server), None for one that couldn't be listed. None when inconclusive."""
+    ``servers``: each own server's catalog (Ollama on 11434 and saved own
+    servers), None for one that couldn't be listed. None when inconclusive."""
     report = {}
     installed = sorted(downloaded)
     if own_file_id is not None:

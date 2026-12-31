@@ -161,7 +161,7 @@ def start_download(db: DB, params: dict, body: dict) -> Any:
 
 
 def start_identify(db: DB, params: dict, body: dict) -> Any:
-    return _out(dto.LocalSetupJobDTO, local_models.start_identify(on_change=_publish))
+    return _out(dto.LocalSetupJobDTO, local_models.start_identify(path=_get(body, "path"), on_change=_publish))
 
 
 def cancel_job(db: DB, params: dict, body: dict) -> Any:

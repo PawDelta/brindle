@@ -239,6 +239,10 @@ def test_daemon_tool_test_checks_the_saved_profile(repo, monkeypatch, save_allow
     if save_allowed:
         local_models.save_model(SERVER, "a", ["light"], repo_root=root)
     local_models.save_model(SERVER, "b", ["medium"], repo_root=root)
+    if save_allowed:
+        read_exact = profiles._read_exact
+        monkeypatch.setattr(profiles, "_read_exact", lambda name, *args, **kwargs:
+                            None if name == "dev.qwen3-coder" else read_exact(name, *args, **kwargs))
     access = team_policy.Access(org_id="org", allowed_profiles=(allowed,),
                                 allowed_providers=("ollama",), allowed_models=("a", "b", "unsaved"))
     monkeypatch.setattr(team_policy, "access", lambda root: access)
@@ -256,9 +260,10 @@ def test_daemon_tool_test_checks_the_saved_profile(repo, monkeypatch, save_allow
     for model in ("a", "b", "unsaved"):
         _send("POST", "/v1/local-models/servers/tool-test",
               {"url": SERVER.removesuffix("/v1"), "model": model, "repo": root, "profile": allowed})
-    assert calls == ["a"]
+    assert calls == ([] if save_allowed else ["a"])
+    first = ("job.failed", "policy") if save_allowed else ("job.done", True)
     assert [(kind, fields.get("result", {}).get("ok") or fields["error"]["code"])
-            for kind, fields in events] == [("job.done", True), ("job.failed", "policy"), ("job.failed", "policy")]
+            for kind, fields in events] == [first, ("job.failed", "policy"), ("job.failed", "policy")]
 
 
 @pytest.mark.variant("the managed endpoint mismatch must refuse an unsaved model whose kind and model are allowed")
@@ -1516,6 +1521,35 @@ def test_identifying_a_previous_selection_preserves_the_selected_files_id(repo, 
     assert local_models.setup_job().file_id is None
     if not retarget:
         assert local_models.setup_job().code == "changed"
+
+
+@pytest.mark.variant("the identify request carries a file selection that can already be stale")
+@pytest.mark.parametrize("running, stale", [
+    (False, True),
+    pytest.param(True, True, marks=pytest.mark.variant("a running identify job must not satisfy a stale request")),
+    pytest.param(True, False, marks=pytest.mark.variant("a current request must not reuse a job for the previous file")),
+])
+def test_identify_refuses_stale_selection(repo, machine, monkeypatch, running, stale):
+    from test_daemon_actions import _send
+
+    first, selected = repo / "a.gguf", repo / "b.gguf"
+    first.write_bytes(b"A")
+    selected.write_bytes(b"B")
+    local_models.save_runtime_settings({"model_path": str(selected if stale else first)})
+    queued = []
+    start = local_models._start
+
+    def queue(kind, model, run, allow, on_change, background, **kwargs):
+        return start(kind, model, run, allow, on_change, queued.append, **kwargs)
+
+    monkeypatch.setattr(local_models, "_start", queue)
+    job = local_models.start_identify() if running else None
+    if not stale:
+        local_models.save_runtime_settings({"model_path": str(selected)})
+    status, body = _send("POST", "/v1/local-models/runtime/identify", {"path": str(first if stale else selected)})
+    assert status == 409 and body["error"]["code"] == "changed"
+    assert local_models.setup_job() == job
+    assert len(queued) == int(running)
 
 
 def test_remove_own_model_through_the_settings_route_with_an_invalid_adapter(repo):

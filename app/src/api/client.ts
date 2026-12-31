@@ -4672,8 +4672,8 @@ export class DaemonClient {
   }
 
   /* Hash the person's own model file in the background; the done job carries its file_id. */
-  startLocalIdentify() {
-    return this.post<LocalSetupJobDTO>("/local-models/runtime/identify");
+  startLocalIdentify(path: string) {
+    return this.post<LocalSetupJobDTO>("/local-models/runtime/identify", { path });
   }
 
   /* `expected`: the built-in model the person saw this size assigned to, null for none. */
