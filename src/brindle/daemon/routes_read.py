@@ -950,7 +950,7 @@ def _routing(db: DB, request: Request, learn: bool) -> Any:
             kind = "pinned"  # Unresolved inheritance still has a row for its lint errors.
         role = profiles.base_role(p.name, lib)
         if not p.model and model_catalog.default_model(p.provider):
-            _, model = policy.runs(p.name)
+            _, model = policy.shows(p.name)
         else:
             model = autopilot.effective_profile_model(p, lib) or None
         if cfg.skip_unrunnable and here[p.name]:

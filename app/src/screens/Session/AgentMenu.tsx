@@ -67,7 +67,7 @@ export interface CloseSessionItem {
 
 /* A wrapped trigger can sit near the sidebar. In narrow windows, align the
    popup to the session header and use the space below it for the whole menu. */
-function useNarrowMenuStyle(host: RefObject<HTMLDivElement | null>, visible: boolean) {
+export function useNarrowMenuStyle(host: RefObject<HTMLDivElement | null>, visible: boolean) {
   const [style, setStyle] = useState<CSSProperties>();
   useLayoutEffect(() => {
     const header = visible ? host.current?.closest("header") : null;

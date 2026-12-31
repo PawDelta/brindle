@@ -211,3 +211,41 @@ def test_launch_requires_review_of_resolved_model(db, reviewed, monkeypatch):
     draft, version = agents.read_definition(ws.repo_root, agent.profile)
     assert agents.save_definition(ws.repo_root, draft, expected_version=version, source="edit").saved
     assert agents._profile_for(db, agent, ws).model == "new-pin"
+
+
+@pytest.mark.parametrize("at_review, root_heavy", [
+    pytest.param("healthy", True, marks=pytest.mark.variant("the review fingerprints the root's heavy route")),
+    pytest.param("capped", True, marks=pytest.mark.variant(
+        "the heavy model capped while the review ran: it fingerprints the route policy allows, not health")),
+    ("before", False),      # a review from before the heavy fallback: the root launches on the reviewed model
+])
+def test_a_root_session_on_a_reviewed_agent_launches_on_the_heavy_model(db, tmp_path, monkeypatch, at_review,
+                                                                         root_heavy):
+    from brindle import provider_health
+    from brindle.model_catalog import default_model
+
+    reviewing = {"on": True}
+    monkeypatch.setattr(provider_health, "check", lambda *a, **k: SimpleNamespace(
+        ok=not (reviewing["on"] and at_review == "capped")))
+    root = agents._heavy_root
+    monkeypatch.setattr(agents, "_heavy_root", lambda agent: root(agent) and not (
+        reviewing["on"] and at_review == "before"))
+    repo = str(tmp_path)
+    monkeypatch.setattr(agents, "_entitlement", lambda: SimpleNamespace(plan="enterprise", sub="owner", org_id="org",
+                                                                        features={"audit"}))
+    monkeypatch.setattr(team_policy, "access", lambda _: team_policy.Access(
+        org_id="org", require_definition_review=True, policy_version=3))
+    config.user_config_path().write_text(json.dumps({"definition_scanner": "editor"}))
+    monkeypatch.setitem(plugins._loaded, ("brindle.definition_scanner", "editor", repo),
+                        agents.Scanner("v1", True, lambda *_: "pass"))
+    draft = agents.Definition("proofreader", "Edit", "developer", "Check citations.")
+    assert agents.save_definition(repo, draft, expected_version=None, source="create").saved
+    # At launch the heavy model can run: an unpinned root takes it where reviewed; a worker never does.
+    reviewing["on"] = False
+    ws = Workspace("ws", repo, "work", "worktree", "topic", "main", repo, None, "", 0)
+    db.add_workspace(ws)
+    for agent_id, parent, mode, heavy in (("root", None, "interactive", root_heavy), ("w", "root", "assign", False)):
+        agent = Agent(agent_id, ws.id, "proofreader", "claude", parent, mode, "starting", "", None, 0)
+        db.add_agent(agent)
+        model = agents._profile_for(db, agent, ws).model
+        assert (model == default_model("claude", supervisor=True)) is heavy, model

@@ -418,7 +418,7 @@ def end_turn(db, agent, base: dict, error: str, provider: str = "antigravity", *
             ws = db.get_workspace(agent.workspace_id)
             # With its model: a success on another model then holds this one only.
             quota.record_limit(provider, load_repo_config(ws.repo_root) if ws else RepoConfig(), until=limited_until,
-                               model=limit_report.model_of(agent, ws) or None)
+                               model=limit_report.model_of(agent, ws, db) or None)
             provider_switch.sweep(db, time.time())
         error_type = "rate_limit" if limited else ("auth" if autherr else "error")
         agents.handle_hook(db, agent_id, "stop-failure",
