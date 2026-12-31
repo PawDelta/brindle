@@ -245,3 +245,20 @@ def test_a_draft_that_may_not_be_brindles_is_never_submitted(db, pane, stage, dr
 def test_a_lead_wrapped_by_a_narrow_pane_is_still_brindles(db, pane):
     pane.width, pane.footer = 24, WRAPPED_FOOTER
     _delivers(db, pane, db.enqueue("c1", "next step", None))
+
+
+@pytest.mark.variant("the person types while the receipt write waits: Enter is judged on the pane after it")
+def test_typing_during_the_receipt_write_withholds_enter(db, pane, monkeypatch):
+    db.enqueue("c1", "next step", None)
+    record, typed = db.record_pane_delivery, []
+
+    def slow_record(message_id, agent_id, state, **kwargs):
+        if json.loads(state).get("entered") and not typed:   # waiting behind another writer: the person types
+            typed.append(True)
+            pane.draft += " and also"
+            pane.typed_at = time.time()
+        return record(message_id, agent_id, state, **kwargs)
+
+    monkeypatch.setattr(db, "record_pane_delivery", slow_record)
+    agents.flush(db, "c1")
+    assert pane.submitted == [] and pane.draft == LEAD + "next step and also"

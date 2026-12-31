@@ -6211,6 +6211,12 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
         return fresh
 
     def authorize(write=True):
+        if confirm and write and state["stage"] == "body":
+            # Before the key itself: a process that ends right after it must
+            # not leave a message that may have gone in to be typed again.
+            # Written first: the write can wait behind another writer, and
+            # every check below must judge the pane as it is after that wait.
+            record(entered=True)
         fresh = current()
         if message_id is not None and fresh.mode == "interactive":
             if not write:
@@ -6251,10 +6257,6 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
             # The pane or sign-in can change while the chat transaction waits for its locks.
             with dispatch():
                 current()
-        if confirm and write and state["stage"] == "body":
-            # Before the key itself: a process that ends right after it must
-            # not leave a message that may have gone in to be typed again.
-            record(entered=True)
 
     def record(**fields):
         # Merged into the mark as hooks left it (db.record_pane_delivery), and
