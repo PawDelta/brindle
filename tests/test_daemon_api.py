@@ -906,6 +906,7 @@ def test_agent_panes_batches_owned_windows(monkeypatch, missing_pid):
     assert len(listings) == 1
 
 
+@pytest.mark.variant("psmux numbers windows per session: the same id in two sessions must not share an owner")
 def test_agent_panes_tell_psmux_sessions_with_the_same_ids_apart(monkeypatch):
     """psmux numbers panes and windows from 1 in every session: one listing must still name each agent's own."""
     import re
