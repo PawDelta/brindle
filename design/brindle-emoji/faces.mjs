@@ -46,10 +46,8 @@ const swoosh = line("M7 33c-9-7 20-23 32-21 14 2-9 21-24 24", 3.5, purple);
 
 export const smileys = {
   "😃": face(pair(x => eye(x, 19, 3.1, 4.7)) + grin()),
-  "😄": face(happy + grin()),
   "😁": face(happy + box(12, 26, 24, 11, 5, cream) + line("M14 31h20", 1.5, brown)),
   "🤣": group("rotate(24 24 24)", face(squint + grin(true) + tears)),
-  "🙂": face(eyes + smile),
   "🙃": group("rotate(180 24 24)", face(eyes + smile)),
   "🫠": oval(24, 39, 22, 6, shade) + path("M8 36V20a16 16 0 0 1 32 0v15q0 8-8 7H16q-8 0-8-6z", gold) +
     eye(17, 24) + eye(30, 27) + line("M17 33q8 9 15 1"),

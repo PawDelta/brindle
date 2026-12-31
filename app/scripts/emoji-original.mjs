@@ -19,7 +19,13 @@ export const tones = /[🏻🏼🏽🏾🏿]/gu;
 
 const drawings = new Map(Object.entries(everyday));
 for (const [emoji, art] of Object.entries(smileys)) drawings.set(key(emoji), art);
-for (const [emoji, , art] of EMOJI) drawings.set(key(emoji), art);
+for (const [emoji, , art] of EMOJI) {
+  const normalized = key(emoji);
+  // Keep the red heart distinct from the orange heart at chat size.
+  drawings.set(normalized, normalized === "❤"
+    ? art.replaceAll("#ea7550", "#e04c4e").replaceAll("#cf5636", "#bb323f")
+    : art);
+}
 for (const { emoji, svg } of approved) drawings.set(key(emoji), svg);
 
 /** @param {string} emoji */
