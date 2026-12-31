@@ -40,6 +40,8 @@ const praying = path("M5 40l10-16 5-17q1-4 4-2 3-2 4 2l5 17 10 16-8 5-11-12-11 1
 const heartHands = mirror(path("M3 23l8-10Q18 7 24 17l-5 3q-4-5-7 1l12 13v8L8 32l-5-3z", gold)) +
   path("M3 23l8-10Q18 7 24 17l-5 3q-4-5-7 1l12 13v8L8 32l-5-3z", gold) +
   line("M5 25l8 6m30-6-8 6", 2.8, shade);
+const cuppedPalm = path("M10 42 6 32 2 26q-2-4 1-5t6 4L7 13q0-3 2-3t4 3l2 9V8q0-3 2-3t3 3v13l1-10q1-3 3-2v22q0 5-5 11z", gold) +
+  line("M8 29q5-5 11-2", 2.4, shade) + path("M9 38h13l-1 6H11z", lavender);
 
 // The clasp has two independently colored hands, including mixed-tone sequences.
 const handshake = [
@@ -63,17 +65,21 @@ export const gestures = {
   "🫸": mirror(push),
   "👌": extended([21, 10, 5, 11], [-14,-3,6,17]) + cuff + box(16, 24, 22, 16, 6, gold) +
     `<circle cx="14" cy="25" r="7" fill="none" stroke="${shade}" stroke-width="5.5"/>`,
-  "🤌": cuff + path("M16 41 8 25q-2-6 4-6l5 5-4-13q-1-5 3-6 4 0 6 5-1-6 3-6t6 5q1-5 5-3 3 1 3 6l-2 17q-1 11-11 12z", gold) +
-    line("M22 11l3 10m6-11v10m-14 6 10 4", 2.4, shade),
+  "🤌": cuff + path("M16 41 8 24q-3-5 1-8L23 5q5-3 8 1l8 15q4 8-3 15l-5 5z", gold) +
+    line("M25 8l-6 13m9-13 1 13m2-10 5 10M10 23q7-7 14-7 5 0 4 4l-10 8", 2.7, shade),
   "🤏": pinch,
   "✌": extended([5, 4, 22, 23], [-23, 10, 0, 0]) + palm + line("M26 25v5m6-5v5", 2.8, shade),
   "🤞": line("M24 26l-7-18", 6.5, shade) + line("M19 26l7-21", 6.5, gold) +
     line("M18 19l4-10", 1.7, shade) + palm + line("M26 25v5m6-5v5", 2.8, shade),
-  "🫰": turn(-8, finger(17, 4, 29) + fist + line("M10 26l20-10", 6.5, shade)),
+  "🫰": cuff + box(11, 25, 28, 15, 7, gold) + box(25, 25, 13, 8, 4, shade) +
+    line("M25 30L16 8", 8, shade) + line("M25 30L16 8", 5.5, gold) +
+    line("M16 30L29 15", 9, shade) + line("M16 30L29 15", 6.5, gold),
   "🤟": extended([6, 23, 23, 8], [-2, 0, 0, 14]) + palm + line("M18 31L5 22", 7, gold) +
     line("M10 26l7 5m6-7v5m6-5v5", 2.5, shade),
   "🤘": extended([6, 22, 22, 8], [-2, 0, 0, 14]) + palm + line("M23 24v5m6-5v5m-14 3 10-4", 2.6, shade),
-  "🤙": turn(-26, finger(10, 11, 18) + finger(33, 7, 24) + fist + line("M12 30l-5-13m27 12 5-16", 6.5, gold)),
+  "🤙": turn(-12, cuff + box(11, 24, 27, 15, 7, gold) +
+    line("M15 30L5 22m31 8 6-16", 7.5, gold) +
+    [13,20,27].map((x,i) => box(x, 22-i%2*2, 7, 9, 3.5, shade)).join("")),
   "👈": turn(-90, point),
   "👉": mirror(turn(-90, point)),
   "👆": point,
@@ -81,7 +87,11 @@ export const gestures = {
   "👇": turn(180, point),
   "☝": mirror(point) + path("M34 31q-7 6-13 2l-7-4q-4-3-1-6 2-2 6 0l5 3 8-2z", gold) +
     line("M15 25l9 5", 2.3, shade),
-  "🫵": fist + oval(21, 18, 8, 10, shade) + oval(20, 16, 6, 6, gold) + oval(19, 14, 3, 2.3, cream),
+  "🫵": cuff + box(5, 17, 38, 22, 10, shade) +
+    [6,15,24,33].map(x => box(x, 14, 9, 12, 4, gold)).join("") +
+    path("M15 34q-4-4 1-7l8-6 10 5q4 3 2 7-2 5-10 5-8 0-11-4z", shade) +
+    oval(24, 25, 9.3, 8.1, shade) + oval(24, 24, 7.3, 6.4, gold) +
+    line("M21 27q3 1 6 0", 1.8, shade),
   "👍": approved.get("👍"),
   "👎": approved.get("👎"),
   "🫹": mirror(side),
@@ -96,7 +106,7 @@ export const gestures = {
   "🙌": two(spread, spread, -9, 9) + line("M24 4v6m-4-4-3-3m11 3 3-3", 2.4, purple),
   "🫶": heartHands,
   "👐": two(spread, spread, -29, 29),
-  "🤲": two(flatHand, flatHand, -52, 52, 10) + line("M23 27v10", 1.8, shade),
+  "🤲": cuppedPalm + mirror(cuppedPalm) + line("M24 23v9", 2.1, shade),
   "🤝": handshake.join(""),
   "🙏": praying,
   "✍": box(4, 36, 33, 8, 3, cream) +

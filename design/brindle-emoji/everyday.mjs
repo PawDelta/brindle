@@ -1,6 +1,6 @@
 import {
   ink, gold, shade, coral, red, lavender, purple, green, jade, cream, blue, ice, tan, brown,
-  path, line, oval, dot, box, group, eye, spark, cloud,
+  path, outlined, line, oval, dot, box, group, eye, spark, cloud,
 } from "./parts.mjs";
 
 const check = line("M12 25l8 8 16-18", 5.5, cream);
@@ -26,14 +26,16 @@ export const everyday = {
   "🐈": path("M9 10l5 4 5-4 3 11q11-5 16 3l1 6q8-1 3-10-3-4 1-6 7 1 4 15-1 7-9 8l-3 6h-6v-7H19l-3 7h-6l2-12q-8-5-3-21z", gold) + eye(13, 22, 1.8, 2.3),
   "🦊": path("M5 5l15 9h8L43 5l-2 22q-4 9-17 16Q11 36 7 27z", coral) +
     path("M7 25q10-3 17 10 7-13 17-10-4 12-17 18Q11 37 7 25z", cream) + eye(15, 24) + eye(33, 24) + oval(24, 36, 4, 2.6, ink),
-  "🐙": path("M10 27a14 14 0 1 1 28 0q0 5 5 6 5 1 2 6-5 6-12-2 1 12-8 8l-2-8q-5 12-11 7-2-2 0-7-7 7-11 1-2-4 3-5 6-2 6-6z", coral) + eye(17, 22) + eye(31, 22),
+  "🐙": path("M10 27a14 14 0 1 1 28 0q0 5 5 6 5 1 2 6-5 6-12-2 1 12-8 8l-2-8q-5 12-11 7-2-2 0-7-7 7-11 1-2-4 3-5 6-2 6-6z", coral) +
+    [18,30].map(x => dot(x, 21, 4.6, cream) + eye(x, 21, 2.5, 3.3)).join(""),
   "🦋": path("M23 24C17 2 1 2 4 17q1 8 12 10C1 30 8 47 18 40l6-9 6 9c10 7 17-10 2-13q11-2 12-10C47 2 31 2 25 24z", lavender) +
     line("M24 20v17m0-17-5-7m5 7 5-7", 3, brown) + oval(12, 17, 4, 5, purple) + oval(36, 17, 4, 5, purple),
   "🌱": line("M23 42q4-14 1-23", 3.5, jade) + path("M24 26Q7 26 5 10q20-2 19 16zm1 0q0-18 19-19-1 16-19 19z", green),
   "🌲": tree,
   "🌻": Array.from({length: 8}, (_, i) => group(`rotate(${i*45} 24 24)`, oval(24, 12, 6, 9, gold))).join("") + dot(24, 24, 10, brown) + dot(21, 21, 2.5, tan),
-  "🍀": path("M24 24C4 24 5 7 16 10c-1-11 17-11 16 0 11-3 12 14-8 14 20 0 19 17 8 14 1 11-17 11-16 0-11 3-12-14 8-14z", green) +
-    line("M24 22q5 15 0 22", 3.5, jade),
+  "🍀": line("M24 22q7 12 0 23", 3.7, jade) +
+    [0,90,180,270].map(angle => group(`rotate(${angle} 24 22)`,
+      path("M24 22C13 16 16 4 24 4s11 12 0 18z", green))).join(""),
   "☁": cloud(blue) + group("translate(1 0) scale(.94)", cloud(ice)),
   "⛈": group("translate(0 -4)", cloud(purple)) + path("M24 24l-8 11h8l-3 11 14-15h-9l4-7z", gold) + line("M10 36l-3 6m34-6-3 6", 2.7, blue),
   "❄": [0,60,120].map(a => group(`rotate(${a} 24 24)`, line("M24 4v40M17 10l7 6 7-6m-14 28 7-6 7 6", 2.8, blue))).join(""),
@@ -53,16 +55,17 @@ export const everyday = {
     path("M10 17l11-7h6l11 7-6 9-8 3-8-3z", gold) + line("M18 14l3 11m9-11-3 11", 2.2, shade),
   "🍪": path("M34 6q-2 11 10 13 4 20-15 25C10 49 0 34 5 20 8 9 21 2 34 6z", tan) +
     [[15,17],[26,14],[31,25],[13,29],[23,35],[36,33]].map(([x,y]) => dot(x,y,2.8,brown)).join(""),
-  "🍿": [8,16,24,32,40].map((x,i)=>dot(x,15-i%2*5,6.4,i%2 ? gold : cream)).join("") +
+  "🍿": [8,16,24,32,40].map((x,i)=>dot(x,15-i%2*5,6.7,tan) +
+    dot(x,15-i%2*5,5.4,i%2 ? gold : cream)).join("") +
     path("M5 18h38l-6 26H11z", coral) + path("M12 18h6l3 26h-6zm18 0h6l-3 26h-6z", cream),
   "🍵": oval(24, 38, 21, 5, lavender) + path("M6 19h36q-2 20-18 20T6 19z", jade) +
     oval(24, 19, 18, 5, green) + line("M19 12q-4-3 1-7m8 7q-4-3 1-7", 2.4, tan),
   "🍷": glass(red, lavender),
   "🍺": line("M34 15h6q8 1 5 10-2 5-11 6", 4.5, tan) + box(7, 10, 29, 33, 4, gold) +
-    path("M8 15q-8-9 2-10 5-5 10 0 8-6 13 0 8-1 5 10z", cream) + line("M15 22v13m9-13v13", 3.3, shade),
+    outlined("M8 15q-8-9 2-10 5-5 10 0 8-6 13 0 8-1 5 10z") + line("M15 22v13m9-13v13", 3.3, shade),
   "🥂": group("rotate(-22 13 24) translate(-2 8) scale(.63 .78)", glass(gold,tan)) +
     group("rotate(22 34 24) translate(20 8) scale(.63 .78)", glass(gold,tan)) + spark(24, 8, 6, coral),
-  "🗺": path("M3 9l14-4 14 5 14-4v33l-14 4-14-5-14 4z", cream) +
+  "🗺": outlined("M4 9l13-4 14 5 13-4v33l-13 4-14-5-13 4z") +
     path("M17 5l14 5v33l-14-5z", tan) + line("M8 31l6-9 10 6 9-13 7 4", 3.3, jade),
   "🧭": dot(24, 24, 20, purple) + dot(24, 24, 16, cream) +
     path("M33 13l-5 15-13 7 5-15z", coral) + path("M15 35l5-15 8 8z", blue) + dot(24, 24, 2, cream),
@@ -108,15 +111,17 @@ export const everyday = {
   "🧪": group("rotate(33 24 24)", path("M17 7h14v29a7 7 0 0 1-14 0z", ice) +
     path("M19 23h10v13a5 5 0 0 1-10 0z", green) + box(15, 5, 18, 5, 2.5, purple) + dot(24, 28, 2.2, cream)),
   "🔍": line("M28 28l13 13", 7, purple) + dot(19, 19, 15, lavender) + dot(19, 19, 11, ice) + line("M12 17q1-5 6-6", 2.5, cream),
-  "🔗": group("rotate(39 24 24)", line("M19 22h-6a8 8 0 1 1 0-16h7a8 8 0 0 1 6 13m3 7h6a8 8 0 1 1 0 16h-7a8 8 0 0 1-6-13M17 31l14-14", 4.8, purple)),
+  "🔗": group("rotate(-46 24 24)", line("M22 29q-1 2-5 2h-9a7 7 0 0 1 0-14h9q4 0 6 4", 4.2, purple) +
+    line("M26 18q1-1 5-1h9a7 7 0 0 1 0 14h-9q-5 0-7-5", 4.2, purple) +
+    line("M16 24h15", 4.2, lavender)),
   "📎": group("rotate(26 24 24)", line("M31 14v21a8 8 0 0 1-16 0V12a6 6 0 0 1 12 0v22a2.5 2.5 0 0 1-5 0V15", 3.5, purple)),
   "📁": folder + path("M4 20h40v17q0 4-4 4H8q-4 0-4-4z", gold),
   "📄": path("M9 4h21l10 10v26q0 4-4 4H12q-4 0-4-4z", tan) +
     path("M10 4h19l11 11v24H10z", cream) + path("M29 4v11h11z", tan) + line("M16 21h17m-17 6h17m-17 6h11", 2.1, brown),
   "📝": note + group("translate(7 4) scale(.92)", pencil),
   "✏": pencil,
-  "📚": group("translate(-2 1) scale(.77)", book(coral)) + group("translate(35 5) rotate(12) scale(.56 .86)", book(purple)) +
-    box(3, 31, 34, 11, 3, jade) + box(7, 33, 30, 6, 2, cream),
+  "📚": group("translate(0 1) scale(.73)", book(coral)) + group("translate(32 5) rotate(12) scale(.37 .81)", book(purple)) +
+    box(3, 32, 40, 11, 3, jade) + box(8, 34, 35, 6, 2, cream),
   "📖": path("M3 9q11-4 21 4 10-8 21-4v29q-11-4-21 4-10-8-21-4z", tan) +
     path("M5 8q11-3 19 5 8-8 19-5v27q-11-3-19 5-8-8-19-5z", cream) +
     line("M24 14v24m-14-22 8 2m-8 5 8 2m12-7 8-2m-8 9 8-2", 2, tan),

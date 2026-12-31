@@ -4,6 +4,8 @@ export const ink = "#3a2618", gold = "#f7c46c", shade = "#eda94e", coral = "#ea7
   tan = "#e0b184", brown = "#8a5636", mouth = "#7c2d22";
 
 export const path = (d, fill) => `<path d="${d}" fill="${fill}"/>`;
+export const outlined = (d, fill = cream) =>
+  `<path d="${d}" fill="${fill}" stroke="${tan}" stroke-width="2.2" stroke-linejoin="round"/>`;
 export const line = (d, width = 3, stroke = ink) =>
   `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round"/>`;
 export const oval = (x, y, rx, ry, fill) => `<ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" fill="${fill}"/>`;

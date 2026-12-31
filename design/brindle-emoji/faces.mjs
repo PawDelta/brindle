@@ -1,6 +1,6 @@
 import {
   ink, gold, shade, coral, red, lavender, purple, green, jade, cream, blue, ice, tan, brown, mouth,
-  path, line, oval, dot, box, group, face, pair, eye, eyes, happy, shut, squint, smile, frown,
+  path, outlined, line, oval, dot, box, group, face, pair, eye, eyes, happy, shut, squint, smile, frown,
   brows, stern, open, grin, heart, spark, drop, cloud,
 } from "./parts.mjs";
 
@@ -26,7 +26,7 @@ const glasses = (both = true) => line("M22 20h4", 2.4) +
 const steam = group("translate(15 20) scale(.7)", cloud()) + group("translate(-6 20) scale(.55)", cloud());
 const horn = path("M8 21Q2 13 6 3q4 7 13 8M40 21q6-8 2-18-4 7-13 8", purple);
 const helmet = (body, color, edge) => horn + face(body, color, edge);
-const skull = path("M10 28Q3 24 6 15 9 5 24 5t18 10q3 9-4 13l-6 3v8H16v-8z", cream) +
+const skull = outlined("M10 28Q3 24 6 15 9 5 24 5t18 10q3 9-4 13l-6 3v8H16v-8z") +
   pair(x => eye(x, 21, 4, 4.5)) + path("M24 26l-3 5h6z", brown) + line("M20 35v4m8-4v4", 2, tan);
 const cat = body => path("M7 7l13 7h8l13-7 2 19c0 11-8 17-19 17S5 37 5 26z", gold) +
   path("M8 11l8 6-8 4zm32 0-8 6 8 4z", coral) +
@@ -73,14 +73,16 @@ export const smileys = {
   "🫢": face(eyes + open()) + covering,
   "🫣": face(eyes + frown) + path("M8 40l-3-17q0-5 5-4l2 8V14q0-4 4-4 2 0 2 4v9l2-10q1-4 4-3 3 1 2 5l-1 12 5-11q2-3 5-1 2 1 0 5l-4 11 7-4q4-1 4 3 0 4-7 9-14 8-27 1z", shade) +
     eye(30, 23, 3.1, 4) + line("M12 30l3 6m5-7 3 7", 2, brown),
-  "🤫": face(eyes + kiss) + path("M21 44V27q0-4 3.5-4t3.5 4v8h5q5 1 4 7l-1 3z", tan) +
-    line("M22 36v-9m6 11h5", 1.8, brown),
+  "🤫": face(eyes + kiss) + group("translate(14 23) scale(.5)", covering) +
+    line("M24 39V26", 6, shade) + line("M22.5 35v-8", 1.4, gold),
   "🫡": group("translate(-4 4) scale(.91)", face(eyes + flat)) +
-    path("M25 16l9-9 8 2 5 15-5 4-5-12-9 5q-6 2-5-2z", shade) + line("M36 12l-8 5", 2, brown),
+    group("translate(17 -8) rotate(-9 24 20) scale(.66)", covering),
   "😑": face(line("M12 21h8m8 0h8m-17 11h10")),
   "😶": face(pair(x => eye(x, 23, 3.1, 4.1))),
   "🫥": `<circle cx="24" cy="24" r="19" fill="#fff6e6" stroke="${brown}" stroke-width="3" stroke-dasharray="2 5" stroke-linecap="round"/>` + eyes + flat,
-  "😶‍🌫": group("translate(6 0) scale(.75)", face(eyes)) + group("translate(0 10)", cloud()) + group("translate(-5 -6) scale(.7)", cloud(cream)),
+  "😶‍🌫": group("translate(8 0) scale(.68)", face(eyes)) +
+    group("translate(1 12) scale(.95 .82)", cloud()) +
+    path("M5 19a4 4 0 0 1 3-7 6 6 0 0 1 11 4 4 4 0 0 1-4 5H8z", cream),
   "😒": face(line("M11 18h10m6 0h10", 2.6) + eye(14, 21) + eye(30, 21) + line("M18 33q6-3 12-2")),
   "😮‍💨": group("translate(-1 2) scale(.85)", face(shut + open(4, 5))) +
     group("translate(18 15) scale(.62)", cloud()) + line("M26 32h8m-7 5h12", 2.3, blue),
@@ -147,7 +149,8 @@ export const smileys = {
   "🤬": face(stern + eyes + box(8, 27, 32, 11, 3, mouth) + line("M13 31l4 4m0-4-4 4m7-2h4m-2-2v4m6-5v4m0 2h.1m4-6 4 5m0-5-4 5", 1.5, cream), coral, red),
   "😈": helmet(stern + eyes + grin(true), lavender, purple),
   "👿": helmet(stern + eyes + frown, lavender, purple),
-  "☠": line("M8 30l32 12M8 42l32-12", 5, tan) + [7,41].map(x => dot(x, 30, 4, cream) + dot(x, 42, 4, cream)).join("") +
+  "☠": line("M8 30l32 12M8 42l32-12", 6.5, tan) + line("M8 30l32 12M8 42l32-12", 3.5, cream) +
+    [7,41].map(x => dot(x, 30, 4, tan) + dot(x, 30, 2.7, cream) + dot(x, 42, 4, tan) + dot(x, 42, 2.7, cream)).join("") +
     group("translate(7 0) scale(.72)", skull),
   "💩": path("M7 33q-3-9 8-11-3-7 6-10 6-2 6-9 12 7 7 15 9 5 7 13 10 12-8 13H14Q-1 44 7 33z", brown) +
     line("M15 22q12 4 20-4m-25 15q9 5 25 2", 2.5, tan) + pair(x => dot(x, 29, 4, cream) + eye(x, 29, 1.8, 2.4)) +
@@ -156,7 +159,8 @@ export const smileys = {
     pair(x => dot(x, 24, 5, blue)) + pair(x => eye(x, 24, 2.4, 3.2)) + dot(24, 29, 4, red) + line("M16 34q8 8 16 0", 3, red),
   "👹": path("M9 22L5 4l15 8m19 10L43 4l-15 8", gold) + face(stern + eyes + oval(24, 29, 5, 3, brown) +
     path("M12 33q12 4 24 0l-4 8H16z", mouth) + path("M14 34l4 5 3-4m6 0 3 4 4-5", cream), coral, red),
-  "👺": face(stern + eyes + line("M15 36h18"), coral, red) + oval(30, 27, 14, 4.8, mouth) + oval(30, 25.5, 13, 3.1, coral),
+  "👺": face(stern + eyes + line("M15 36h18"), coral, red) +
+    `<path d="M23 24q3-4 8-2l11 4q4 2 2 5-2 3-6 2l-13-3q-5-1-2-6z" fill="#f39165" stroke="${mouth}" stroke-width="2"/>`,
   "👻": path("M10 35V20a14 14 0 0 1 28 0v15l5 5q-7 7-13 1-6 8-12 0-7 6-13-1z", ice) +
     path("M11 27l-7-6q-5 6 6 13m27-7 7-6q5 6-6 13", ice) + eyes + open(4, 5),
   "👽": path("M24 4C9 4 2 17 7 27c4 9 12 17 17 17s13-8 17-17C46 17 39 4 24 4z", green) +
