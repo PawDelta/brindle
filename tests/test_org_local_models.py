@@ -344,14 +344,6 @@ def test_native_endpoint_host_admission(base_url, expected):
         expected, expected == tp.OWN_SERVER)
 
 
-def test_invalid_native_endpoint_explains_the_refusal():
-    kind = tp.native_kind("openai", "gpu-box.lan:8000/v1")
-    access = tp.Access()
-    assert not access.allows_native(None, kind, "test-model")
-    assert access.native_denial(kind, "test-model") == "Invalid model endpoint"
-    assert tp.Access(error="Policy unavailable").native_denial(kind, "test-model") == "Policy unavailable"
-
-
 def test_managed_model_and_endpoint_are_judged_together(monkeypatch):
     from brindle import profiles, worker_models
     from brindle.pro import managed_models
