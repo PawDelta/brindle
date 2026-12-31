@@ -14,7 +14,7 @@ const BUTTONS = [
 export type FormatCommand = typeof BUTTONS[number]["command"];
 export const formatShortcut = (key: string) => BUTTONS.find((button) => "key" in button && button.key === key)?.command;
 
-const buttonClass = "inline-flex size-7 shrink-0 items-center justify-center rounded-[4px] text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink-2 disabled:opacity-[var(--dim)]";
+export const formatButtonClass = "inline-flex size-7 shrink-0 items-center justify-center rounded-[4px] text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink-2 disabled:opacity-[var(--dim)]";
 const glyph = { size: 17, strokeWidth: 1.75, "aria-hidden": true } as const;
 
 export function isNewline(e: KeyboardEvent, expanded: boolean) {
@@ -30,7 +30,7 @@ export function ExpandedKeys({ action }: { action: "send" | "save" }) {
 
 export function FormatToggle({ open, disabled, toggle }: { open: boolean; disabled: boolean; toggle(): void }) {
   return <button type="button" aria-label="Formatting" title="Formatting" aria-expanded={open} disabled={disabled}
-    className={buttonClass + (open ? " bg-surface-2 text-ink" : "")} onMouseDown={(e) => e.preventDefault()} onClick={toggle}>
+    className={formatButtonClass + (open ? " bg-surface-2 text-ink" : "")} onMouseDown={(e) => e.preventDefault()} onClick={toggle}>
     <ALargeSmall {...glyph} />
   </button>;
 }
@@ -39,7 +39,7 @@ export function ExpandToggle({ open, disabled, toggle }: { open: boolean; disabl
   const Icon = open ? Minimize2 : Maximize2;
   const label = open ? "Collapse message" : "Expand message";
   return <button type="button" aria-label={label} title={label} aria-expanded={open} disabled={disabled}
-    className={buttonClass} onMouseDown={(e) => e.preventDefault()} onClick={toggle}>
+    className={formatButtonClass} onMouseDown={(e) => e.preventDefault()} onClick={toggle}>
     <Icon {...glyph} />
   </button>;
 }
@@ -49,7 +49,7 @@ export function FormatBar({ disabled, apply }: { disabled: boolean; apply(comman
     {BUTTONS.map(({ command, label, Icon, ...options }) => <Fragment key={command}>
       {"divider" in options && <span aria-hidden className="mx-1 h-4 w-px bg-line" />}
       <button type="button" aria-label={label} title={"key" in options ? `${label} (${shortcut(`⌘${options.key.toUpperCase()}`)})` : label}
-        disabled={disabled} className={buttonClass} onMouseDown={(e) => e.preventDefault()} onClick={() => apply(command)}>
+        disabled={disabled} className={formatButtonClass} onMouseDown={(e) => e.preventDefault()} onClick={() => apply(command)}>
         <Icon {...glyph} />
       </button>
     </Fragment>)}

@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import { Fragment, memo, useEffect, useState, type ReactNode } from "react";
 import { emojiArt, isListedEmoji, loadEmojiArt } from "./art";
 import "./emoji.css";
 
@@ -10,7 +10,6 @@ interface EmojiProps {
 
 export const Emoji = memo(function Emoji({ emoji, size = "1em" }: EmojiProps) {
   const [, refresh] = useState(false);
-  const [failedEmoji, setFailedEmoji] = useState<string>();
   const art = emojiArt(emoji);
   const listed = isListedEmoji(emoji);
   useEffect(() => {
@@ -18,16 +17,14 @@ export const Emoji = memo(function Emoji({ emoji, size = "1em" }: EmojiProps) {
     let active = true;
     void loadEmojiArt(emoji).then(() => {
       if (active) refresh((value) => !value);
-    }, () => {
-      if (active) setFailedEmoji(emoji);
-    });
+    }, () => {});
     return () => { active = false; };
   }, [emoji, art, listed]);
 
-  if (listed === false || (!art && failedEmoji === emoji)) return <span style={{ fontSize: size }}>{emoji}</span>;
+  if (listed === false) return <span style={{ fontSize: size }}>{emoji}</span>;
   return (
     <span className="brindle-emoji" role="img" aria-label={emoji} style={{ width: size, height: size }}>
-      <span className="brindle-emoji-copy" aria-hidden="true">{emoji}</span>
+      <span className="brindle-emoji-copy" aria-hidden="true" style={{ fontSize: size, opacity: art ? 0 : undefined }}>{emoji}</span>
       {art && <img alt="" draggable={false} src={`data:image/svg+xml,${encodeURIComponent(art)}`} />}
     </span>
   );
@@ -36,16 +33,30 @@ export const Emoji = memo(function Emoji({ emoji, size = "1em" }: EmojiProps) {
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const candidate = /[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}\u20e3\u{1f9b0}-\u{1f9b3}]/u;
 
-export function EmojiText({ text }: { text: string }) {
-  if (!candidate.test(text)) return text;
+export function isShortEmojiMessage(text: string): boolean {
+  if (!candidate.test(text)) return false;
+  let count = 0;
+  for (const { segment } of segmenter.segment(text)) {
+    if (!segment.trim()) continue;
+    if (!candidate.test(segment) || ++count > 3) return false;
+  }
+  return count > 0;
+}
+
+export function EmojiText({ text, size, renderPlain = (plain) => plain }: {
+  text: string;
+  size?: number | string;
+  renderPlain?: (text: string) => ReactNode;
+}) {
+  if (!candidate.test(text)) return renderPlain(text);
   const parts = [];
   let start = 0;
   for (const { segment, index } of segmenter.segment(text)) {
     if (!candidate.test(segment)) continue;
-    if (index > start) parts.push(text.slice(start, index));
-    parts.push(<Emoji key={index} emoji={segment} />);
+    if (index > start) parts.push(<Fragment key={start}>{renderPlain(text.slice(start, index))}</Fragment>);
+    parts.push(<Emoji key={index} emoji={segment} size={size} />);
     start = index + segment.length;
   }
-  if (start < text.length) parts.push(text.slice(start));
+  if (start < text.length) parts.push(<Fragment key={start}>{renderPlain(text.slice(start))}</Fragment>);
   return <>{parts}</>;
 }

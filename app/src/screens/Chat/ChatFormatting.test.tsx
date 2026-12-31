@@ -1,13 +1,68 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { openExternal } from "../../api/open";
 import { chatPlainText } from "../Knowledge/Markdown";
 import { Composer } from "../Session/Chat/Composer";
 import { ChatProse } from "./ChatProse";
+import { chatPreview } from "./chatPreview";
+import { MessageRow } from "./MessageRow";
+import type { DaemonClient } from "../../api/client";
 
 afterEach(() => localStorage.clear());
 vi.mock("../../api/open", () => ({ openExternal: vi.fn(async () => {}) }));
+
+it("inserts a picked emoji at the caret and returns focus to the draft", async () => {
+  render(<Draft initial="ab" />);
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+  box.setSelectionRange(1, 1);
+  fireEvent.click(screen.getByRole("button", { name: "Add emoji" }));
+  const search = screen.getByRole("combobox", { name: "Search emoji" });
+  fireEvent.change(search, { target: { value: "grinning face" } });
+  fireEvent.click(await screen.findByRole("option", { name: /^grinning face$/i }));
+  expect(box.value).toBe("a😀b");
+  expect(box.selectionStart).toBe("a😀".length);
+  expect(document.activeElement).toBe(box);
+
+  fireEvent.click(screen.getByRole("button", { name: "Expand message" }));
+  const expanded = screen.getByRole<HTMLTextAreaElement>("textbox");
+  expanded.setSelectionRange(3, 4);
+  fireEvent.click(screen.getByRole("button", { name: "Add emoji" }));
+  const recent = screen.getByRole("combobox", { name: "Emoji group" });
+  fireEvent.change(recent, { target: { value: "-1" } });
+  fireEvent.click(await screen.findByRole("option", { name: /^grinning face$/i }));
+  expect(expanded.value).toBe("a😀😀");
+  expect(document.activeElement).toBe(expanded);
+});
+
+it("preserves emoji sequences and literal code when rendering a highlighted preview", () => {
+  const preview = chatPreview("**task** 1️⃣ `1️⃣`\n```text\n1️⃣\n```");
+  const { container } = render(preview.render((text) => text === "task " ? <mark>{text.trim()}</mark> : text));
+  expect(container.querySelector("mark")?.textContent).toBe("task");
+  expect(screen.getAllByRole("img", { name: "1️⃣" })).toHaveLength(1);
+  expect(container.textContent).toContain("1️⃣ 1️⃣");
+  expect(container.textContent?.match(/1️⃣/g)).toHaveLength(3);
+});
+
+it.each([
+  ["```npm test``` fails on main", "npm test fails on main"],
+  ["```\n**fixed** [notes](https://example.com)", "```\nfixed notes"],
+])("preserves preview text when a triple-backtick line is not an opening fence (%j)", (source, expected) => {
+  expect(chatPreview(source).text).toBe(expected);
+});
+
+it("renders sent emoji art beside mentions and links and leaves code as Unicode", async () => {
+  const { container } = render(<MessageRow me="u_ana" client={{} as DaemonClient} navigate={() => {}} message={{
+    seq: 1, text: "**😀 @ana** [site](https://example.com) `😀`\n\n```\n😀\n```",
+    mentions: [{ handle: "ana", sub: "u_ana" }],
+  }} />);
+  const art = await screen.findByRole("img", { name: "😀" });
+  await vi.waitFor(() => expect(art.querySelector("img")?.src).toMatch(/^data:image\/svg\+xml,/));
+  expect(art.closest("strong")?.querySelector('[data-mention="you"]')?.textContent).toBe("@ana");
+  expect(screen.getByRole("link", { name: "site" }).getAttribute("href")).toBe("https://example.com/");
+  expect(container.querySelector("code")?.textContent).toBe("😀");
+  expect(container.querySelector("pre")?.textContent).toBe("😀");
+});
 
 it("renders chat formatting, preserves line breaks and keeps unsafe addresses inert", () => {
   const { container } = render(<ChatProse
@@ -64,8 +119,9 @@ it("leaves a Mac's own Ctrl+K to the text field", () => {
 });
 
 function Draft({ initial = "" }: { initial?: string }) {
+  const key = useId();
   const [text, setText] = useState(initial);
-  return <Composer compact="message" draftKey="chat-format-test" placeholder="Message"
+  return <Composer compact="message" draftKey={key} placeholder="Message"
     value={text} onText={setText} onSend={() => {}} />;
 }
 

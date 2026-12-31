@@ -10,7 +10,7 @@ import { alert, quiet } from "../../components/ui";
 import type { ChatFollowedThread } from "../../store/chat";
 import { chatAccountFresh, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
-import { chatPlainText } from "../Knowledge/Markdown";
+import { chatPreview } from "../Chat/chatPreview";
 
 const key = (conv: string, root: number) => `${conv}:${root}`;
 
@@ -85,7 +85,7 @@ export function QuietThreads({ client, account, shown, stacked, open, replyCount
             <span className="iq-u" />
             <span className="iq-av"><CommentIcon /></span>
             <div className="iq-tx">
-              <div className="iq-t">{chatPlainText(t.excerpt)}</div>
+              <div className="iq-t">{chatPreview(t.excerpt).render()}</div>
               <div className="iq-m">{t.conv_name ? `# ${t.conv_name}` : "Direct message"} · {t.replies} {t.replies === 1 ? "reply" : "replies"}
                 {t.last_reply_at ? ` · last reply ${formatTime(new Date(t.last_reply_at * 1000), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : ""}
               </div>
