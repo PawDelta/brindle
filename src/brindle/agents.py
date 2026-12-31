@@ -749,7 +749,7 @@ def _check_launch_definition(repo, name, profile, packs=None):
         if (event.get("kind") == "agent_definition_review" and event.get("agent") == agent_revision
                 and event.get("organization") == access.org_id and event.get("org_policy") == access.policy_version
                 and event.get("verdict") == "pass" and event.get("action") == "approved"
-                and event.get("fingerprint") == fingerprint):
+                and fingerprint in (event.get("fingerprint"), event.get("root_fingerprint"))):
             return
     raise AgentError("Organization policy requires a passing review for this agent definition and route")
 
@@ -757,19 +757,31 @@ def _check_launch_definition(repo, name, profile, packs=None):
 def _review_inputs(repo, name, model, policy, routing):
     from brindle import provider_homes
 
+    root = None
     source = profiles.compose_sources(name, model, repo) if model else profiles.load_sources(name, repo)
     profile = profiles.launch_profile(source, repo)
     if (routing.access.require_definition_review and get_provider(profile.provider).launches_process
             and not _access_problem(repo, profile, policy, routing)):
         ws = Workspace("preflight", repo, "preflight", "root", "", None, repo, None, "", 0)
         home = provider_homes.decide(profile.provider)
-        candidate = Agent("preflight", ws.id, profile.name, profile.provider, None, "assign", "starting", "", None, 0,
-                          config_home=home, agent=name if model else None)
-        with provider_homes.using(profile.provider, home), reading_launch_environment():
-            profile = _resolved_launch_route(profile, ws, candidate, routing.managed, config.load_repo_config(repo))
+        cfg = config.load_repo_config(repo)
+
+        def routed(mode):
+            candidate = Agent("preflight", ws.id, profile.name, profile.provider, None, mode, "starting", "", None, 0,
+                              config_home=home, agent=name if model else None)
+            with provider_homes.using(profile.provider, home), reading_launch_environment():
+                return _resolved_launch_route(profile, ws, candidate, routing.managed, cfg)
+        # A session's root can launch it too, and an unpinned root may take the heavy model
+        # (_with_default_model): its route is reviewed alongside, so either launch passes.
+        root = routed("interactive")
+        profile = routed("assign")
     packs = profiles.load_rule_packs(profile, repo)
     fingerprint = _definition_fingerprint(profile, packs, routing.access.policy_version, policy)
-    return profile, profiles.rules_prompt(packs), fingerprint
+    as_root = None
+    if root is not None and root.model != profile.model:
+        as_root = _definition_fingerprint(root, profiles.load_rule_packs(root, repo),
+                                          routing.access.policy_version, policy)
+    return profile, profiles.rules_prompt(packs), fingerprint, as_root
 
 
 def _record_review(repo, ent, name, source, policy, org_version, fingerprint, verdict, finding, action, **details):
@@ -842,13 +854,14 @@ def save_definition(repo: str, draft: Definition, *, expected_version: str | Non
         routing = RoutingPolicy.load(repo)
         policy = resolved or ReviewPolicy(str(routing.access.policy_version), None)
         with profiles.reading(draft=(draft.name, text)):
-            profile, mandatory, fingerprint = _review_inputs(repo, draft.name, model_profile, policy, routing)
+            profile, mandatory, fingerprint, as_root = _review_inputs(repo, draft.name, model_profile, policy, routing)
             avoided = _avoided(repo, _role(repo, draft.name),
                                _definition_model(profiles._parse(text, draft.name).model))
 
         def record_review(verdict, finding, action):
             return _record_review(repo, ent, draft.name, source, policy, routing.access.policy_version,
                                   fingerprint, verdict, finding, action, revision=revision(text),
+                                  **({"root_fingerprint": as_root} if as_root else {}),
                                   recommendations=[dict(field=d.field, category=d.category, disposition=d.choice)
                                                    for d in dispositions])
 
@@ -2828,13 +2841,16 @@ def _with_default_model(profile, ws: Workspace, agent: Agent, m=_UNREAD):
     model = providers.default_launch_model(
         profile, ws.path, env=effective, repo_root=ws.repo_root,
         upgrade=_version_upgrade(profile, ws, agent=agent, m=m, effective=effective),
-        heavy=_heavy_can_run(profile, ws.repo_root) if supervisor else None)
+        heavy=_heavy_can_run(profile, ws, agent, effective) if supervisor else None)
     return replace(profile, model=model)
 
 
-def _heavy_can_run(profile, repo_root: str) -> Callable[[str], bool]:
+def _heavy_can_run(profile, ws: Workspace, agent: Agent, env: dict[str, str]) -> Callable[[str], bool]:
     """Whether a supervisor's heavy fallback (providers.default_launch_model) can run: the org's
-    policy allows the model and it isn't at a limit. Anything unsure keeps the everyday one."""
+    policy allows the model and it isn't at a limit on the route the pane will take (``env``, its
+    resolved environment, and the launch's own CLI home and credential). Anything unsure keeps the
+    everyday one."""
+    repo_root = ws.repo_root
     from brindle import provider_health
     from brindle.service.routing import RoutingPolicy
 
@@ -2842,8 +2858,10 @@ def _heavy_can_run(profile, repo_root: str) -> Callable[[str], bool]:
         try:
             if RoutingPolicy.load(repo_root).policy_refusal(profile, profile.provider, model):
                 return False
-            return provider_health.check(profile.provider, model=model, profile=profile.name, repo_root=repo_root,
-                                         env=profile.env, auth=profile.auth, installed=False).ok
+            return provider_health.check(
+                profile.provider, model=model, profile=profile.name, repo_root=repo_root, env=env,
+                auth=profile.auth, installed=False, config_home=agent.config_home,
+                credential=lambda: launch_credential(profile.name, profile.provider, ws, agent=agent)).ok
         except Exception:  # noqa: BLE001 - an unknown answer is a no: the everyday model is the known one
             return False
     return can
@@ -10611,7 +10629,7 @@ def turn_succeeded(db: DB, agent: Agent, upstream: str | None = None) -> None:
         # the turn began (a permission prompt in between moves it later, past
         # the model calls that resumed the turn).
         quota.note_success(agent.provider, began_at=agent.status_since,
-                           model=limit_report.model_of(agent, ws) or None,
+                           model=limit_report.model_of(agent, ws, db) or None,
                            repo_root=repo_root, env=profile.env or None, auth=profile.auth)
     except Exception:  # noqa: BLE001 - a hook never fails over lifting a limit
         log.exception("brindle: couldn't check %s's turn against a recorded limit", agent.id)
@@ -11070,7 +11088,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
                          until=payload.get("limited_until") or quota.parse_limit_reset(raw_err),
                          repo_root=ws.repo_root if ws else None,
                          env=profile.env or None if profile else None, auth=profile.auth if profile else None,
-                         model=limit_report.model_of(agent, ws) or None)
+                         model=limit_report.model_of(agent, ws, db) or None)
             try:
                 provider_switch.sweep(db, time.time())
             except Exception:  # noqa: BLE001 - a hook never fails over a switch sweep

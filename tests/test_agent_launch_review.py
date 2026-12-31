@@ -211,3 +211,27 @@ def test_launch_requires_review_of_resolved_model(db, reviewed, monkeypatch):
     draft, version = agents.read_definition(ws.repo_root, agent.profile)
     assert agents.save_definition(ws.repo_root, draft, expected_version=version, source="edit").saved
     assert agents._profile_for(db, agent, ws).model == "new-pin"
+
+
+def test_a_root_session_on_a_reviewed_agent_launches_on_the_heavy_model(db, tmp_path, monkeypatch):
+    from brindle.model_catalog import default_model
+
+    # The heavy model can run: an unpinned root takes it, a worker keeps the everyday one.
+    monkeypatch.setattr(agents, "_heavy_can_run", lambda *a, **k: lambda model: True)
+    repo = str(tmp_path)
+    monkeypatch.setattr(agents, "_entitlement", lambda: SimpleNamespace(plan="enterprise", sub="owner", org_id="org",
+                                                                        features={"audit"}))
+    monkeypatch.setattr(team_policy, "access", lambda _: team_policy.Access(
+        org_id="org", require_definition_review=True, policy_version=3))
+    config.user_config_path().write_text(json.dumps({"definition_scanner": "editor"}))
+    monkeypatch.setitem(plugins._loaded, ("brindle.definition_scanner", "editor", repo),
+                        agents.Scanner("v1", True, lambda *_: "pass"))
+    draft = agents.Definition("proofreader", "Edit", "developer", "Check citations.")
+    assert agents.save_definition(repo, draft, expected_version=None, source="create").saved
+    ws = Workspace("ws", repo, "work", "worktree", "topic", "main", repo, None, "", 0)
+    db.add_workspace(ws)
+    for agent_id, parent, mode, heavy in (("root", None, "interactive", True), ("w", "root", "assign", False)):
+        agent = Agent(agent_id, ws.id, "proofreader", "claude", parent, mode, "starting", "", None, 0)
+        db.add_agent(agent)
+        model = agents._profile_for(db, agent, ws).model
+        assert (model == default_model("claude", supervisor=True)) is heavy, model

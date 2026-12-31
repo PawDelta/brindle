@@ -330,14 +330,18 @@ def test_a_custom_profile_under_an_old_id_is_not_allowed_by_the_renamed_entry(tm
 
 
 
+def _row(*values, why):
+    return pytest.param(*values, marks=pytest.mark.variant(why))
+
+
 @pytest.mark.parametrize("provider, parent, state, fallback", [
-    ("claude", None, "ok", "opus"),
-    ("claude", "boss", "ok", "sonnet"),                 # a worker keeps the everyday fallback
-    ("claude", None, "capped", "sonnet"),               # the heavy model at its limit: the everyday one
-    ("claude", None, "refused", "sonnet"),              # the org's allowlist excludes it: the everyday one
-    ("claude", None, "configured", "claude-haiku-5-5"),  # the person's own model is never judged
+    _row("claude", None, "ok", "opus", why="Claude's heavy path is taken at all"),
+    _row("claude", "boss", "ok", "sonnet", why="a worker keeps the everyday fallback"),
+    _row("claude", None, "capped", "sonnet", why="the heavy model at its limit on the pane's route is not chosen"),
+    _row("claude", None, "refused", "sonnet", why="the org's allowlist excluding it is honored"),
+    _row("claude", None, "configured", "claude-haiku-5-5", why="the person's own model is never replaced or judged"),
     ("codex", None, "ok", "gpt-6.2-astra"),
-    ("codex", None, "refused", "gpt-6.2-sol"),
+    _row("codex", None, "refused", "gpt-6.2-sol", why="the Codex path honors the check's answer"),
 ])
 def test_unset_supervisor_falls_back_to_the_heavy_model_when_it_can_run(tmp_path, monkeypatch, codex_default_model,
                                                                       provider, parent, state, fallback):
@@ -359,14 +363,15 @@ def test_unset_supervisor_falls_back_to_the_heavy_model_when_it_can_run(tmp_path
     monkeypatch.setattr(providers, "_codex_configured_model", lambda *a: None)
     monkeypatch.setattr(providers, "codex_default_model", codex_default_model)
     monkeypatch.setattr(codex_hook, "_AppServer", lambda *a, **k: (_ for _ in ()).throw(OSError("no codex")))
-    monkeypatch.setattr(agents, "_effective_window_env", lambda *a, **k: {})
+    # The pane's route differs from the profile's: the cap that counts is the pane's.
+    monkeypatch.setattr(agents, "_effective_window_env", lambda *a, **k: {"ROUTE": "pane"})
     monkeypatch.setattr(agents, "_version_upgrade", lambda *a, **k: str)
     heavy = {BUILTIN_ALIASES.get("opus", "opus"), "opus", "gpt-6.2-astra"}
     monkeypatch.setattr(provider_health, "check", lambda provider, *, model=None, **kw: SimpleNamespace(
-        ok=not (state in ("capped", "configured") and model in heavy | {fallback})))
+        ok=kw["env"] == {"ROUTE": "pane"} and not (state in ("capped", "configured") and model in heavy | {fallback})))
     monkeypatch.setattr(RoutingPolicy, "load", classmethod(lambda cls, *a, **k: SimpleNamespace(
         policy_refusal=lambda profile, provider, model: "not allowed" if state == "refused" and model in heavy else None)))
     ws = Workspace("w", str(tmp_path), "w", "worktree", "b", None, str(tmp_path), None, "t", 0.0)
     agent = Agent("a", ws.id, "supervisor", provider, parent, "interactive", "running", "", None, 0)
-    p = profiles.Profile(name="supervisor", description="", provider=provider, prompt="")
+    p = profiles.Profile(name="supervisor", description="", provider=provider, prompt="", env={"ROUTE": "profile"})
     assert agents._with_default_model(p, ws, agent, None).model == BUILTIN_ALIASES.get(fallback, fallback)

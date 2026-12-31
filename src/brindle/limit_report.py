@@ -72,24 +72,30 @@ def wait_reason(health: provider_health.Health) -> str:
     return f"{health.reason} until {when(health.until)}"
 
 
-def model_of(agent: Agent, ws: Workspace | None) -> str:
-    """The model ``agent``'s profile runs; with none named there, the model its launch
-    recorded (an unpinned supervisor's fallback); "" when neither says."""
+def model_of(agent: Agent, ws: Workspace | None, db=None) -> str:
+    """The model ``agent``'s pane runs: the one its launch recorded, which a later profile edit
+    doesn't change; for a launch that recorded none, its profile's; "" when neither says.
+    ``db``: the caller's, else one is opened."""
     from brindle.autopilot import effective_profile_model
-    from brindle.db import DB
 
     try:
-        if model := effective_profile_model(agent.profile, ws.repo_root if ws else None):
-            return model
-    except Exception:  # noqa: BLE001 - a report is never lost over a profile
+        if db is not None:
+            recorded = db.agent_launch_model(agent.id)
+        else:
+            from brindle.db import DB
+
+            own = DB()
+            try:
+                recorded = own.agent_launch_model(agent.id)
+            finally:
+                own.conn.close()
+        if recorded:
+            return recorded
+    except Exception:  # noqa: BLE001 - a report is never lost over the record
         pass
     try:
-        db = DB()
-        try:
-            return db.agent_launch_model(agent.id) or ""
-        finally:
-            db.conn.close()
-    except Exception:  # noqa: BLE001 - nor over the record
+        return effective_profile_model(agent.profile, ws.repo_root if ws else None) or ""
+    except Exception:  # noqa: BLE001 - nor over a profile
         return ""
 
 

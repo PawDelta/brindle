@@ -127,9 +127,13 @@ def test_repeated_overloads_report_the_worker_in_full(db, session):
     assert any("notes.txt" in body and ws.branch in body for body in inbox(db, "boss"))
 
 
-def test_an_unpinned_supervisors_limit_names_the_model_its_launch_ran(db, session):
+def test_a_limit_names_the_model_the_pane_launched_with(db, session, monkeypatch):
     from brindle import limit_report
 
     # The built-in supervisor names no model: its launch's fallback is what hit the limit.
     db.record_agent_launch_model("boss", "claude-opus-5-6")
-    assert limit_report.model_of(db.get_agent("boss"), session[0]) == "claude-opus-5-6"
+    assert limit_report.model_of(db.get_agent("boss"), session[0], db) == "claude-opus-5-6"
+    # Its profile edited to another model since: the pane still runs the launched one.
+    monkeypatch.setattr(autopilot, "effective_profile_model", lambda *a, **k: "claude-sonnet-5-6")
+    assert limit_report.model_of(db.get_agent("boss"), session[0], db) == "claude-opus-5-6"
+    assert limit_report.model_of(db.get_agent("w1"), session[0], db) == "claude-sonnet-5-6"
