@@ -11,6 +11,7 @@ import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../s
 import { useAppState, useStore } from "../../store/useStore";
 import { PendingRow } from "../Chat/Pending";
 import { AiBadge, useChatFeature } from "../Chat/people";
+import { chatPlainText } from "../Knowledge/Markdown";
 import { inboxLine, seenAt } from "./items";
 import { ageOf, teamKeys, unread, type Row } from "./queue";
 
@@ -132,7 +133,7 @@ function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead, se
   const isUnread = unread(row);
   const waiting = row.items.some((i) => i.chat?.waiting);
   const who = senderOf(item);
-  const text = (item.excerpt || item.reason).trim();
+  const text = chatPlainText(item.excerpt || item.reason).trim();
   const title = inboxLine(text);
   const where = chat.conv_name ? `#${chat.conv_name}` : item.kind === "chat_direct" ? "a direct message" : "";
   const read = () => {

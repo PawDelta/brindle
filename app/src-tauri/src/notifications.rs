@@ -178,7 +178,7 @@ pub fn clicked<R: Runtime>(app: &AppHandle<R>, token: &str) {
     bring_forward(app);
     match click {
         Click::Open(url) => {
-            if let Err(e) = crate::open_url(url) {
+            if let Err(e) = crate::open_url(url, None) {
                 eprintln!("brindle: notification click: {e}");
             }
         }

@@ -14,7 +14,7 @@ import { button, field, main, quiet } from "../../components/ui";
 import type { Route } from "../../routes";
 import type { ChatMention, ChatNotice, ChatPostDTO } from "../../store/chat";
 import { ageOf } from "../Inbox/queue";
-import { Prose } from "../Session/Native/Prose";
+import { ChatProse } from "./ChatProse";
 import { hasFileNamesAsBody, MessageAttachments } from "./MessageAttachments";   // l2
 import { clockTime, datedTime } from "./messageTime";
 import { hereCount } from "./Pending";
@@ -213,7 +213,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
     const text = message.text ?? "";
     body = <p className="whitespace-pre-wrap text-sm leading-[21px] text-ink [overflow-wrap:anywhere]" data-kind="unknown">{renderText ? renderText(text, "body") : text}</p>;
   } else {
-    body = <Prose text={message.text ?? ""} renderText={renderText} compact />;
+    body = <ChatProse text={message.text ?? ""} renderText={renderText} />;
   }
 
   const reply = onReply && !message.root && !message.replies ? onReply : undefined;

@@ -10,6 +10,7 @@ import { chatDraftKey, chatWindow, sendChatPending, type ChatFileDTO, type ChatP
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { draftIdentity, type ComposerSend } from "../Session/Chat/Composer";
+import { ChatProse } from "./ChatProse";
 import { personName, useChatPeople } from "./people";
 
 /* A send's idempotency key: the daemon's outbox sends it once, and its message carries it back. */
@@ -188,7 +189,7 @@ export function PendingRow({ client, pending, me, removed = false }: { client: D
         {action && <p className="text-[12.5px] font-medium text-ink-2">
           {action} {root ? "reply" : "message"}{seq != null && ` #${seq}`}
         </p>}
-        {content && <p className={`whitespace-pre-wrap text-sm text-ink [overflow-wrap:anywhere] ${removed ? "leading-[22px]" : "leading-[21px]"}`}>{content}</p>}
+        {content && <ChatProse text={content} />}
         {refused ? (
           <div role="alert" data-state="refused" className="mt-1 flex flex-wrap items-center gap-2 text-xs text-sap">
             <span className="inline-flex items-center gap-1.5"><span aria-hidden className="size-1.5 shrink-0 rounded-full bg-sap" />Not sent{pending.code ? ` (${pending.code})` : ""}.</span>
