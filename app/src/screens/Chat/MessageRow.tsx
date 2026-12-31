@@ -14,7 +14,7 @@ import type { Route } from "../../routes";
 import type { ChatMention, ChatNotice, ChatPostDTO } from "../../store/chat";
 import { ageOf } from "../Inbox/queue";
 import { Prose } from "../Session/Native/Prose";
-import { MessageAttachments } from "./MessageAttachments";   // l2
+import { hasFileNamesAsBody, MessageAttachments } from "./MessageAttachments";   // l2
 import { clockTime, datedTime } from "./messageTime";
 import { hereCount } from "./Pending";
 import { AiBadge, byName, sessionHandle, useChatFeature, useChatPeople, usePerson } from "./people";
@@ -271,7 +271,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
       {!continued && <PersonAvatar name={name} sub={by?.sub} kind={avatarKind(by?.kind)} quiet you={mine} />}
       <div className="col-start-2 row-start-1 min-w-0 max-w-[960px]">
         {head}
-        {body}
+        {(editing !== null || message.deleted || !hasFileNamesAsBody(message)) && body}
         {brindle && !message.deleted && <SourcesLink sources={message.sources} conv={message.id?.split(":")[0] ?? people?.conv} navigate={navigate} />}
         {!message.deleted && editing === null && <MessageAttachments message={message} client={client} navigate={navigate} />}
         {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}

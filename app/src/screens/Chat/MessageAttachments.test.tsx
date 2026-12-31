@@ -43,6 +43,27 @@ it("download_actor cancels the download and ignores a late blob after signout", 
   expect(cancelled).toBe(true);
 });
 
+it("keeps the file line and download when the preview cannot be decoded", async () => {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: { on: true, org: "org", me: { sub: "one" }, conversations: [] } });
+  const revoked: string[] = [];
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL() { return "blob:invalid"; }
+    static revokeObjectURL(url: string) { revoked.push(url); }
+  });
+  const client = { chatFileBytes: async () => new Blob(["invalid image"]) } as unknown as DaemonClient;
+  const save = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const message = { files: [{ file: "broken", name: "broken.png", type: "image/png" }] } as ChatPostDTO;
+  render(<StoreContext.Provider value={store}>
+    <MessageAttachments message={message} client={client} navigate={() => undefined} />
+  </StoreContext.Provider>);
+  fireEvent.error(await screen.findByRole("img", { name: "broken.png" }));
+  expect(screen.queryByRole("img", { name: "broken.png" })).toBeNull();
+  expect(revoked).toEqual(["blob:invalid"]);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Download broken.png" })); });
+  expect(save).toHaveBeenCalledOnce();
+});
+
 function docCards() {
   const store = createAppStore();
   const state = { on: true, org: "org", me: { sub: "one" }, conversations: [{ conv: "c", type: "channel" as const }] };
