@@ -44,8 +44,8 @@ def _save_sign_in(backend, *, away: float = 0):
 
 
 def _quiet_watch(monkeypatch):
-    # The team waits poll announces the Inbox on its first failed read, whenever its thread finishes.
-    for quiet in ("_purge_typed_words", "_cull_sweep", "_provider_switch_sweep", "_poll_team_waits"):
+    for quiet in ("_purge_typed_words", "_cull_sweep", "_provider_switch_sweep",
+                  "_poll_team_waits"):     # its first read in a process announces itself, among the queue's events
         monkeypatch.setattr(lifecycle, quiet, lambda: None)
     monkeypatch.setattr(lifecycle, "_keep_codex_hook", lambda settle=0.0: None)
     monkeypatch.setattr(ReadinessWatch, "sweep_safely", lambda self: None)
@@ -111,8 +111,7 @@ def test_a_request_already_on_the_library_shows_up_on_the_first_pass(db, backend
                                  wait=wait, clock=lambda: 0.0))
 
     assert [(i.kind, i.doc) for i in inbox._review_items(db, None)] == [("review_requested", "ad_7")]
-    events = bus.tail(db, since)
-    assert [e["kind"] for e in events] == ["review_queue.changed"], events
+    assert [e["kind"] for e in bus.tail(db, since)] == ["review_queue.changed"]
 
 
 def test_a_request_already_on_the_library_shows_up_right_after_sign_in(db, backend, monkeypatch):

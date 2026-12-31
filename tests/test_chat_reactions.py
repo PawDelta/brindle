@@ -85,6 +85,47 @@ def test_a_reaction_is_not_sent_after_leaving_and_rejoining_while_the_token_is_f
     assert sent == []
 
 
+@pytest.mark.variant("a refusal ends the membership it was for, never the one a rejoin began meanwhile")
+@pytest.mark.parametrize("rejoined", [False, True])
+def test_a_reaction_refused_for_membership_forgets_the_conversation(db, monkeypatch, rejoined):
+    post = message(CONV, 1, "hello")
+    api = ThreadApi(convs={CONV: [post]})
+    link = signed_in(monkeypatch, api)
+    chat_cache.apply_events(db, api.org, CONV, [post])
+    chat_cache.set_person(db, api.org, "features", ["reactions"])
+
+    def refuse(*args, **_):
+        if rejoined:
+            link._moved_on(CONV)
+            link.members.add(CONV)
+        raise ChatError(403, "not_a_member")
+
+    monkeypatch.setattr(api, "react", refuse, raising=False)
+    reply = TestClient(Starlette(routes=CHAT_ROUTES)).put(ROUTE, json={"emoji": EMOJI, "on": True})
+    assert (reply.status_code, reply.json()["error"]["code"]) == (403, "not_a_member")
+    assert bool(chat_cache.conv_row(db, api.org, CONV)) is rejoined
+
+
+def test_reactions_an_older_version_applied_are_read_again_once_after_the_upgrade(tmp_path):
+    path = tmp_path / "brindle.db"
+    post = message(CONV, 1, "hello")
+    db = DB(path)
+    chat_cache.apply_events(db, "org", CONV, [post, {"t": "reaction", "seq": 2, "target": 1, "by": post["by"]}])
+    # The older version moved `have` past the event and owed no read.
+    db.conn.execute("DELETE FROM chat_rereads")
+    if any(r["name"] == "rereads_reactions" for r in db.conn.execute("PRAGMA table_info(chat_convs)")):
+        db.conn.execute("ALTER TABLE chat_convs DROP COLUMN rereads_reactions")
+    db.conn.commit()
+    db.conn.close()
+    db = DB(path)
+    assert chat_cache.pending_rereads(db, "org", CONV) == [(0, 1)]
+    chat_cache.settle_reread(db, "org", CONV, 0, 1)
+    db.conn.close()
+    db = DB(path)
+    assert chat_cache.pending_rereads(db, "org", CONV) == []
+    db.conn.close()
+
+
 @pytest.mark.parametrize("root", [
     pytest.param(None, marks=pytest.mark.variant("A reaction without a thread root must reread the channel message")),
     pytest.param(1, marks=pytest.mark.variant("Reply reactions reread a different log from the parent channel")),

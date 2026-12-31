@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from starlette.requests import Request
 
-from brindle import doctor, filelock, model_availability, providers, quota, spawn, subscription_usage
+from brindle import claude_auth, doctor, filelock, model_availability, providers, quota, spawn, statusline, subscription_usage
 
 # tests/conftest.py stubs both for every test; the sidebar test below needs the real ones.
 SIGNED_IN_PROVIDERS, REPORTABLE_MODELS = doctor.signed_in_providers, model_availability.reportable_models
@@ -146,8 +146,8 @@ def test_pane_usage_follows_subscription_launch_with_auto_and_personal_key(tmp_p
 
     monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
     monkeypatch.setattr(subscription_usage, "identity", lambda: "test-subscription")
-    monkeypatch.setattr(providers, "_stored_key", lambda name: name == "ANTHROPIC_API_KEY")
-    monkeypatch.setattr(providers, "_own_status_line", lambda *_: None)
+    monkeypatch.setattr(claude_auth, "_stored_key", lambda name: name == "ANTHROPIC_API_KEY")
+    monkeypatch.setattr(statusline, "own_status_line", lambda *_: None)
     profile = Profile("test", "", "claude", "", auth="subscription")
     argv = providers.ClaudeCode().command(providers.LaunchContext("agent", profile, None, chrome_chosen=True))
     settings = json.loads(argv[argv.index("--settings") + 1])
@@ -157,7 +157,7 @@ def test_pane_usage_follows_subscription_launch_with_auto_and_personal_key(tmp_p
             monkeypatch.setenv(name, bytes.fromhex(coded).decode())
         elif word.startswith("BRINDLE_") and "=" in word:
             monkeypatch.setenv(*word.split("=", 1))
-    providers.status_line(json.dumps({"rate_limits": {"five_hour": {"used_percentage": 22}}}))
+    statusline.status_line(json.dumps({"rate_limits": {"five_hour": {"used_percentage": 22}}}))
     assert quota.get("claude", auth="subscription").windows[0].used == 22
     monkeypatch.setenv("ANTHROPIC_API_KEY", "parent-key")
     assert quota.get("claude", auth="subscription").windows[0].used == 22
@@ -170,7 +170,7 @@ def test_claude_usage_refresh_uses_status_line_and_shared_thirty_minute_cadence(
     monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
     monkeypatch.setattr(subscription_usage, "identity", lambda: "test-subscription")
     monkeypatch.setattr(quota, "_claude_usage_identity", None)
-    monkeypatch.setattr(providers, "_stored_key", lambda name: name == "ANTHROPIC_API_KEY")
+    monkeypatch.setattr(claude_auth, "_stored_key", lambda name: name == "ANTHROPIC_API_KEY")
     assert quota.claude_usage_scope() is None
     config.user_config_path().write_text(json.dumps({connections.KEY: {"claude": {"method": "sign_in"}}}))
     monkeypatch.setattr(providers, "claude_binary", lambda *a, **k: "claude")

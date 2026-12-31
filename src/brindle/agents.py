@@ -5424,11 +5424,7 @@ def pane_owners(db: DB, panes: dict[str, bool] | None = None, *, only: set[str] 
     just those ids that have no authoritative tmux tag."""
     if panes is None or not isinstance(panes, tmux.PaneSnapshot):
         panes = tmux.list_panes()
-    if only is None:
-        owners = {a.tmux_window: a.id for a in db.list_agents()
-                  if a.tmux_window and same_server(a, panes)}  # oldest first
-    else:
-        owners = db.pane_claims(panes.server, only - panes.tags.keys())
+    owners = db.pane_claims(panes.server, None if only is None else only - panes.tags.keys())
     for pane, found in panes.tags.items():
         if only is None or pane in only:
             owners[pane] = found.get(AGENT_TAG, "")  # a sidebar is no agent's pane

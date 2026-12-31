@@ -424,7 +424,7 @@ def wait(db: DB, agent_id: str, poll: float = POLL, limit: float = TIMEOUT - 60,
     on an expired cloud login (brindle.login_pause): that mail goes out once
     the login is back. A waiter that exits needs no stand-down: its pid is
     gone, which ``live`` checks."""
-    from brindle import agents, login_pause
+    from brindle import agents
 
     alive = alive or agents.is_alive
     with agents.delivery_lock(agent_id):
@@ -448,17 +448,20 @@ def wait(db: DB, agent_id: str, poll: float = POLL, limit: float = TIMEOUT - 60,
                 return None
         reclaim(db, agent_id)
         # A read first: taking is a write transaction, too much to hold every poll.
-        if db.pending_count(agent_id) and not login_pause.holding(db, agent_id):
-            if (launch_token is not None and (startup_check is None or time.time() - startup_check >= ALIVE_EVERY)
-                    and db.mark(agent_id, CLAUDE_LAUNCH) == ARGV_PROMPT_SUBMITTED + launch_token):
-                startup_check = time.time()
-                agents.screen_status(db, agent, samples=2, gap=0, deliver_mail=False)
-            if not db.queue_held(agent_id):
-                with agents.delivery_lock(agent_id):
-                    if not _current(agent_id, token) or not current_launch(db, agent_id, launch_token):
-                        return None
-                    if got := take(db, agent):
-                        return got
+        if db.pending_count(agent_id):
+            from brindle import login_pause
+
+            if not login_pause.holding(db, agent_id):
+                if (launch_token is not None and (startup_check is None or time.time() - startup_check >= ALIVE_EVERY)
+                        and db.mark(agent_id, CLAUDE_LAUNCH) == ARGV_PROMPT_SUBMITTED + launch_token):
+                    startup_check = time.time()
+                    agents.screen_status(db, agent, samples=2, gap=0, deliver_mail=False)
+                if not db.queue_held(agent_id):
+                    with agents.delivery_lock(agent_id):
+                        if not _current(agent_id, token) or not current_launch(db, agent_id, launch_token):
+                            return None
+                        if got := take(db, agent):
+                            return got
         if not _heartbeat(agent_id):
             return None
         time.sleep(poll)

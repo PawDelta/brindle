@@ -2331,7 +2331,8 @@ CREATE TABLE IF NOT EXISTS plan_task_work (
 -- The device cache of Team chat (docs/design/team-chat/spec.md, 5.4): brindle.chat_cache alone
 -- writes these. A conversation's type and an event's kind are free text with no check, so a new
 -- type needs no schema change (5.14). have: every event at or below it is applied; head: the
--- highest heard of. The outbox's kind column is _migrate_team_chat_f3's.
+-- highest heard of. The outbox's kind column is _migrate_team_chat_f3's. rereads_reactions only marks
+-- that _migrate_reaction_rereads ran.
 CREATE TABLE IF NOT EXISTS chat_convs (
     org TEXT NOT NULL,
     conv TEXT NOT NULL,
@@ -2346,6 +2347,7 @@ CREATE TABLE IF NOT EXISTS chat_convs (
     follow TEXT NOT NULL DEFAULT '[]',
     ended_at INTEGER,
     read_revision INTEGER NOT NULL DEFAULT 0,
+    rereads_reactions INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (org, conv)
 );
 -- thread (c1): 0 for a row of the conversation's own log, else the root's seq for a reply in that
@@ -3062,8 +3064,18 @@ def _load(cls, row):
     """Build ``cls`` from a row, ignoring columns this version doesn't know.
     A newer brindle may have added columns; an older brindle reading the same
     ~/.brindle database must not crash on them."""
+    return _load_all(cls, [row])[0]
+
+
+def _load_all(cls, rows) -> list:
+    """``_load`` for the rows of one query, which share their columns: those are
+    matched to ``cls`` once, not once per row (the agents table is read whole, often)."""
+    rows = list(rows)
+    if not rows:
+        return []
     names = {f.name for f in fields(cls)}
-    return cls(**{k: row[k] for k in row.keys() if k in names})
+    known = [k for k in rows[0].keys() if k in names]
+    return [cls(**{k: row[k] for k in known}) for row in rows]
 
 
 # Tasks as everything but this module's own writes should read them: an
@@ -3541,6 +3553,20 @@ class DB:
         except sqlite3.OperationalError:
             pass
 
+    def _migrate_reaction_rereads(self) -> None:
+        """An older version kept `reaction` events without owing their messages a read: owe it once."""
+        def missing(c):
+            return all(r["name"] != "rereads_reactions" for r in c.execute("PRAGMA table_info(chat_convs)"))
+
+        if missing(self.conn):
+            with self.tx() as c:
+                if missing(c):
+                    c.execute("ALTER TABLE chat_convs ADD COLUMN rereads_reactions INTEGER NOT NULL DEFAULT 1")
+                    c.execute("INSERT OR IGNORE INTO chat_rereads (org, conv, root, target) "
+                              "SELECT org, conv, COALESCE(root, 0), json_extract(message, '$.target') FROM chat_messages "
+                              "WHERE kind='reaction' AND thread=0 AND message<>'' "
+                              "AND json_type(message, '$.target')='integer'")
+
     def _migrate_agent_waits(self) -> None:
         if self._agent_waits_needs_migration(self.conn):
             self.conn.execute("PRAGMA foreign_keys=OFF")
@@ -3673,6 +3699,7 @@ class DB:
                 with self.tx() as c:
                     c.execute(f"CREATE INDEX IF NOT EXISTS {name} ON plan_outbox(owner, doc, seq) WHERE {where}")
         self._migrate_team_chat_c1()
+        self._migrate_reaction_rereads()
         if not any(r["name"] == "read_revision" for r in self.conn.execute("PRAGMA table_info(chat_convs)")):
             with self.tx() as c:
                 if not any(r["name"] == "read_revision" for r in c.execute("PRAGMA table_info(chat_convs)")):
@@ -4848,11 +4875,25 @@ class DB:
             )
         else:
             rows = self.conn.execute("SELECT a.*, r.agent FROM agents a "
-                                     "LEFT JOIN agent_roles r ON r.agent_id=a.id ORDER BY a.created_at")
-        return [_load(Agent, r) for r in rows]
+                                     "LEFT JOIN agent_roles r ON r.agent_id=a.id ORDER BY a.rowid")
+            # Sorted here: SQLite's sorter copies every wide row, most of this read's cost.
+            return sorted(_load_all(Agent, rows), key=lambda a: a.created_at)
+        return _load_all(Agent, rows)
 
-    def pane_claims(self, server: str | None, pane_ids: set[str]) -> dict[str, str]:
-        """Most recent recorded claim on each requested pane of this tmux server."""
+    def list_live_agents(self) -> list[Agent]:
+        """``list_agents`` without the finished ones ("done"). For anything that
+        polls: a database keeps every agent it ever ran, nearly all of them done."""
+        return _load_all(Agent, self.conn.execute(
+            "SELECT a.*, r.agent FROM agents a LEFT JOIN agent_roles r ON r.agent_id=a.id "
+            "WHERE a.status != 'done' ORDER BY a.created_at"))
+
+    def pane_claims(self, server: str | None, pane_ids: set[str] | None) -> dict[str, str]:
+        """Most recent recorded claim, a finished agent's too, on each requested
+        pane (None: every one) of this tmux server."""
+        if pane_ids is None:
+            return {row["tmux_window"]: row["id"] for row in self.conn.execute(
+                "SELECT tmux_window, id FROM agents WHERE NULLIF(tmux_server, '') IS ? "
+                "AND tmux_window != '' ORDER BY created_at, rowid", (server,))}
         ids, claims = list(pane_ids), {}
         for at in range(0, len(ids), 500):
             chunk = ids[at:at + 500]

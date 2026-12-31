@@ -14,6 +14,7 @@ export default defineConfig({
   // pre-bundle so the .wasm stays beside it. Tests run Node's build, as loro-codemirror does there.
   resolve: process.env.VITEST ? {} : { alias: [{ find: /^loro-crdt$/, replacement: "loro-crdt/browser" }] },
   optimizeDeps: { exclude: ["loro-crdt"] },
+  worker: { format: "es" },
   server: {
     port: 1420,
     strictPort: true,

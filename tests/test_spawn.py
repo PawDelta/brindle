@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -224,10 +226,12 @@ def test_action_past_its_time_limit_returns_though_an_escaped_descendant_holds_i
             os.kill(int(pid.read_text()), signal.SIGKILL)
 
 
-def _checks_and_setup_run_at_normal_priority(monkeypatch, tmp_path):
+def _checks_yield_and_nothing_is_throttled(monkeypatch, tmp_path):
     """Under the daemon's gate a check run (a forced worker's too) and a
     setup command once ran under ``taskpolicy -b``: on macOS a vitest check
-    sat runnable at priority 4 with 0% CPU on a mostly idle machine."""
+    sat runnable at priority 4 with 0% CPU on a mostly idle machine. A check
+    is only niced: at full priority, several suites left the person's own apps
+    fighting them for cores."""
     from brindle import autopilot, workspaces
 
     monkeypatch.setattr(spawn, "_gated", True)
@@ -237,8 +241,15 @@ def _checks_and_setup_run_at_normal_priority(monkeypatch, tmp_path):
     command = "exit 0"      # a line sh and cmd.exe both run (cmd has no `true`)
     assert autopilot.run_check(command, str(tmp_path), {}, 30)[0]
     assert workspaces.run_commands([command], str(tmp_path), {}).ok
-    line = spawn.shell_line(command)     # nothing put in front of the platform's shell
-    assert started == ([line, line] if WINDOWS else [command, ["/bin/sh", "-c", command]])
+    line = spawn.shell_line(command)
+    assert started[1] == line     # setup: nothing put in front of the platform's shell
+    if WINDOWS:
+        assert started[0] == line
+        return
+    assert not any("taskpolicy" in str(word) for word in started[0])
+    says = f"{shlex.quote(sys.executable)} -c 'import os; print(os.nice(0))'"
+    monkeypatch.setenv("PATH", os.path.relpath(os.path.dirname(shutil.which("nice"))))     # the check runs elsewhere
+    assert int(autopilot.run_check(says, str(tmp_path), {}, 30)[1].split()[-1]) > os.nice(0)
 
 
 def _with_no_room_only_waiting_work_waits_and_a_request_read_starts_at_once(overloaded, repo, monkeypatch):
@@ -640,8 +651,8 @@ def _row(scenario, id, why=None, **params):
          "native Windows has no os.getloadavg: starts raised AttributeError"),
     _row(_a_start_whose_room_sample_outlasts_its_deadline_is_refused, "room-sample-past-deadline",
          "A deadline expiring during CPU sampling must prevent the action from starting"),
-    _row(_checks_and_setup_run_at_normal_priority, "normal-priority-checks",
-         "macOS incident: background priority starved foreground checks and setup commands"),
+    _row(_checks_yield_and_nothing_is_throttled, "checks-yield",
+         "macOS incidents: background priority starved checks; full priority starved the person's apps"),
     _row(_with_no_room_only_waiting_work_waits_and_a_request_read_starts_at_once, "overload-no-room"),
     _row(_past_its_deadline_nothing_starts_even_with_room, "deadline-passed"),
     _row(_a_started_helper_commits_its_request_and_a_started_read_does_not, "subprocess-helper-vs-read",

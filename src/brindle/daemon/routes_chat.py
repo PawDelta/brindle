@@ -697,11 +697,16 @@ def _send_payload(send: ChatSendDTO) -> dict:
 def masked_note(text: str, names: list[str]) -> str:
     """``text`` saying which of its files had secrets masked (spec.md 5.16), so every reader is told: the
     server keeps no such flag on a file. The app's file card reads this line (MessageAttachments.tsx)."""
-    result = f"{text}\n\n({', '.join(names)}: secrets were masked before upload)" if names else text
-    if len(result) > CHAT_TEXT_MAX:
-        raise ServiceError("too_large", f"Shorten the message by {len(result) - CHAT_TEXT_MAX} characters "
-                           "to leave room for the attachment notice.", 413)
-    return result
+    if not names:
+        return text
+    # The chat server counts bytes. A list of names that doesn't fit gives way to their number.
+    over = 0
+    for which in (", ".join(names), f"{len(names)} of the files"):
+        result = f"{text}\n\n({which}: secrets were masked before upload)"
+        over = len(result.encode()) - CHAT_TEXT_MAX
+        if over <= 0:
+            return result
+    raise ServiceError("too_large", f"Shorten the message by {over} bytes to leave room for the attachment notice.", 413)
 
 
 def chat_send(db: DB, params: Params, body: Body) -> Any:
@@ -745,6 +750,8 @@ def chat_react(db: DB, params: Params, body: Body) -> dict:
     except ChatError as e:
         if e.code in ("http_404", "http_405", "method_not_allowed"):
             raise ServiceError("reactions_unavailable", "Team chat reactions are not available yet", 501) from None
+        if e.code == "not_a_member":
+            link.revoke(conv, live)
         raise _refusal(e) from None
     # The event log owns the cached copy. Concurrent responses can arrive out of order.
     with conversation_write(db, sub, link, conv, live):

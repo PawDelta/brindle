@@ -78,7 +78,7 @@ T = TypeVar("T")
 GRACE = 2.0          # seconds a stopped read has between SIGTERM and SIGKILL
 POLL = 0.25          # seconds between checks while a read runs or a start waits
 ACTION_WAIT = 30.0   # seconds an action with no deadline waits for room before starting anyway
-NICE = 10            # the niceness of background children where taskpolicy doesn't exist
+NICE = 10            # the niceness of checks, and of background children where taskpolicy doesn't exist
 SAMPLE = 1.0         # seconds a CPU-busy sample stays current
 # Past this, a new sample measures afresh over WINDOW (blocking that long) instead
 # of averaging since the last one. The daemon's 5 s health tick keeps it fresh.
@@ -668,6 +668,18 @@ def _background(argv: list[str]) -> list[str]:
     return [*_prefix, *argv]
 
 
+def yielding(command: str) -> list[str] | str:
+    """The shell line that runs ``command`` (a repo's check) so that it gives
+    way to the person's apps and brindle's own requests when the cores are
+    all wanted. Only ``nice``, never ``taskpolicy -b``: niced work still gets
+    every core nobody else wants, where background work sat with no CPU on
+    an idle Mac. It execs the shell, so the child keeps its pid."""
+    line = shell_line(command)
+    if pidctl.WINDOWS or (nice := shutil.which("nice")) is None:
+        return line
+    return [os.path.abspath(nice), "-n", str(NICE), *line]    # a relative PATH entry: the check runs elsewhere
+
+
 # -- starting processes -------------------------------------------------------
 
 
@@ -1172,6 +1184,16 @@ def stop(p: subprocess.Popen, grace: float | None = None) -> tuple[Any, Any]:
                     f.close()
             p.wait()
     return out, err
+
+
+def shell_output(command: str, stdin_text: str, limit: float) -> str:
+    """Run the user's status line with the platform shell and forward its stdout."""
+    try:
+        proc = subprocess.run(command, shell=True, input=stdin_text, capture_output=True,
+                              text=True, timeout=limit)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return proc.stdout
 
 
 def action(argv: list[str] | str, *, cwd: Any = None, env: dict[str, str] | None = None,
