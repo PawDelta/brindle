@@ -36,11 +36,19 @@ it("inserts a picked emoji at the caret and returns focus to the draft", async (
 });
 
 it("preserves emoji sequences and literal code when rendering a highlighted preview", () => {
-  const preview = chatPreview("**task** 1️⃣ `1️⃣`");
+  const preview = chatPreview("**task** 1️⃣ `1️⃣`\n```text\n1️⃣\n```");
   const { container } = render(preview.render((text) => text === "task " ? <mark>{text.trim()}</mark> : text));
   expect(container.querySelector("mark")?.textContent).toBe("task");
   expect(screen.getAllByRole("img", { name: "1️⃣" })).toHaveLength(1);
   expect(container.textContent).toContain("1️⃣ 1️⃣");
+  expect(container.textContent?.match(/1️⃣/g)).toHaveLength(3);
+});
+
+it.each([
+  ["```npm test``` fails on main", "npm test fails on main"],
+  ["```\n**fixed** [notes](https://example.com)", "```\nfixed notes"],
+])("preserves preview text when a triple-backtick line is not an opening fence (%j)", (source, expected) => {
+  expect(chatPreview(source).text).toBe(expected);
 });
 
 it("renders sent emoji art beside mentions and links and leaves code as Unicode", async () => {

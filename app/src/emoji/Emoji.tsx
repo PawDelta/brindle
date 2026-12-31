@@ -21,9 +21,10 @@ export const Emoji = memo(function Emoji({ emoji, size = "1em" }: EmojiProps) {
     return () => { active = false; };
   }, [emoji, art, listed]);
 
+  if (listed === false) return <span style={{ fontSize: size }}>{emoji}</span>;
   return (
-    <span className="brindle-emoji" role={listed === false ? undefined : "img"} aria-label={listed === false ? undefined : emoji} style={{ width: size, height: size }}>
-      <span className="brindle-emoji-copy" aria-hidden={listed === false ? undefined : true} style={{ fontSize: size, opacity: art ? 0 : undefined }}>{emoji}</span>
+    <span className="brindle-emoji" role="img" aria-label={emoji} style={{ width: size, height: size }}>
+      <span className="brindle-emoji-copy" aria-hidden="true" style={{ fontSize: size, opacity: art ? 0 : undefined }}>{emoji}</span>
       {art && <img alt="" draggable={false} src={`data:image/svg+xml,${encodeURIComponent(art)}`} />}
     </span>
   );

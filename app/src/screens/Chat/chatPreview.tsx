@@ -1,6 +1,9 @@
 import { Fragment, type ReactNode } from "react";
 import { EmojiText } from "../../emoji/Emoji";
-import { chatPlainText, FENCE } from "../Knowledge/Markdown";
+import { chatPlainText } from "../Knowledge/Markdown";
+
+// Snippets can begin or end mid-block. Only a complete pair can establish a fence.
+const previewFence = /^[ \t]*(`{3,}|~{3,})[ \t]*[^\s`~]*[ \t]*\r?\n([\s\S]*?)^[ \t]*\1[ \t]*\r?$/gm;
 
 export function chatPreview(source: string) {
   const code: string[] = [];
@@ -9,16 +12,7 @@ export function chatPreview(source: string) {
   while (source.includes(String.fromCodePoint(point))) point++;
   const marker = String.fromCodePoint(point);
   const protect = (text: string) => `${marker}${code.push(text) - 1}${marker}`;
-  let fence: string | undefined;
-  const protectedSource = source.split("\n").map((line) => {
-    if (fence) {
-      if (!line.trimStart().startsWith(fence)) return protect(line);
-      fence = undefined;
-      return "";
-    }
-    fence = FENCE.exec(line)?.[1];
-    return fence ? "" : line;
-  }).join("\n");
+  const protectedSource = source.replace(previewFence, (_, _fence, body: string) => `\n${protect(body)}`);
   const parts = chatPlainText(protectedSource, false, protect).split(marker)
     .map((part, index) => index % 2 ? { text: code[Number(part)], code: true } : { text: part, code: false });
   const text = parts.map((part) => part.text).join("");
