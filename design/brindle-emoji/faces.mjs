@@ -159,8 +159,6 @@ export const smileys = {
     pair(x => dot(x, 24, 5, blue)) + pair(x => eye(x, 24, 2.4, 3.2)) + dot(24, 29, 4, red) + line("M16 34q8 8 16 0", 3, red),
   "👹": path("M9 22L5 4l15 8m19 10L43 4l-15 8", gold) + face(stern + eyes + oval(24, 29, 5, 3, brown) +
     path("M12 33q12 4 24 0l-4 8H16z", mouth) + path("M14 34l4 5 3-4m6 0 3 4 4-5", cream), coral, red),
-  "👺": face(stern + eyes + line("M15 36h18"), coral, red) +
-    `<path d="M23 24q3-4 8-2l11 4q4 2 2 5-2 3-6 2l-13-3q-5-1-2-6z" fill="#f39165" stroke="${mouth}" stroke-width="2"/>`,
   "👻": path("M10 35V20a14 14 0 0 1 28 0v15l5 5q-7 7-13 1-6 8-12 0-7 6-13-1z", ice) +
     path("M11 27l-7-6q-5 6 6 13m27-7 7-6q5 6-6 13", ice) + eyes + open(4, 5),
   "👽": path("M24 4C9 4 2 17 7 27c4 9 12 17 17 17s13-8 17-17C46 17 39 4 24 4z", green) +

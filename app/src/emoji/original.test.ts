@@ -6,7 +6,7 @@ import { originalArt } from "../../scripts/emoji-original.mjs";
 import { emojiKey, loadEmojiArt } from "./art";
 
 const require = createRequire(import.meta.url);
-const excluded = new Set(["🤐", "😬", "🥴"]);
+const excluded = new Set(["🤐", "😬", "🥴", "👺"]);
 const paths = (art: string) => [...art.matchAll(/\s+d=(?:"([^"]+)"|'([^']+)')/g)]
   .map(([, double, single]) => double ?? single);
 
@@ -22,6 +22,12 @@ it("serves original art for smileys and all hand variants", async () => {
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">${drawing}</svg>` ? [] : [emoji];
   }))).flat();
   expect(failures).toEqual([]);
+});
+
+it("serves licensed Fluent art for the goblin", async () => {
+  const { icons } = require("@iconify-json/fluent-emoji-flat/icons.json") as { icons: Record<string, { body: string }> };
+  expect(originalArt("👺")).toBeUndefined();
+  expect(paths(await loadEmojiArt("👺") ?? "")).toEqual(paths(icons.goblin.body));
 });
 
 it("uses no installed source paths in served original art", async () => {
