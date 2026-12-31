@@ -229,8 +229,8 @@ AMBIENT_BRINDLE_ENV = (
     "BRINDLE_AIRGAP",
     "BRINDLE_SESSION_DAYS",
     # credential selection and the Pro account
-    "BRINDLE_PRO_TOKEN", "BRINDLE_PRO_DEV", "BRINDLE_PRO_BASE_URL",
-    "BRINDLE_PRO_CREDENTIAL_STORE", "BRINDLE_CODEX_AUTH",
+    # (not BRINDLE_PRO_CREDENTIAL_STORE: unset even for a moment, a leftover thread reads the real keychain)
+    "BRINDLE_PRO_TOKEN", "BRINDLE_PRO_DEV", "BRINDLE_PRO_BASE_URL", "BRINDLE_CODEX_AUTH",
     # identity of the agent (and its workspace) that launched this run
     "BRINDLE_AGENT_ID", "BRINDLE_WORKSPACE_ID", "BRINDLE_WORKSPACE_NAME",
     "BRINDLE_WORKSPACE_PATH", "BRINDLE_ROOT_PATH", "BRINDLE_BRANCH", "BRINDLE_BASE_BRANCH",
@@ -431,6 +431,15 @@ def nobody_typing(monkeypatch):
     from brindle import tmux
 
     monkeypatch.setattr(tmux, "pane_input", lambda *a, **k: None, raising=False)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def no_real_home_between_tests(tmp_path_factory):
+    """What each test's own BRINDLE_HOME and credential store are undone to: an empty home, not
+    the person's. A thread that outlived its test read their real login and cached it for the
+    next one. Never undone itself, for a thread that outlives the run."""
+    os.environ["BRINDLE_HOME"] = str(tmp_path_factory.mktemp("between-tests-home"))
+    os.environ["BRINDLE_PRO_CREDENTIAL_STORE"] = "file"
 
 
 @pytest.fixture(scope="session", autouse=True)

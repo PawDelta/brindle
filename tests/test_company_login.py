@@ -79,7 +79,6 @@ def test_route_model_is_used_by_launch_and_policy(repo, monkeypatch, model, ids,
     setup = claude("bedrock", aws=OWN_AWS, model_ids=ids, default_model=IDS[-1])
     monkeypatch.setattr(company_login, "org_setup", lambda *a, **k: (ORG, setup))
     company_login.store_env(ORG, company_login.claude_env(ORG, setup.claude))
-    monkeypatch.setattr(providers, "claude_org_managed", lambda: False)
     p = Profile("routed", "", "claude", "", model=model)
     monkeypatch.setattr("brindle.profiles.load_profile", lambda *a: p)
     org = OrgPolicy(org_id=ORG, version=1, allowed_models=(expected,))
@@ -121,7 +120,6 @@ def test_a_pinned_alias_wins_over_the_route_default(repo, monkeypatch, model, pi
     family = model.removesuffix("[1m]")
     setup = AgentSetup(claude=ClaudeSetup(route="bedrock", aws=OWN_AWS, models=ModelsSetup(**{family: pin}),
                                           model_ids=(pin, IDS[-1]), default_model=IDS[-1]), enforce=True)
-    monkeypatch.setattr(providers, "claude_org_managed", lambda: False)
     p = Profile(f"developer-{family}", "", "claude", "", model=model)
     monkeypatch.setattr("brindle.profiles.load_profile", lambda *a: p)
     plugin = ProPolicy(str(repo))
@@ -618,11 +616,8 @@ def test_pinned_models_without_the_claude_binary_are_not_ready(monkeypatch):
 
 
 def test_route_model_only_when_the_route_env_reaches_the_launch(monkeypatch):
-    from brindle import providers
-
     setup = claude("bedrock", aws=OWN_AWS, model_ids=(IDS[-1],), default_model=IDS[-1])
     monkeypatch.setattr(company_login, "org_setup", lambda *a, **k: (ORG, setup))
-    monkeypatch.setattr(providers, "claude_org_managed", lambda: False)
     off = [company_login.claude_model(m) for m in (None, "sonnet")]
     company_login.store_env(ORG, company_login.claude_env(ORG, setup.claude))
     assert (off, company_login.claude_model("sonnet")) == ([None, "sonnet"], IDS[-1])

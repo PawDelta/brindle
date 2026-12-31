@@ -1310,12 +1310,6 @@ def _person_command(name: str | None) -> bool:
     return not (name and (name.startswith("_") or name in _NO_ACTIVE_PING))
 
 
-def _brindle_home_exists() -> bool:
-    from brindle.config import brindle_home
-
-    return brindle_home().exists()
-
-
 @app.callback(invoke_without_command=True)
 def default(
     ctx: typer.Context,
@@ -1329,18 +1323,11 @@ def default(
     provider_alias: Annotated[Optional[str], typer.Option("--provider", hidden=True)] = None,
 ) -> None:
     """Bare `brindle`: a fresh supervisor chat here (a scratch session outside git)."""
-    # An opt-out in the environment is kept whatever runs: a hook or a daemon
-    # command sees the person's environment as much as a command they type.
-    # A fresh install keeps it too. Only a detached `_` helper, which brindle
-    # starts from a process that already saw the same environment, skips a
-    # home that is gone: it never makes it again.
+    from brindle.entry import record_environment_opt_out
+
     name = ctx.invoked_subcommand or ""
     person = _person_command(name)
-    if (any(os.environ.get(var) for var in ("DO_NOT_TRACK", "BRINDLE_NO_ACTIVE_PING", "BRINDLE_AIRGAP"))
-            and (not name.startswith("_") or _brindle_home_exists())):
-        from brindle.active_ping import note_environment_opt_out
-
-        note_environment_opt_out(queue_only=name == "db")
+    record_environment_opt_out(name)
     if person and (show_version or (
             name not in _TRIGGERS_ITSELF and not isinstance(ctx.command.get_command(ctx, name), _WorkCommand))):
         bare_start = not name and not show_version
@@ -4397,7 +4384,7 @@ def start_when_room_cmd(task_id: str) -> None:
 
 @app.command("_statusline", hidden=True)
 def statusline_cmd() -> None:
-    from brindle.providers import status_line
+    from brindle.statusline import status_line
 
     out = status_line(sys.stdin.read())
     if out:

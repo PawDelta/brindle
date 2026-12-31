@@ -30,6 +30,9 @@ from brindle.coding_tools import SPECS
 from brindle.coding_tools.provider import CodingProvider, ComplianceError
 from brindle.config import brindle_home, linked_main, worktree_root, worktrees_dir
 from brindle.profiles import Profile
+from brindle.claude_auth import claude_credential, claude_org_managed, managed_settings_paths
+from brindle.provider_homes import claude_global_config
+from brindle.singleflight import SingleFlight
 
 
 def _in_worktree(path: str) -> bool:
@@ -1342,16 +1345,6 @@ def codex_home() -> str:
     return str(provider_homes.effective_home("codex"))
 
 
-def claude_global_config() -> str:
-    """Claude Code's global state file, where it records trusted folders:
-    ``.claude.json`` in its config folder when that is moved (brindle's own,
-    or ``$CLAUDE_CONFIG_DIR``), else ``~/.claude.json``."""
-    from brindle import provider_homes
-
-    config = provider_homes.launch_env("claude").get("CLAUDE_CONFIG_DIR") or os.environ.get("CLAUDE_CONFIG_DIR")
-    return os.path.join(config, ".claude.json") if config else os.path.expanduser("~/.claude.json")
-
-
 def trust_folder(path: str) -> bool:
     """Mark ``path`` as trusted in Claude Code's own state, so a worker
     started there never stops on the first-run "trust this folder?" dialog
@@ -1533,46 +1526,6 @@ def record_claude_onboarding() -> str:
     with _config_lock():
         _update_config(config, onboarded, create=True)
     return config
-
-
-# Where Claude Code reads its org-managed settings (its documented system
-# paths); BRINDLE_CLAUDE_MANAGED_SETTINGS (os.pathsep-separated) replaces them.
-MANAGED_SETTINGS_PATHS = (
-    "/Library/Application Support/ClaudeCode/managed-settings.json",   # macOS
-    "/etc/claude-code/managed-settings.json",                          # Linux, WSL
-    "C:\\Program Files\\ClaudeCode\\managed-settings.json",            # Windows
-)
-# Variables in a managed `env` that mean the org picks Claude's backend or credential.
-MANAGED_ENV_KEYS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
-                    "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
-                    "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_VERTEX_BASE_URL",
-                    "ANTHROPIC_FOUNDRY_BASE_URL")
-
-
-def managed_settings_paths() -> list[str]:
-    override = os.environ.get("BRINDLE_CLAUDE_MANAGED_SETTINGS")
-    return [p for p in override.split(os.pathsep) if p] if override is not None else list(MANAGED_SETTINGS_PATHS)
-
-
-def claude_org_managed() -> str | None:
-    """What Claude Code's managed settings take over, or None: ``apiKeyHelper``,
-    or the name of the first credential/backend variable in a managed ``env``.
-    An unreadable or malformed file counts as absent."""
-    for path in managed_settings_paths():
-        try:
-            data = _read_json(path)
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict):
-            continue
-        if data.get("apiKeyHelper"):
-            return "apiKeyHelper"
-        env = data.get("env")
-        if isinstance(env, dict):
-            for key in MANAGED_ENV_KEYS:
-                if env.get(key):
-                    return key
-    return None
 
 
 def _config_lock(name: str = "claude-trust.lock"):
@@ -1969,7 +1922,7 @@ def _short_path(path: str) -> str:
 
 
 def _status_command(auth: str | None = None) -> str | None:
-    """Claude Code's status line command (providers.status_line). Unlike a hook
+    """Claude Code's status line command. Unlike a hook
     it is always a line for a shell. On Windows that is Git Bash or PowerShell,
     so it is only words both read alike: None when Python's path can't be one."""
     from brindle import subscription_usage
@@ -2797,71 +2750,6 @@ def subscription_login(provider: str = "claude") -> bool:
     return isinstance(data, dict) and data.get("loggedIn") is True
 
 
-def _stored_key(name: str) -> bool:
-    from brindle import keystore
-
-    try:
-        return bool(keystore.get_key(name))
-    except keystore.CredentialError:
-        return False
-
-
-@dataclass
-class Credential:
-    kind: str            # "org-managed", "cloud", "token", "api key", "subscription"
-    name: str = ""       # the variable or setting that supplies it
-    source: str = ""     # "environment" or the key store's backend
-
-    @property
-    def keyed(self) -> bool:
-        """Billed per token through a key or token."""
-        return self.kind in ("api key", "token")
-
-
-def backend_label(backend: str) -> str:
-    """How a key store backend (keystore.backend_name) reads in doctor."""
-    return {"keychain": "keychain", "secret-service": "secret service"}.get(backend, "key file")
-
-
-def claude_credential(*, auth: str | None = None) -> Credential:
-    """Which credential Claude Code uses in a brindle pane, in its own order of
-    precedence: an org's managed settings, a cloud provider, ANTHROPIC_AUTH_TOKEN,
-    ANTHROPIC_API_KEY (exported, else stored when auth permits it), else the
-    subscription login. Names only; no value is read out."""
-    from brindle import connections, keystore
-
-    org = claude_org_managed()
-    if org:
-        return Credential("org-managed", org)
-    for name in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"):
-        if os.environ.get(name):
-            return Credential("cloud", name, "environment")
-    if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
-        return Credential("subscription", "CLAUDE_CODE_OAUTH_TOKEN", "environment")
-    # A profile's auth takes precedence over the saved connection. The
-    # background /usage command still sees inherited environment credentials.
-    if auth is None:
-        use_stored = (connections.saved("claude").get("method") != "sign_in"
-                      or connections.org_managed("claude"))
-    else:
-        use_stored = auth not in ("subscription", "cloud")
-    for name, kind in (("ANTHROPIC_AUTH_TOKEN", "token"), ("ANTHROPIC_API_KEY", "api key")):
-        if os.environ.get(name):
-            return Credential(kind, name, "environment")
-        if keystore.prompts_allowed():
-            stored = use_stored and _stored_key(name)
-        else:   # unread: a stored API key counts only when the profile or the person chose one
-            stored = (use_stored and name == "ANTHROPIC_API_KEY"
-                      and "api_key" in (auth, connections.saved("claude").get("method")))
-        if stored:
-            try:
-                backend = keystore.backend_name()
-            except keystore.CredentialError:
-                backend = "file"
-            return Credential(kind, name, backend_label(backend))
-    return Credential("subscription")
-
-
 def api_key_approved(api_key: str) -> bool:
     """Whether Claude Code's config already approves ``api_key``."""
     try:
@@ -3245,41 +3133,6 @@ def signed_out(provider: str, env: dict[str, str] | None = None) -> str | None:
         return _signed_out_probe(provider, full_env, key)
 
     return _SIGN_IN_PROBES.call(key, ask)
-
-
-class SingleFlight:
-    """One call per key at a time: callers asking while one is under way wait
-    for it and share its outcome, a result or the exception it raised alike.
-    Nothing is kept once it has ended: a caller after that calls again (what a
-    caller caches, and for how long, is its own)."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._under_way: dict = {}
-
-    def call(self, key, fn):
-        from concurrent.futures import Future
-
-        with self._lock:
-            shared = self._under_way.get(key)
-            if shared is None:
-                shared = self._under_way[key] = Future()
-                mine = True
-            else:
-                mine = False
-        if not mine:
-            return shared.result()
-        try:
-            result = fn()
-        except BaseException as e:
-            shared.set_exception(e)
-            raise
-        else:
-            shared.set_result(result)
-            return result
-        finally:
-            with self._lock:
-                self._under_way.pop(key, None)
 
 
 _SIGN_IN_PROBES = SingleFlight()    # signed_out's, per sign-in asked about
@@ -4220,26 +4073,6 @@ def get_provider(name: str) -> Provider:
         raise KeyError(f"unknown provider {name!r}; choose from {', '.join(PROVIDERS)}") from None
 
 
-def _own_status_line(project_dir: str | None) -> str | None:
-    """The status line command the person configured for Claude Code, if any:
-    project settings first, then user settings (as Claude Code orders them)."""
-    config = claude_config_dir()
-    candidates = []
-    if project_dir:
-        candidates += [os.path.join(project_dir, ".claude", "settings.local.json"),
-                       os.path.join(project_dir, ".claude", "settings.json")]
-    candidates.append(os.path.join(config, "settings.json"))
-    for path in candidates:
-        try:
-            with open(path, encoding="utf-8") as f:
-                line = json.load(f).get("statusLine")
-        except (OSError, ValueError, AttributeError):
-            continue
-        if isinstance(line, dict) and line.get("type") == "command" and line.get("command"):
-            return str(line["command"])
-    return None
-
-
 def _claude_configured_model(profile: Profile, cwd: str, env: dict[str, str]) -> str | None:
     if model := env.get("ANTHROPIC_MODEL", "").strip():
         return model
@@ -4261,35 +4094,3 @@ def _claude_configured_model(profile: Profile, cwd: str, env: dict[str, str]) ->
         if isinstance(model, str) and model.strip():
             return model.strip()
     return None
-
-
-def status_line(stdin_text: str) -> str:
-    """brindle's Claude Code status line: record plan usage for autopilot, then
-    print whatever the person's own status line prints (nothing if they have none)."""
-    import subprocess
-
-    from brindle import autopilot, subscription_usage
-
-    try:
-        status = json.loads(stdin_text) if stdin_text.strip() else {}
-    except ValueError:
-        status = {}
-    # A still-running CLI can retain the previous subscription's windows.
-    # Unbound status lines from launches before identity tracking are ignored.
-    who = os.environ.get(subscription_usage.STATUS_IDENTITY)
-    if isinstance(status, dict) and who and who == subscription_usage.identity():
-        try:
-            autopilot.record_usage(status)
-        except OSError:
-            pass
-    workspace = status.get("workspace") if isinstance(status, dict) else None
-    project = (workspace or {}).get("project_dir") if isinstance(workspace, dict) else None
-    cmd = _own_status_line(project or os.getcwd())
-    if not cmd:
-        return ""
-    try:
-        proc = subprocess.run(cmd, shell=True, input=stdin_text, capture_output=True,
-                              text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return proc.stdout.rstrip("\n")

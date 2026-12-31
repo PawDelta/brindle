@@ -1285,7 +1285,7 @@ def test_a_new_worker_waits_for_room_visibly_and_starts_when_load_falls(db, repo
         worker = db.get_agent(db.get_task(t.id).agent_id)
         wws = db.get_workspace(worker.workspace_id)
         assert tasks.load_counts(db) == (1, 0)
-        # A check run on its branch still waits for room under the same load, then runs at normal priority.
+        # A check run on its branch still waits for room under the same load, then runs only niced.
         ran, seen, wrapped = Path(wws.path) / "ran.txt", [], []
 
         def cancel():   # polled while the run waits for a slot or room, and again while it runs
@@ -1301,7 +1301,7 @@ def test_a_new_worker_waits_for_room_visibly_and_starts_when_load_falls(db, repo
         check = "type nul > ran.txt" if pidctl.WINDOWS else "touch ran.txt"    # a check runs in cmd.exe there
         ok, _ = gates.run_checked(db, wws, check, {}, 60, cancel=cancel, full=True)
         assert ok and seen and not any(seen) and ran.exists()
-        assert wrapped == [spawn.shell_line(check) if pidctl.WINDOWS else check]
+        assert wrapped == [spawn.yielding(check)]
         db.set_status(worker.id, "idle")                # reported, but its check run is still going
         with gates.marker("checks-running", wws.id):
             assert tasks.load_counts(db) == (0, 1)

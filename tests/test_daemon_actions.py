@@ -765,12 +765,10 @@ PINNED = AgentSetup(claude=ClaudeSetup(route="bedrock", models=ModelsSetup(opus=
      "developer-heavy"),
 ], ids=["forbidden", "unreadable", "pin-elsewhere"])
 def test_routing_put_refuses_what_the_policy_forbids(repo, world, monkeypatch, acc, profile):
-    from brindle import providers
     from brindle.pro import managed_models, team_policy
 
     monkeypatch.setattr(team_policy, "access", lambda repo: acc)
     monkeypatch.setattr(managed_models, "current", lambda repo: None)
-    monkeypatch.setattr(providers, "claude_org_managed", lambda: False)
     before = config._read_json(config.scope_paths(str(repo))["user"])
     code, reply = _send("PUT", "/v1/routing", {"repo": str(repo), "scope": "user",
                                                "tiers": {"light": [profile]}})
@@ -3805,7 +3803,7 @@ def test_a_local_write_made_while_another_is_reading_is_not_lost(repo, monkeypat
 
 
 def test_user_scope_routing_judges_the_persons_profile_not_the_repos_same_named_one(repo, world, monkeypatch):
-    from brindle import doctor, providers, worker_models
+    from brindle import doctor, worker_models
     from brindle.pro import managed_models, team_policy
 
     for where, model in ((config.user_profiles_dir(), "user-model"), (repo / ".brindle" / "agents", "repo-model")):
@@ -3816,7 +3814,6 @@ def test_user_scope_routing_judges_the_persons_profile_not_the_repos_same_named_
     acc = Access(org_id="acme", allowed_providers=("claude", "codex"), allowed_models=("user-model",))
     monkeypatch.setattr(team_policy, "access", lambda repo: acc)
     monkeypatch.setattr(managed_models, "current", lambda repo: None)
-    monkeypatch.setattr(providers, "claude_org_managed", lambda: False)
     monkeypatch.setattr(doctor, "signin_providers", lambda: ["claude", "codex"])
     monkeypatch.setattr(worker_models, "_signed_in", None)
     code, body = _send("GET", f"/v1/routing?repo={repo}&scope=user&learned=0")
