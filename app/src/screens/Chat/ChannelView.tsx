@@ -335,7 +335,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
           readSeq={row.read_seq ?? 0}
           openingUnread={openingUnread}
           onEnd={markRead}
-          watermark={w?.watermark}
+          watermark={w?.readWatermark ?? w?.watermark}
           restored={w?.restored}
           at={scrollTarget}
           renderRow={(m, continued) => (

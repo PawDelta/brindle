@@ -70,6 +70,9 @@ export interface ApiSchema {
   ChatPrivateDTO: ChatPrivateDTO;
   ChatProposalDTO: ChatProposalDTO;
   ChatProposalsDTO: ChatProposalsDTO;
+  ChatReactDTO: ChatReactDTO;
+  ChatReactResultDTO: ChatReactResultDTO;
+  ChatReactionDTO: ChatReactionDTO;
   ChatReadDTO: ChatReadDTO;
   ChatRepoDTO: ChatRepoDTO;
   ChatRequestDTO: ChatRequestDTO;
@@ -1228,6 +1231,7 @@ export interface ChatPageDTO {
   messages?: ChatPostDTO[];
   more?: boolean;
   pending?: ChatPendingDTO[];
+  read_through?: number | null;
   stale?: boolean;
 }
 /**
@@ -1257,6 +1261,7 @@ export interface ChatPostDTO {
   passed?: {
     [k: string]: unknown;
   }[];
+  reactions?: ChatReactionDTO[];
   replies?: number;
   request?: string | null;
   root?: number | null;
@@ -1273,6 +1278,16 @@ export interface ChatPostDTO {
     [k: string]: unknown;
   }[];
   via?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatReactionDTO".
+ */
+export interface ChatReactionDTO {
+  count: number;
+  emoji: string;
+  me: boolean;
+  subs: string[];
 }
 /**
  * One thing an @brindle answer was taken from. ``linked``: the reader may open it; a source they
@@ -1393,6 +1408,22 @@ export interface ChatProposalDTO {
 export interface ChatProposalsDTO {
   next_cursor?: string | null;
   proposals?: ChatProposalDTO[];
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatReactDTO".
+ */
+export interface ChatReactDTO {
+  emoji: string;
+  on: boolean;
+  root?: number | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatReactResultDTO".
+ */
+export interface ChatReactResultDTO {
+  message: ChatPostDTO;
 }
 /**
  * ``PUT /v1/chat/conversations/{conv}/read``: the newest message read (``root``: a thread's).

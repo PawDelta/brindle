@@ -51,6 +51,8 @@ from brindle.service.dto import (
     ChatMemberDTO,
     ChatOpenChannelDTO,
     ChatPageDTO,
+    ChatReactDTO,
+    ChatReactResultDTO,
     ChatPatchAgentDTO,
     ChatPatchConvDTO,
     ChatPendingDTO,
@@ -286,9 +288,13 @@ def _conv_dto(cached: dict | None, server: dict | None = None, roots: dict[str, 
     row["behind"] = bool(cached) and head > int(cached["have"])
     row["unread"] = head > read
     if db is not None and cached:
+        # A thin head carries no event kind. With reactions enabled, wait for the log before
+        # showing new activity in the unseen part of the tail.
+        confirmed = "reactions" in (chat_cache.person(db, cached["org"], "features") or [])
+        through = min(head, int(cached["have"])) if confirmed else head
         quiet_tail, row["unread_messages"] = (
-            chat_cache.unread_tail(db, cached["org"], cached["conv"], read, head) if head > read else (False, 0))
-        row["unread"] = head > read and (row["behind"] or not quiet_tail)
+            chat_cache.unread_tail(db, cached["org"], cached["conv"], read, through) if through > read else (False, 0))
+        row["unread"] = through > read and ((row["behind"] and not confirmed) or not quiet_tail)
     return ChatConvDTO.model_validate(row).to_json()
 
 
@@ -302,6 +308,10 @@ def _post(row: dict, sub: str) -> dict:
     if row["deleted"] or not row["message"]:
         message.update(id=row["id"], at=row["at"], by={"kind": row["by_kind"], "sub": row["by_sub"]},
                        deleted=True, text="")
+    return _post_dto(message, sub).to_json()
+
+
+def _post_dto(message: dict, sub: str) -> ChatPostDTO:
     files = message.get("files") if isinstance(message.get("files"), list) else []
     message["files"] = [{**f, "file": f.get("file") or f.get("id")} for f in files
                         if isinstance(f, dict) and (f.get("file") or f.get("id"))]
@@ -311,7 +321,10 @@ def _post(row: dict, sub: str) -> dict:
     ] if isinstance(library, dict) and library.get("doc") else []
     by = message.get("by") if isinstance(message.get("by"), dict) else {}
     message["mine"] = by.get("sub") == sub and by.get("kind") in ("person", "supervisor")
-    return ChatPostDTO.model_validate(message).to_json()
+    reactions = message.get("reactions")
+    if isinstance(reactions, list):
+        message["reactions"] = [{**r, "me": sub in (r.get("subs") or [])} for r in reactions]
+    return ChatPostDTO.model_validate(message)
 
 
 def _pending(db: DB, org: str, sub: str, conv: str, root: int | None) -> list[dict]:
@@ -381,9 +394,11 @@ def _page_snapshot(db: DB, org: str, sub: str, conv: dict, params: Params, threa
     for m in messages:
         if m.get("client_id") in notices:
             m["notices"] = notices[m["client_id"]]
+    read_through = have if thread else chat_cache.read_through(db, org, conv["conv"], have)
     return ChatPageDTO(messages=messages,
                        pending=_pending(db, org, sub, conv["conv"], thread or None),
-                       more=more, have=have, head=head, floor=int(conv["floor"]), stale=stale).to_json()
+                       more=more, have=have, read_through=read_through if read_through != have else None,
+                       head=head, floor=int(conv["floor"]), stale=stale).to_json()
 
 
 def _write_target(db: DB, org: str, link: Any, params: Params) -> tuple[str, Callable[[], bool]]:
@@ -638,7 +653,8 @@ def _load_thread(db: DB, org: str, sub: str, link: Any, conv: str, root: int,
             if not live():
                 return None     # left since the thread was opened: the page is not this membership's
             got = chat_cache.apply_thread(db, org, conv, root, page, asked=asked)
-            owed = any(r == root for r, _ in chat_cache.pending_rereads(db, org, conv))
+            owed = any(r == root or (r == 0 and target == root)
+                       for r, target in chat_cache.pending_rereads(db, org, conv))
         new += got              # counted as applied: a later page that fails still announces these
         if owed:
             link.reread_soon(conv)
@@ -709,6 +725,30 @@ def chat_edit(db: DB, params: Params, body: Body) -> Any:
     edit = ChatEditDTO.model_validate(body)
     payload = {"text": edit.text, **({"root": edit.root} if edit.root else {})}
     return _queue(db, org, sub, link, conv, live, uuid.uuid4().hex, f"/messages/{seq}", payload)
+
+
+def chat_react(db: DB, params: Params, body: Body) -> dict:
+    from brindle.pro.chat_link import ChatError
+
+    org, sub, link = _expected_account(db, params)
+    conv, live = _write_target(db, org, link, params)
+    seq = _message_seq(params, "seq")
+    react = ChatReactDTO.model_validate(body)
+    with conversation_write(db, sub, link, conv, live):
+        if "reactions" not in (chat_cache.person(db, org, "features") or []):
+            raise ServiceError("reactions_unavailable", "Team chat reactions are not available yet", 501)
+    try:
+        got = link.api.react(conv, seq, react.emoji, react.on, react.root)
+    except ChatError as e:
+        if e.code in ("http_404", "http_405", "method_not_allowed"):
+            raise ServiceError("reactions_unavailable", "Team chat reactions are not available yet", 501) from None
+        raise _refusal(e) from None
+    # The event log owns the cached copy. Concurrent responses can arrive out of order.
+    with conversation_write(db, sub, link, conv, live):
+        message = {**got["message"]}
+        if react.root is not None:
+            message["root"] = react.root
+        return ChatReactResultDTO(message=_post_dto(message, sub)).to_json()
 
 
 def chat_delete(db: DB, params: Params, body: Body) -> Any:
@@ -1252,7 +1292,10 @@ def chat_read(db: DB, params: Params, body: Body) -> dict:
     conv, live = _write_target(db, org, link, params)
     read = ChatReadDTO.model_validate(body)
     with conversation_write(db, sub, link, conv, live):
-        seq = read.seq if read.root else chat_cache.advance_local_read(db, org, conv, read.seq)
+        through = read.seq
+        if not read.root and "reactions" in (chat_cache.person(db, org, "features") or []):
+            through = min(through, int(_conv(db, org, params)["have"]))
+        seq = through if read.root else chat_cache.advance_local_read(db, org, conv, through)
         if seq is not None:
             _queue_quiet(db, org, sub, conv, "/read", {"read_seq": seq, **({"root": read.root} if read.root else {})})
         result = _conv_dto(chat_cache.conv_row(db, org, conv), roots={}, db=db)
@@ -3086,6 +3129,7 @@ CHAT_ROUTES = [
     _r(f"{CONV}/threads/{{root}}", chat_thread, "GET", local=True),
     _r(f"{CONV}/messages", chat_send, "POST", local=True),
     _r(f"{CONV}/messages/{{seq}}", chat_edit, "PATCH", local=True),
+    _r(f"{CONV}/messages/{{seq}}/reactions", chat_react, "PUT"),
     _r(f"{CONV}/messages/{{seq}}", chat_delete, "DELETE", local=True),
     _r("/conversations", chat_create_conv, "POST"),
     _r("/conversations/open", chat_open_channels, "GET", body_limit=lambda: 8192),

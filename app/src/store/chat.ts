@@ -139,6 +139,13 @@ export interface ChatPassed {
   at?: number;
 }
 
+export interface ChatReaction {
+  emoji: string;
+  count: number;
+  me: boolean;
+  subs: string[];
+}
+
 export interface ChatPostDTO {
   passed?: ChatPassed[];
   id?: string;
@@ -156,6 +163,7 @@ export interface ChatPostDTO {
   replies?: number;
   last_reply_at?: number | null;
   edited_at?: number | null;
+  reactions?: ChatReaction[];
   deleted?: boolean;
   via?: string | null;
   sources?: ChatSourceDTO[];                 // @brindle's answers
@@ -209,6 +217,7 @@ export interface ChatPageDTO {
   pending?: ChatPendingDTO[];
   more?: boolean;
   have?: number;
+  read_through?: number | null;
   head?: number;
   floor?: number;
   stale?: boolean;                           // a thread the server could not be asked about just now
@@ -375,6 +384,7 @@ export interface ChatWindow {
   asked: number;                             // the newest seq a read in flight will cover
   named: number;                             // the newest seq a chat.changed named for it
   watermark: number;                         // the newest event (a message, an edit, a delete) a read of the foot covered
+  readWatermark?: number;                     // the foot's read marker, excluding trailing reactions
   head?: number;                             // the remote log head from the latest read of the foot
   opened: number;                           // which opening this is (ChatState.opened when chat_open made it)
   unconfirmed: boolean;                      // a thread the server could not be asked about (ChatPageDTO.stale)
@@ -752,7 +762,9 @@ function merge(w: ChatWindow, { page, asked, root, changed, through, replace, fi
   const more = above || (oldest > (root ? 0 : floor) && (reachedOldest ? !!page.more : w.more));
   // Only a read that reached the foot says how far the window is read; an older page says nothing of it.
   const watermark = through === undefined ? w.watermark : Math.max(w.watermark, through, newest);
-  return { ...w, messages, pending, oldest, newest, more, loaded: true, watermark, held, gaps,
+  const readWatermark = through === undefined ? w.readWatermark
+    : Math.max(w.readWatermark ?? 0, Math.min(through, page.read_through ?? through), newest);
+  return { ...w, messages, pending, oldest, newest, more, loaded: true, watermark, readWatermark, held, gaps,
     // A daemon answering from its cache (`stale`) has confirmed nothing.
     restored: through === undefined || page.stale ? w.restored : false,
     head: through === undefined ? w.head : page.head ?? w.head,
@@ -1006,6 +1018,7 @@ function applyStream(state: ChatState, m: StreamMessage): ChatState {
   // A `message` with no conversation is the offline retention sweep: it deleted rows from any conversation and
   // moved no floor, so a window cannot learn which of its rows went by reading past its newest one.
   if (!e.conv && e.what === "message") return { ...replaceWindows(reread), swept: state.swept + 1 };
+  // Message invalidations include changes to existing rows, such as edits and reactions.
   if (!e.conv || (e.what !== "message" && e.what !== "pending")) return reread;
   return markStale(reread, e.conv, e.what === "message" && !e.root ? e.seq ?? 0 : 0);
 }
