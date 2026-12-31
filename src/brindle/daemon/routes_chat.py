@@ -750,6 +750,8 @@ def chat_react(db: DB, params: Params, body: Body) -> dict:
     except ChatError as e:
         if e.code in ("http_404", "http_405", "method_not_allowed"):
             raise ServiceError("reactions_unavailable", "Team chat reactions are not available yet", 501) from None
+        if e.code == "not_a_member":
+            link.revoke(conv, live)
         raise _refusal(e) from None
     # The event log owns the cached copy. Concurrent responses can arrive out of order.
     with conversation_write(db, sub, link, conv, live):

@@ -216,6 +216,14 @@ it("makes part of a file's name bold and leaves its underscores", () => {
   expect(box.value).toBe("__**init**__.py");
 });
 
+it("leaves a numbered line in a code block as it is on a new line", () => {
+  render(<Draft initial={"```\n1. one"} />);
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+  box.setSelectionRange(box.value.length, box.value.length);
+  expect(fireEvent.keyDown(box, { key: "Enter", shiftKey: true })).toBe(true);   // left to the text field
+  expect(box.value).toBe("```\n1. one");
+});
+
 it("continues a numbered list and exits on an empty item", () => {
   render(<Draft initial="3. third" />);
   const box = screen.getByRole<HTMLTextAreaElement>("textbox");
