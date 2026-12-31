@@ -75,8 +75,10 @@ it("shows a preview that could not load while offline once chat is back", async 
   expect(chatFileBytes).toHaveBeenCalledTimes(2);   // a preview that is showing is not read again
 });
 
-it("reads an image only once its message comes near", async () => {
+it("reads an image as its message comes near and lets it go as it leaves, unless it is open", async () => {
   let near: IntersectionObserverCallback = noop;
+  const revoked = vi.fn();
+  const moves = (isIntersecting: boolean) => act(async () => near([{ isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver));
   vi.stubGlobal("IntersectionObserver", class {
     constructor(callback: IntersectionObserverCallback) { near = callback; }
     observe() {}
@@ -84,7 +86,7 @@ it("reads an image only once its message comes near", async () => {
   });
   vi.stubGlobal("URL", class extends URL {
     static createObjectURL() { return "blob:preview"; }
-    static revokeObjectURL() {}
+    static revokeObjectURL = revoked;
   });
   const chatFileBytes = vi.fn(async () => new Blob(["bytes"]));
   await act(async () => { render(<StoreContext.Provider value={accountStore()}>
@@ -92,7 +94,14 @@ it("reads an image only once its message comes near", async () => {
       me="me" client={{ chatFileBytes } as unknown as DaemonClient} navigate={noop} />
   </StoreContext.Provider>); });
   expect(chatFileBytes).not.toHaveBeenCalled();
-  await act(async () => near([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
+  await moves(true);
+  fireEvent.click(screen.getByRole("button", { name: "Open shot.png" }));
+  await moves(false);
+  expect(revoked).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" }); });
+  expect(revoked).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("img", { name: "shot.png" })).toBeNull();
+  await moves(true);
   expect(screen.getByRole("img", { name: "shot.png" })).toBeTruthy();
 });
 
@@ -118,6 +127,7 @@ it("posts the staged names for a file-only draft and hides the duplicate body wi
   const tooMany = Array.from({ length: 103 }, (_, i) => ({ name: `${i}`.padEnd(160, "x"), data_base64: "YQ==" }));
   await expect(result.current({ ...empty, files: tooMany })).rejects.toThrow();
   expect(uploads).toBe(0);
+  await act(async () => { await result.current({ ...empty, files: [{ name: " ", data_base64: "YQ==" }] }); });   // stored as "attachment"
   await act(async () => {
     await result.current({ ...empty, files: ["screen shot.png", "notes.txt"].map((name) => ({ name, data_base64: "YQ==" })) });
   });

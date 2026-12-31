@@ -84,7 +84,7 @@ export function continueList(text: string, from: number, to: number): ChatFormat
 }
 
 const WRAPS = {
-  bold: { marks: ["**", "**"], applied: /\*\*([^\n]*?)\*\*|__([^\n]*?)__/g },
+  bold: { marks: ["**", "**"], applied: /\*\*([^\n]*?)\*\*(?!\*)|__([^\n]*?)__/g },
   italic: { marks: ["_", "_"], applied: /(?<!\*)\*([^*\n]*)\*(?!\*)|\b_([^_\n]*)_\b|(?<!\w)__(?!\w)/g },
   underline: { marks: ["<u>", "</u>"], applied: /<u>([^\n]*?)<\/u>/gi },
   link: { marks: ["[", "](https://)"], applied: /\[((?:\\[[\]]|[^[\]\\\n]|\\(?![[\]])|\[[^[\]\n]*\])*)\]\((?:[^\s()]|\([^\s()]*\))+\)/g },

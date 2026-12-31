@@ -12,11 +12,12 @@ import { mono } from "../../components/ui";
 /* `code`, ![alt](src), [text](href), **strong**, *em* or _em_, in that order of precedence. */
 export const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|!\[([^\]]*)\]\(([^)\s]*)[^)]*\)|\[([^\]]+)\]\(([^)\s]*)[^)]*\)|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|\*([^*\s][^*]*?)\*|\b_([^_\s][^_]*?)_\b/g;
 
-/* In chat `__init__.py` is a file's name, and a label may hold paired brackets, or any after a \\. */
+/* In chat ***both*** is bold around italic, `__init__.py` is a file's name, and a label may hold paired brackets, or any after a \\. */
 const CHAT_INLINE = new RegExp(INLINE.source.replace("__([\\s\\S]+?)__", String.raw`(?<!\w)(?!__\w+__\.\w)__([\s\S]+?)__`).replace(
   String.raw`\[([^\]]+)\]\(([^)\s]*)[^)]*\)`,
   String.raw`\[((?:\\[[\]]|[^[\]\\\n]|\\(?![[\]])|\[[^[\]\n]*\])+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)`,
 )
+  .replace(String.raw`\*\*([\s\S]+?)\*\*`, String.raw`\*\*([\s\S]+?)\*\*(?!\*)`)
   + String.raw`|<u>(?<underline>[\s\S]+?)</u>|(?<html><\/?[a-z][\w-]*(?:[ \t][^<>\n]*?)?[ \t]*\/?>)|(?<bare>(?<![\w@])(?:[a-z][a-z0-9+.-]*:\/\/|mailto:|www\.)[^\s<>"\x60]+)`, "gi");
 
 /* A link's label as it reads: a bracket with no pair is written \\[ or \\]. */
