@@ -1,6 +1,7 @@
 """Team chat reaction writes and delivery through the daemon."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from starlette.applications import Starlette
@@ -25,7 +26,7 @@ def test_react_and_remove_through_route(db, monkeypatch):
     chat_cache.set_person(db, api.org, "features", ["reactions"])
     current = set()
 
-    def server(method, tail, body):
+    def server(method, tail, body, **_):
         if method != "PUT" or tail != f"/conversations/{CONV}/messages/1/reactions":
             raise ChatError(404, "http_404")
         if body["on"]:
@@ -55,7 +56,7 @@ def test_missing_reaction_route_is_unavailable(db, monkeypatch):
     unavailable = client.put(ROUTE, json=body)
     assert unavailable.json()["error"]["code"] == "reactions_unavailable"
 
-    def missing(*args):
+    def missing(*args, **_):
         raise ChatError(404, "http_404")
 
     # The feature list can lag a server rollback.
@@ -63,6 +64,25 @@ def test_missing_reaction_route_is_unavailable(db, monkeypatch):
     monkeypatch.setattr(api, "_call", missing, raising=False)
     monkeypatch.setattr(api, "react", ChatApi.react.__get__(api), raising=False)
     assert client.put(ROUTE, json=body).json()["error"]["code"] == "reactions_unavailable"
+
+
+def test_a_reaction_is_not_sent_after_leaving_and_rejoining_while_the_token_is_fetched(db, monkeypatch):
+    api = ThreadApi(convs={CONV: [message(CONV, 1, "hello")]})
+    link = signed_in(monkeypatch, api)
+    chat_cache.set_person(db, api.org, "features", ["reactions"])
+    sent = []
+
+    def load():
+        link._moved_on(CONV)            # left, then back in under a new membership
+        link.members.add(CONV)
+        return {"refresh_token": "r", "access_token": "t", "access_expires_at": 2e12}
+
+    client = SimpleNamespace(base="https://pro.example", call=lambda *args, **kwargs: sent.append(args) or (200, {}))
+    real = ChatApi(api.org, session=lambda: (client, SimpleNamespace(load=load)), device=lambda: "d1")
+    monkeypatch.setattr(api, "react", real.react, raising=False)
+    reply = TestClient(Starlette(routes=CHAT_ROUTES)).put(ROUTE, json={"emoji": EMOJI, "on": True})
+    assert (reply.status_code, reply.json()["error"]["code"]) == (403, "not_a_member")
+    assert sent == []
 
 
 @pytest.mark.parametrize("root", [

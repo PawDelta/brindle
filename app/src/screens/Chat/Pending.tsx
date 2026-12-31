@@ -11,7 +11,6 @@ import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { draftIdentity, type ComposerSend } from "../Session/Chat/Composer";
 import { ChatProse } from "./ChatProse";
-import { storedName } from "./chatFiles";
 import { chatBudgetLabel, chatBytesLeft } from "./chatText";
 import { personName, useChatPeople } from "./people";
 
@@ -98,10 +97,8 @@ export async function postChat(store: ReturnType<typeof useStore>, client: Daemo
         if (/^[\uD800-\uDFFF]$/u.test(character)) throw new Error("Remove invalid Unicode characters before sending.");
       }
     };
-    // Validate before staging files: for a file-only message the names the daemon will give them, twice, since it
-    // adds a note naming the files it masked secrets in (routes_chat.py masked_note).
-    const names = fileOnly ? files.map((f) => storedName(f.name)) : [];
-    validate(fileOnly ? `${names.join("\n")}\n\n(${names.join(", ")}: secrets were masked before upload)` : draftText);
+    // Validate typed text before staging files. A file-only message's text comes after, from the names the daemon gave.
+    if (!fileOnly) validate(draftText);
     // Before the post nothing was sent: refuse, so the composer keeps the draft (it stays under the
     // account it was typed under) instead of clearing text that went nowhere.
     const changed = () => new Error("The account changed before this was sent.");
@@ -138,8 +135,9 @@ export async function postChat(store: ReturnType<typeof useStore>, client: Daemo
     if (stale()) throw changed();
     const keys = staged.map((f) => f.file);
     // Use the daemon's names so the received message can recognize its own attachment list.
-    const text = fileOnly ? staged.map((f, i) => f.name ?? files[i].name).join("\n") : draftText;
-    if (fileOnly) validate(text);
+    // They have to fit twice: it adds a note naming the files it masked secrets in (routes_chat.py masked_note).
+    const names = staged.map((f, i) => f.name ?? files[i].name).join("\n");
+    const text = !fileOnly ? draftText : chatBytesLeft(names + names) > 100 + staged.length ? names : `${staged.length} files`;
     let answered: string | undefined;
     await sendChatPending(store, { conv, root, client_id }, async () => {
       posting?.(client_id);
