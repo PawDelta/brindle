@@ -19,6 +19,11 @@ from test_codex_pane_recovery import FOOTER, LEAD, Killed, Pane, pane  # noqa: F
 SESSION = "0199c0de-0000-7000-8000-000000000001"
 
 
+@pytest.fixture(autouse=True)
+def one_look(monkeypatch):
+    monkeypatch.setattr(agents, "ENTER_TAKEN_WITHIN", 0.0)
+
+
 @pytest.fixture
 def rollout(db, pane):  # noqa: F811
     """Codex's own record of the session: ``rollout(text, ago)`` adds an input it took in."""
@@ -71,27 +76,37 @@ def test_a_peer_message_left_in_the_composer_is_not_delivered(db, pane, monkeypa
     assert pane.submitted == [draft] and pane.draft == "" and db.pending_count("c1") == 0
 
 
-@pytest.mark.variant("A slow receipt yields the delivery lock and is credited by a later pass")
-def test_a_delayed_receipt_is_checked_by_the_next_delivery_pass(db, pane, monkeypatch):  # noqa: F811
+@pytest.mark.variant("A delayed redraw keeps the processing claim and waits before checking again")
+def test_a_delayed_receipt_keeps_the_processing_claim(db, pane, monkeypatch):  # noqa: F811
+    db.update_agent("c1", status_since=1.0)
     message = db.enqueue("c1", "next step", None)
     taken_in = agents._taken_in
-    checked = False
+    redraw = False
+    checked_before_redraw = False
 
-    def check_once(*args):
-        nonlocal checked
-        assert not checked, "the delivery should yield while Codex still shows its draft"
-        checked = True
+    def check(*args):
+        nonlocal checked_before_redraw
+        if not redraw:
+            assert not checked_before_redraw
+            checked_before_redraw = True
         return taken_in(*args)
 
-    pane.ignores_enter = True
-    with monkeypatch.context() as first_pass:
-        first_pass.setattr(agents, "_taken_in", check_once)
-        assert agents.flush(db, "c1") is False
-    assert checked and not db.message_delivered(message)
+    def draw_turn(_deadline, _seconds):
+        nonlocal redraw
+        assert checked_before_redraw
+        redraw = True
+        pane.submitted.append(pane.draft)
+        pane.draft = ""
 
-    pane.submitted.append(pane.draft)
-    pane.draft = ""
+    pane.ignores_enter = True
+    monkeypatch.setattr(agents, "ENTER_TAKEN_WITHIN", 2.0)
+    monkeypatch.setattr(agents.processes.Deadline, "left", lambda _: 1.0)
+    monkeypatch.setattr(agents.processes.Deadline, "wait", draw_turn)
+    monkeypatch.setattr(agents, "_taken_in", check)
+
     assert agents.flush(db, "c1") is True
+    agent = db.get_agent("c1")
+    assert agent.status == "processing" and agent.status_since > 1.0
     assert db.message_delivered(message) and pane.submitted == [LEAD + "next step"]
 
 

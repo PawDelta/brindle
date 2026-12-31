@@ -6440,11 +6440,14 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
         tmux.paste(agent.tmux_window, text, lead=lead, server=server,
                    authorize=authorize, **options)
         if confirm and state.get("entered"):
-            # If Codex is still drawing, let the turn-end hook or queue sweep
-            # confirm this recorded Enter on its next delivery pass.
-            if not _taken_in(db, agent, state, lambda: (
+            # Give Codex time to redraw before releasing the processing claim.
+            redraw = processes.Deadline(time.monotonic() + ENTER_TAKEN_WITHIN)
+            while not _taken_in(db, agent, state, lambda: (
                     drawn[0] and baseline[0] is not _INPUT_UNREAD and _pane_input(agent) == baseline[0])):
-                raise _PasteBlocked
+                remaining = redraw.left()
+                if remaining <= 0:
+                    raise _PasteBlocked
+                redraw.wait(min(remaining, 0.05))
             state["stage"] = "submitted"
             record()
     except _PasteBlocked:
@@ -6454,6 +6457,10 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
     if message_id is not None and resume is None:
         db.mark_delivered(message_id)
         db.set_mark(agent.id, "pane-delivery", None)
+
+
+# The redraw grace preserves the claim until Codex has had time to take Enter.
+ENTER_TAKEN_WITHIN = 2.0
 
 
 def _codex_live_dialog(provider, screen: str) -> bool:
