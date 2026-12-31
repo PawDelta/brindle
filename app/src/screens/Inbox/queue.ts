@@ -102,13 +102,13 @@ export interface Row {
 
 export const isOwnNextStep = (row: Row) => ["pr_ready", "pr_failed", "plan_approved", "plan_compared", "plan_ship_ready", "proposed_checks", "sync_conflict", "chat_rule_suggestion"].includes(row.kind);
 
-/* A visual that asks nothing: listed under Docs to review, outside Needs you and the counts of what waits. */
+/* A visual that asks nothing: listed under Docs to review, outside Needs you; the badge and the alerts count it. */
 export const isDocToReview = (row: Row) => row.kind === "visual" && row.items[0].reason === "visual is ready" && !row.items[0].visual_has_choice;
 
 const personKey = (item: InboxItemDTO) => item.from_person?.sub ?? item.from_person?.name ?? "";
 
 /* The rows of one part, in order. Comment threads on one design are one row (its threads inside);
-   two or more review requests from one person, or notices from the org, are one row as well. */
+   two or more review requests or shares waiting on you from one person, or notices from the org, are one row as well. */
 export function rowsOf(items: InboxItemDTO[], part: Part, prefs?: ChatPrefs | null): Row[] {
   const mine = items.filter((i) => partOf(i) === part && chatShown(i, prefs));
   const ordered = part === "wait"
@@ -121,6 +121,8 @@ export function rowsOf(items: InboxItemDTO[], part: Part, prefs?: ChatPrefs | nu
   for (const item of ordered) {
     const group = item.kind === "shared_doc_comment" ? `thread:${item.doc ?? ""}`
       : item.kind === "review_requested" && personKey(item) ? `asks:${personKey(item)}`
+      // Only shares waiting on you: they leave the group once read, while Done hides a team row by its key.
+      : item.kind === "shared_with_you" && part === "wait" && personKey(item) ? `shares:${personKey(item)}`
       : item.kind === "org_notice" ? "notices"
       // A held request's item_key names its group first (InboxScreen.tsx).
       : item.kind === "permission" && !item.chat && item.item_key ? item.item_key.split("\n")[0] : null;
