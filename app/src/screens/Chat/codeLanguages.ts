@@ -39,9 +39,10 @@ export function codeFileName(name: string | undefined, language: string): string
 }
 
 export function attachmentLanguage(name: string, type?: string): string | undefined {
-  if (terraform(name) || name.toLowerCase() === "snippet.txt") return "";
+  if (terraform(name)) return "";
   const language = filenameLanguage(name);
   if (language) return language.name;
+  if (/\.txt$/i.test(name)) return "";
   const mime = type?.split(";")[0].trim().toLowerCase();
   if (mime && !/^(text\/|application\/|image\/svg\+xml$)/.test(mime)) return;
   const subtype = mime?.split("/")[1]?.replace(/^x-/, "");

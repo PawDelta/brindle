@@ -93,16 +93,19 @@ function ImagePreview({ file, type, name, client }: { file: string; type: string
       setOpen(false);
     };
     let link = store.getState().chat.link;
+    let returns = 0;   // times chat came back since this effect began
     let missing = false;
     const unsubscribe = store.subscribe(() => {
       if (!fresh()) return hide();
       const before = link;
       link = store.getState().chat.link;
-      if (missing && link === "live" && before !== "live") void load();
+      if (link !== "live" || before === "live") return;
+      returns++;
+      if (missing) void load();
     });
     fail.current = hide;
     const load = async () => {
-      const asked = link;
+      const asked = returns;
       missing = false;
       try {
         const blob = await client.chatFileBytes(file, account, controller.signal);
@@ -113,7 +116,7 @@ function ImagePreview({ file, type, name, client }: { file: string; type: string
       } catch {
         if (!fresh()) return;
         // Not here yet: read it again when chat is back, which may have been while this read failed.
-        if (asked !== "live" && link === "live") void load();
+        if (asked !== returns && link === "live") void load();
         else {
           missing = true;
           setWaiting(false);
@@ -159,9 +162,10 @@ function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient })
     const controller = new AbortController();
     const fresh = () => !controller.signal.aborted && chatAccountFresh(store.getState().chat, account);
     let link = store.getState().chat.link;
+    let returns = 0;   // times chat came back since this effect began
     let failed = false;
     const load = async () => {
-      const asked = link;
+      const asked = returns;
       failed = false;
       try {
         const { attachmentLanguage } = await import("./codeLanguages");
@@ -175,7 +179,7 @@ function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient })
         setPreview({ client, name, text, language });
       } catch {
         if (!fresh()) return;
-        if (asked !== "live" && link === "live") void load();
+        if (asked !== returns && link === "live") void load();
         else failed = true;
       }
     };
@@ -183,7 +187,9 @@ function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient })
       if (!fresh()) return controller.abort();
       const before = link;
       link = store.getState().chat.link;
-      if (failed && before !== "live" && link === "live") void load();
+      if (link !== "live" || before === "live") return;
+      returns++;
+      if (failed) void load();
     });
     void load();
     return () => {

@@ -87,8 +87,8 @@ it("edits an attached draft and sends the replacement as a normal file", async (
   expect(screen.queryByTestId("attachment-chip")).toBeNull();
 });
 
-function files(entries: NonNullable<ChatPostDTO["files"]>, read: DaemonClient["chatFileBytes"]) {
-  return render(<StoreContext.Provider value={accountStore()}>
+function files(entries: NonNullable<ChatPostDTO["files"]>, read: DaemonClient["chatFileBytes"], store = accountStore()) {
+  return render(<StoreContext.Provider value={store}>
     <MessageAttachments message={{ ...post, files: entries }} client={{ chatFileBytes: read } as DaemonClient} navigate={noop} />
   </StoreContext.Provider>);
 }
@@ -147,6 +147,25 @@ it("leaves oversized and binary source files downloadable without previewing the
   expect(screen.getAllByTestId("chat-file")).toHaveLength(2);
   expect(screen.queryByTestId("chat-code-card")).toBeNull();
 });
+
+it("shows a named plain-text snippet in place", async () => {
+  files([{ file: "notes", name: "notes.txt", type: "text/plain" }], async () => new Blob(["one\ntwo"]));
+  expect((await screen.findByTestId("chat-code-card")).querySelector("code")?.textContent).toBe("one\ntwo");
+});
+
+it.each([["source.py", "text/plain"], ["shot.png", "image/png"]])(
+  "reads %s again when chat dropped and came back before the read failed", async (name, type) => {
+    const store = accountStore();
+    const link = (link: "live" | "offline") => act(() => store.dispatch({ type: "chat_state",
+      state: { on: true, link, org: "org", me: { sub: "me" }, conversations: [conv] } }));
+    const fail: (() => void)[] = [];
+    files([{ file: "f", name, type }], () => new Promise((_, reject) => { fail.push(() => reject(new Error("dropped"))); }), store);
+    await vi.waitFor(() => expect(fail).toHaveLength(1));
+    link("offline");
+    link("live");
+    await act(async () => { fail[0](); });
+    await vi.waitFor(() => expect(fail).toHaveLength(2));
+  });
 
 it("renders markup in attachments and fenced code as literal text", async () => {
   const source = '<img src="invalid" onerror="alert(1)">';
