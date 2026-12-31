@@ -2403,6 +2403,7 @@ export interface LocalRuntimeModelDTO {
   min_memory_gb: number;
   name: string;
   on_disk: number | null;
+  path?: string | null;
   refused?: string | null;
   running?: boolean | null;
   size: number;

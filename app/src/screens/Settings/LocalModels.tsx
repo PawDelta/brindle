@@ -109,33 +109,13 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
       try { const value = await request; if (read === reads.current) { apply?.(value); return value; } }
       catch (e) { if (read === reads.current) { failed?.(); setError(message(e)); } }
     };
-    const inventory = async () => {
-      const readSettings = () => take(client.localRuntimeSettings(repo));
-      let before = await readSettings();
-      for (let attempt = 0; attempt < 2 && read === reads.current; attempt++) {
-        const value = await take(client.localRuntimeModels(repo));
-        if (read !== reads.current) return;
-        const after = value ? await readSettings() : before;
-        if (read !== reads.current) return;
-        const matched = before?.model_path != null && before.model_path === after?.model_path;
-        if (attempt === 0 && value && before && after && before.model_path !== after.model_path) {
-          before = after;
-          continue;
-        }
-        setSettings(after ?? before ?? null);
-        setModels(value && !matched ? { ...value, models: value.models.map((model) => (
-          model.name === "custom-gguf" ? { ...model, file_id: null } : model
-        )) } : value ?? null);
-        setModelsFailed(!value);
-        return;
-      }
-    };
     if (repo) {
       void take(client.routing(repo, { scope: "user", learned: false }).then((result) => result.policy).catch(() => undefined), setPolicy);
     }
     await Promise.all([
       take(client.localRuntime(repo), (value) => { setStatus(value); setStatusFailed(false); }, () => { setStatus(null); setStatusFailed(true); }),
-      inventory(),
+      take(client.localRuntimeModels(repo), (value) => { setModels(value); setModelsFailed(false); }, () => { setModels(null); setModelsFailed(true); }),
+      take(client.localRuntimeSettings(repo), setSettings, () => setSettings(null)),
       take(client.localServers(repo), (value) => setServers(value.servers)),
       take(client.savedLocalServers(repo), (value) => setSavedServers(value.servers)),
       take(client.savedLocalModels(repo), (value) => setSaved(value.models), () => setSaved(null)),
@@ -202,11 +182,10 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
     if (!offer) throw new Error(offers[model]?.refusal?.reason ?? "No model is available.");
     return client.turnOnLocalRouting({ offer_id: offer.id, model, size, repo, expected: models?.models.find((m) => m.assigned?.includes(size))?.name ?? null });
   });
-  const setFile = (key: "model_path" | "lora_path", value: string | null, expected = settings?.[key]) =>
+  const setFile = (key: "model_path" | "lora_path", value: string | null, expected: unknown = settings?.[key]) =>
     run(() => client.saveLocalRuntimeSettings({ [key]: value }, { [key]: expected ?? null }));
-  const chooseFile = async (key: "model_path" | "lora_path") => {
+  const chooseFile = async (key: "model_path" | "lora_path", expected: unknown = settings?.[key]) => {
     if (!pickFile) return;
-    const expected = settings?.[key];
     try { const path = await pickFile("Choose a GGUF file", ["gguf"]); if (path) await setFile(key, path, expected); } catch (e) { setError(message(e)); }
   };
 
@@ -217,7 +196,7 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
   const unreadable = statusFailed || modelsFailed || (!!status && status.engine === null && status.installed === null && !!models && models.models.every((m) => m.on_disk === null));
   const countOnDisk = models?.models.filter((m) => m.installed).length ?? 0;
   const runningJob = job?.state === "running" ? job : null;
-  const fileId = models?.models.find((m) => m.name === "custom-gguf")?.file_id ?? null;
+  const invalidModelPath = typeof settings?.model_path === "string" ? null : settings?.model_path;
   const state = unreadable ? "Couldn't check" : !status || !models ? "Checking…" : status.refusal ? ({ disabled: "Turned off", policy: "Not allowed", unsupported: "Not available on this computer", settings: "Couldn't check" }[status.refusal.code] ?? "Unavailable") : runningModels.length ? "Running" : runningJob ? jobText(runningJob) : startingModel ? "Starting" : status.running ? "Running" : job?.state === "failed" && job.kind === "download" ? "Download stopped" : there ? "Not running" : "No models yet";
   const summary = runningJob ? `${runningJob.model} · ${jobText(runningJob)}${runningJob.total ? ` · ${gb(runningJob.received ?? 0)} of ${gb(runningJob.total)}` : ""}` : job?.state === "failed" ? job.reason ?? job.code : startingModel ? `${startingModel.name} · loading into memory` : runningModels.length ? `${modelCount(runningModels.length)} running${usedMemory != null ? ` · ${gb(usedMemory)} memory` : ""}` : countOnDisk ? `${modelCount(countOnDisk)} on disk` : "brindle's own runtime downloads and runs models on this computer.";
   return <section id="local-models" className="flex flex-col gap-s1" data-testid="local-models">
@@ -234,18 +213,18 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
           {blocked && <p className="text-xs text-ink-2">{status?.refusal?.code === "no_model" ? "No built-in model fits. You can choose your own model file." : "Nothing new can be downloaded or started. Existing models can still be stopped and eligible downloads removed."}</p>}
           {settings?.problem && <p role="alert" className="text-xs text-fail">{settings.problem}</p>}
           <div><div className="flex items-center gap-s1"><span className="text-xs font-medium text-ink-2">Models</span><span className="flex-1" />{usedMemory != null && runningModels.length > 0 && <span className="text-xs tabular-nums text-ink-3">Running models hold {gb(usedMemory)}{status?.machine_memory ? ` of ${gb(status.machine_memory)}` : ""} memory</span>}{usedMemory != null && runningModels.length > 0 && !!status?.machine_memory && <span aria-hidden className="h-[3px] w-24 overflow-hidden rounded-sm bg-line"><span className="block h-full bg-ink-3" style={{ width: `${Math.min(100, (usedMemory / status.machine_memory) * 100)}%` }} /></span>}</div>
-            {models?.models.filter((m) => !blocked || m.installed || m.on_disk || m.running || !!m.assigned?.length || !!offers[m.name]?.offer || !!m.refused || (configurable && m.name === "custom-gguf" && settings?.model_path)).map((m) => <div key={m.name} className="flex flex-wrap items-center gap-s1 py-1.5" data-model={m.name}>
-              <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-s1"><span className="text-sm">{m.name === "custom-gguf" ? "Your model file" : m.name}</span>{m.refused && <Refusal reason={m.refused} />}</div><div className="text-xs text-ink-3">{m.starting ? "Starting: loading the model into memory." : m.running ? `Running${m.memory != null ? ` · ${gb(m.memory)} memory` : ""}${m.agents ? ` · ${m.agents} ${m.agents === 1 ? "agent" : "agents"}` : ""}` : m.name === "custom-gguf" ? "Your own file, not verified by brindle" : m.installed ? `${gb(m.on_disk ?? m.size)} on disk` : m.on_disk ? `Partly downloaded · ${gb(m.on_disk)} of ${gb(m.size)}` : m.installed === null ? "Couldn't check files" : m.fits === false ? `Needs ${m.min_memory_gb} GB memory` : `${gb(m.size)} download · needs ${m.min_memory_gb} GB memory`}{m.name === "custom-gguf" && settings?.model_path && <span className="block break-all">{String(settings.model_path)}</span>}</div>
-                {m.name === "custom-gguf" && fileId && <div className="flex flex-wrap items-center gap-s1 text-xs text-ink-2" data-file-id={fileId}>File ID for admin approval <code className="font-mono">{fileId.length > 20 ? `${fileId.slice(0, 13)}…${fileId.slice(-6)}` : fileId}</code><button className={quiet} onClick={() => void (async () => { try { await navigator.clipboard.writeText(fileId); } catch (e) { setError(message(e)); } })()}>Copy</button></div>}
+            {models?.models.filter((m) => !blocked || m.installed || m.on_disk || m.running || !!m.assigned?.length || !!offers[m.name]?.offer || !!m.refused || (configurable && m.name === "custom-gguf" && (m.path != null || invalidModelPath != null))).map((m) => <div key={m.name} className="flex flex-wrap items-center gap-s1 py-1.5" data-model={m.name}>
+              <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-s1"><span className="text-sm">{m.name === "custom-gguf" ? "Your model file" : m.name}</span>{m.refused && <Refusal reason={m.refused} />}</div><div className="text-xs text-ink-3">{m.starting ? "Starting: loading the model into memory." : m.running ? `Running${m.memory != null ? ` · ${gb(m.memory)} memory` : ""}${m.agents ? ` · ${m.agents} ${m.agents === 1 ? "agent" : "agents"}` : ""}` : m.name === "custom-gguf" ? "Your own file, not verified by brindle" : m.installed ? `${gb(m.on_disk ?? m.size)} on disk` : m.on_disk ? `Partly downloaded · ${gb(m.on_disk)} of ${gb(m.size)}` : m.installed === null ? "Couldn't check files" : m.fits === false ? `Needs ${m.min_memory_gb} GB memory` : `${gb(m.size)} download · needs ${m.min_memory_gb} GB memory`}{m.path && <span className="block break-all">{m.path}</span>}</div>
+                {m.name === "custom-gguf" && m.file_id && <div className="flex flex-wrap items-center gap-s1 text-xs text-ink-2" data-file-id={m.file_id}>File ID for admin approval <code className="font-mono">{m.file_id.length > 20 ? `${m.file_id.slice(0, 13)}…${m.file_id.slice(-6)}` : m.file_id}</code><button className={quiet} onClick={() => void (async () => { try { await navigator.clipboard.writeText(m.file_id!); } catch (e) { setError(message(e)); } })()}>Copy</button></div>}
                 <ModelTasks model={m} routing={status?.routing} running={!!m.running && !m.starting} offered={!!offers[m.name]?.offer && !m.refused} busy={!!busy} assign={(size, on) => void assign(m.name, size, on)} />
                 {offers[m.name]?.refusal && !(m.refused && offers[m.name].refusal?.code === "policy") && !["no_agent", "disabled", "unsupported"].includes(offers[m.name].refusal!.code) && !(offers[m.name].refusal!.code === "no_model" && m.fits === false) && !(offers[m.name].refusal!.code === status?.refusal?.code && offers[m.name].refusal!.reason === status?.refusal?.reason) && <p role="alert" className="text-xs text-fail">{offers[m.name].refusal?.reason}</p>}
                 {job?.model === m.name && job.state !== "done" && <div className={job.state === "failed" ? "text-xs text-fail" : "text-xs text-ink-2"} role={job.state === "failed" ? "alert" : "status"}>{job.state === "failed" ? job.reason : jobText(job)}{job.total ? ` · ${gb(job.received ?? 0)} of ${gb(job.total)}` : ""}{job.state === "running" && (job.kind === "download" || job.kind === "identify") && <DownloadBar job={job} />}{job.state === "running" && job.kind === "setup" && <div className="local-start-bar mt-1.5 mb-1 h-[3px] w-full max-w-[420px] overflow-hidden rounded-sm bg-line"><div /></div>}</div>}
                 {m.starting && !(job?.model === m.name && job.state === "running" && job.kind === "setup") && <div className="local-start-bar mt-1.5 mb-1 h-[3px] w-full max-w-[420px] overflow-hidden rounded-sm bg-line"><div /></div>}
               </div>
-              {m.running ? <button className={quiet} disabled={pending || removal.busy} onClick={() => void run(() => client.stopLocalModel(m.name))}>Stop</button> : m.running === false && (m.installed || (m.name === "custom-gguf" && !!settings?.model_path)) && m.sizes.length > 0 && offers[m.name]?.offer && !offers[m.name]?.refusal && !m.refused ? <button className={quiet} disabled={busy} onClick={() => void setup(m.name)}>Start</button> : null}
+              {m.running ? <button className={quiet} disabled={pending || removal.busy} onClick={() => void run(() => client.stopLocalModel(m.name))}>Stop</button> : m.running === false && (m.installed || !!m.path) && m.sizes.length > 0 && offers[m.name]?.offer && !offers[m.name]?.refusal && !m.refused ? <button className={quiet} disabled={busy} onClick={() => void setup(m.name)}>Start</button> : null}
               {m.fits !== false && m.name !== "custom-gguf" && m.installed === false && !m.refused && offers[m.name] && (!offers[m.name].refusal || offers[m.name].refusal?.code === "no_agent") && (download === m.name ? <><span className="text-xs text-ink-2">Download about {gb(m.size)}?</span><button className={button} disabled={busy} onClick={() => { setDownload(null); void run(async () => { const version = jobVersion.current; const started = await client.startLocalDownload(m.name, repo); if (version === jobVersion.current) setJob(started); }); }}>Confirm download</button><button className={quiet} onClick={() => setDownload(null)}>Cancel</button></> : <button className={button} disabled={busy} onClick={() => setDownload(m.name)}>{m.on_disk ? "Resume" : "Download"}</button>)}
-              {m.name === "custom-gguf" && status?.refusal?.code !== "unsupported" && !fileId && settings?.model_path != null && !(job?.kind === "identify" && job.state === "running") && <button className={quiet} disabled={busy} onClick={() => void run(async () => { const version = jobVersion.current; const started = await client.startLocalIdentify(); if (version === jobVersion.current) setJob(started); })}>Identify file</button>}
-              {m.name === "custom-gguf" ? (configurable || !!m.refused) && settings?.model_path != null && <>{pickFile && configurable && !m.refused && <button className={quiet} disabled={busy} onClick={() => void chooseFile("model_path")}>Choose file…</button>}<button className={quiet} disabled={busy} onClick={() => void setFile("model_path", null)}>Remove</button></> : !m.running && !!m.on_disk && status?.removable && <button className={quiet} disabled={busy} onClick={() => remove(m.name)}>Delete</button>}
+              {m.name === "custom-gguf" && status?.refusal?.code !== "unsupported" && !m.file_id && !!m.path && !(job?.kind === "identify" && job.state === "running") && <button className={quiet} disabled={busy} onClick={() => void run(async () => { const version = jobVersion.current; const started = await client.startLocalIdentify(); if (version === jobVersion.current) setJob(started); })}>Identify file</button>}
+              {m.name === "custom-gguf" ? (configurable || !!m.refused) && (m.path != null || invalidModelPath != null) && <>{pickFile && configurable && !m.refused && <button className={quiet} disabled={busy} onClick={() => void chooseFile("model_path", m.path ?? invalidModelPath)}>Choose file…</button>}<button className={quiet} disabled={busy} onClick={() => void setFile("model_path", null, m.path ?? invalidModelPath)}>Remove</button></> : !m.running && !!m.on_disk && status?.removable && <button className={quiet} disabled={busy} onClick={() => remove(m.name)}>Delete</button>}
             </div>)}
             {(configurable || status?.refusal?.code === "policy") && settings && !settings.model_path && <div className="flex items-center gap-s1 py-1.5"><div className="flex-1"><div className="text-sm">Your model file</div><p className="text-xs text-ink-3">Use your own GGUF file in place of the built-in choice.</p></div>{pickFile && <button className={quiet} disabled={busy} onClick={() => void chooseFile("model_path")}>Choose file…</button>}</div>}
             {configurable && settings && <div className="flex items-center gap-s1 py-1.5"><div className="min-w-0 flex-1"><div className="text-sm">LoRA adapter</div><p className="break-all text-xs text-ink-3">{settings.lora_path ? String(settings.lora_path) : "A GGUF adapter for the model."}</p></div>{pickFile && <button className={quiet} disabled={busy} onClick={() => void chooseFile("lora_path")}>Choose file…</button>}{settings.lora_path != null && <button className={quiet} disabled={busy} onClick={() => void setFile("lora_path", null)}>Remove</button>}</div>}

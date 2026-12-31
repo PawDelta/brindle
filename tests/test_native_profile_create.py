@@ -1,7 +1,7 @@
 import pytest
 
 from brindle import config, profiles, providers
-from brindle.native import runner
+from brindle.native import catalog, runner
 from brindle.pro import managed_models, team_policy
 from brindle.service.routing import RoutingPolicy
 
@@ -37,24 +37,45 @@ def test_native_profile_create_rejects_invalid_persisted_endpoint(repo, monkeypa
     assert not (config.user_profiles_dir() / "my-server.md").exists()
 
 
-@pytest.mark.variant("an allowed explicit endpoint must survive serialization and resolve at launch")
 @pytest.mark.parametrize("endpoint", [
-    "http://localhost:11434/v1",
-    pytest.param("https://azure.example/openai?api-version=2024-10-21", id="api-version", marks=pytest.mark.variant(
-        "Azure API version selection must survive creation")),
+    pytest.param("https://openrouter%2Eai/api/v1", id="encoded-host", marks=pytest.mark.variant(
+        "the client rejects a percent-encoded hostname even without an org policy")),
+    pytest.param("https://gateway.example/v1?api-version=2024-10-21", id="openai-query", marks=pytest.mark.variant(
+        "OpenAI-compatible requests append the completion path directly to the base URL")),
 ])
-def test_native_profile_create_preserves_the_authorized_endpoint(repo, monkeypatch, endpoint):
-    access = team_policy.Access(org_id="acme", allowed_providers=("native",))
-    monkeypatch.setattr(team_policy, "access", lambda repo: access)
+def test_native_profile_create_rejects_unusable_endpoint(repo, monkeypatch, endpoint):
     monkeypatch.setattr(providers, "unusable", lambda provider: None)
     body = {"repo": str(repo), "name": "my-server", "provider": "native",
             "model": "qwen3-coder:30b", "base_url": endpoint}
+
+    assert _send("POST", "/v1/profiles", body)[0] == 400
+    assert not (config.user_profiles_dir() / "my-server.md").exists()
+
+
+@pytest.mark.parametrize("endpoint, model, completion_url", [
+    pytest.param("http://localhost:11434/v1", "qwen3-coder:30b",
+                 "http://localhost:11434/v1/chat/completions", id="openai",
+                 marks=pytest.mark.variant("an authorized OpenAI-compatible endpoint with an explicit port survives creation and constructs its completion URL")),
+    pytest.param("https://example.openai.azure.com/openai?api-version=2024-10-21", "azure/gpt-4o",
+                 "https://example.openai.azure.com/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21",
+                 id="azure", marks=pytest.mark.variant("Azure resolves its API from the catalog and preserves its query")),
+])
+def test_native_profile_create_preserves_the_authorized_endpoint(repo, monkeypatch, endpoint, model, completion_url):
+    monkeypatch.setenv("AZURE_API_KEY", "test-key")
+    access = team_policy.Access(org_id="acme", allowed_providers=("native",))
+    monkeypatch.setattr(team_policy, "access", lambda repo: access)
+    monkeypatch.setattr(providers, "unusable", lambda provider: None)
+    monkeypatch.setattr(catalog, "refresh_async", lambda: None)
+    monkeypatch.setattr(catalog, "_read_cache", lambda: {"azure": {"models": {"gpt-4o": {}}}})
+    body = {"repo": str(repo), "name": "my-server", "provider": "native",
+            "model": model, "base_url": endpoint}
 
     assert _send("POST", "/v1/profiles", body)[0] == 200
 
     saved = profiles.load_profile("my-server", str(repo))
     route = runner.endpoint_for(saved)
-    assert (route.base_url, route.model) == (endpoint, body["model"])
+    assert route.base_url == endpoint
+    assert route.url() == completion_url
     assert RoutingPolicy.load(str(repo)).refusal(saved) is None
 
 
