@@ -33,6 +33,10 @@ Rules:
 
 Chosen on 2026-12-30 over the recoloured art and a set of dog faces. Common emoji are drawn in it first; rarer ones keep the recoloured art until they are redrawn. Flags are not redrawn.
 
+The app generator uses `original.json` first, then the drawings in `emoji.mjs`, `faces.mjs`, `hands.mjs`, and `everyday.mjs`. The new drawings share shapes in `parts.mjs`. Hand variants use the same geometry with the generator's skin palettes.
+
+Run `node scripts/gen-emoji.mjs --original-sheet` from `app` to regenerate the app artwork and the self-contained `sheet-original.html`. The sheet shows the actual generated artwork at 44px and 20px on light and dark backgrounds. The same command writes SVG grids to `app/node_modules/.cache/brindle-emoji` for raster inspection.
+
 - Flat shapes on a 48 x 48 grid, round line ends, no gradients. Faces are one gold ball with a darker lower edge.
 - Eyes always have one small light in them. Without it a face looks dead.
 - Each must read at 20px, in light and dark, as the standard emoji it stands for.

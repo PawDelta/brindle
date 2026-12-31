@@ -6,7 +6,6 @@ export const keepColours = new Set([...(
 
 // Lift the edges of dark symbols without turning black into a different colour.
 export const darkOutlines = new Set([..."⬛◼◾▪⚫🖤🏴♠♣"]);
-export const ownColours = new Map([["❤", { "#ea7550": "#e04c4e", "#cf5636": "#bb323f" }]]);
 
 /** @type {Record<string, string>} */
 export const flagAliases = { ac: "sh-ac", ta: "sh-ta", ea: "es" };
