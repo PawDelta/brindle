@@ -207,8 +207,9 @@ def _write_settings(root: Path, folder: Path, selected: str, agent_id: str, serv
     servers["brindle"] = server
     context = settings.setdefault("context", {})
     # A list brindle wrote from the person's own settings follows them; the worktree's own stays.
-    inherited = "fileName" not in context or context["fileName"] == read_object(root / INHERITED).get("fileName")
-    names = context_names if inherited else context["fileName"]
+    before = context.get("fileName")
+    inherited = before is None or before in read_object(root / INHERITED).get("fileNames", [])
+    names = context_names if inherited else before
     if isinstance(names, str):
         names = [names]
     # Gemini rebuilds project context when it starts a chat with compressed history.
@@ -227,7 +228,8 @@ def _write_settings(root: Path, folder: Path, selected: str, agent_id: str, serv
     folder.mkdir(exist_ok=True)
     write_trust(trust_file, own_trust)
     private_file.write_text(instructions_path, instructions)
-    write_settings(root / INHERITED, {"fileName": context["fileName"]} if inherited else {})
+    # Both lists: a launch stopped before the next line leaves the one from before in place.
+    write_settings(root / INHERITED, {"fileNames": [context["fileName"], before]} if inherited else {})
     write_settings(path, settings)
     return trust_file
 

@@ -4802,12 +4802,13 @@ def _will_report(db: DB, working: list[Agent]) -> bool:
 
 def _work_beside_question(db: DB, agent: Agent, ap: Autopilot) -> dict | None:
     """An open question holds only the work that depends on it (need_user), so
-    a supervisor stopping on one is sent back once per question while another
-    milestone is still open and nothing running will wake it. Once only: a
-    reminder at every stop of a waiting chat never ended (#209)."""
+    a supervisor stopping on one is sent back once per question while a milestone
+    is still open and nothing running will wake it. Which milestone the question
+    is about is the supervisor's to say. Once only: a reminder at every stop of a
+    waiting chat never ended (#209)."""
     asked = db.mark(agent.id, _ACTIVE_QUESTION) or ap.question
     if (db.mark(agent.id, QUESTION_NUDGED) == asked or ap.external_wait or checking(ap)
-            or sum(m.status != "passed" for m in db.milestones(agent.id)) < 2):
+            or all(m.status == "passed" for m in db.milestones(agent.id))):
         return None
     from brindle import tasks
 

@@ -466,6 +466,28 @@ def test_question_ref_still_links_after_the_person_asks_to_see_the_question(db, 
                         asked="visualize please")
 
 
+def test_question_ref_answer_settles_a_question_asked_again_meanwhile(db, session, monkeypatch):
+    from brindle import autopilot
+
+    _, boss, _ = session
+    db.add_autopilot(boss.id)
+    ref = autopilot.need_user(db, boss.id, "Which flow?", ask=True)
+    shown = dict(title="Release flow", html="<p>flow</p>", question="Which flow?", options=OPTIONS, question_ref=ref,
+                 asked="visualize please")
+    v = visuals.publish(db, boss, **shown)
+    autopilot.user_spoke(db, boss, "visualize please", complete=True)
+    real = visuals._answer_attachments
+
+    def published_again(*args):
+        visuals.publish(db, boss, **shown)
+        return real(*args)
+
+    monkeypatch.setattr(visuals, "_answer_attachments", published_again)
+    visuals.answer(db, v["id"], 1, "A")
+
+    assert autopilot.inbox_question(db, boss.id) is None
+
+
 def test_answer_attachments_reach_receiver_and_kept_visual(db, session, client, tmp_path, monkeypatch):
     ws, boss, worker = session
     receiving = tmp_path / "receiving"

@@ -42,6 +42,15 @@ def test_tool_supervisor_instructions(tmp_path, monkeypatch, tool, auth, credent
         assert [name for name in filenames if name not in excluded] == [rules.name]
         files = [tmp_path / name for name in filenames if name in excluded]
         config.write_text(json.dumps({"context": {"fileName": "NOTES.md"}}), encoding="utf-8")
+        write = gemini.write_settings
+        with monkeypatch.context() as stopped, pytest.raises(gemini.ComplianceError):
+            def cut_short(path, value):
+                if path.name == "settings.json":
+                    raise OSError("stopped")
+                write(path, value)
+
+            stopped.setattr(gemini, "write_settings", cut_short)
+            tool.prepare(ctx, auth)
         tool.prepare(ctx, auth)     # the person's setting changed since the first launch
         settings = json.loads((tmp_path / ".gemini/settings.json").read_text(encoding="utf-8"))
         assert [name for name in settings["context"]["fileName"] if name not in excluded] == ["NOTES.md"]

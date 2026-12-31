@@ -681,6 +681,8 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
     record = json.dumps(data)
     binding = None
     with db.tx() as c:
+        # Read with the claim: a repeated publish can link this revision to its question asked again.
+        v = get(db, v["id"])
         cur = c.execute("UPDATE visuals SET answer=?, read_rev=MAX(read_rev, rev) "
                         "WHERE id=? AND rev=? AND answer IS NULL", (record, v["id"], rev))
         claimed = cur.rowcount == 1

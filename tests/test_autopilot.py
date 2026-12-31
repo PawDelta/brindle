@@ -508,7 +508,10 @@ def test_open_question_holds_only_its_own_work(db, root, monkeypatch):
     assert autopilot.on_stop(db, agent, {})["decision"] == "block"
     db.record_check(db.milestones("boss")[0].id, True, "")
     autopilot.need_user(db, "boss", "Round or square?", ask=True)
-    assert autopilot.on_stop(db, agent, {}) is None      # only the milestone it asks about is left
+    assert autopilot.on_stop(db, agent, {})["decision"] == "block"      # it may not be about the one left
+    db.record_check(db.milestones("boss")[1].id, True, "")
+    autopilot.need_user(db, "boss", "Ship it?", ask=True)
+    assert autopilot.on_stop(db, agent, {}) is None      # no work left beside it
 
 
 @pytest.fixture
