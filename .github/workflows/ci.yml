@@ -335,11 +335,11 @@ jobs:
           python-version: "3.12"
       - run: uv sync
         if: env.CODE == 'true'
-      # python -m pytest: the shard plugin is scripts.pytest_shard, importable from the checkout.
-      - run: uv run python -m pytest -q -n auto -m 'not serial' $SHARD_ARGS $COV --junitxml="$RUNNER_TEMP/timings/parallel.xml"
+      # The wrapper gives tests that exceeded the duration limit one run without xdist.
+      - run: uv run python -m scripts.ci_pytest -q -n auto -m 'not serial' $SHARD_ARGS $COV --junitxml="$RUNNER_TEMP/timings/parallel.xml"
         if: env.CODE == 'true'
       # A shard whose files hold no serial test runs none: pytest's "no tests ran" (5) is not a failure here.
-      - run: uv run python -m pytest -q -m serial $SHARD_ARGS $COV ${COV:+--cov-append} --junitxml="$RUNNER_TEMP/timings/serial.xml" || test $? -eq 5
+      - run: uv run python -m scripts.ci_pytest -q -m serial $SHARD_ARGS $COV ${COV:+--cov-append} --junitxml="$RUNNER_TEMP/timings/serial.xml" || test $? -eq 5
         if: env.CODE == 'true'
       - uses: actions/upload-artifact@v7
         if: always() && env.CODE == 'true'
