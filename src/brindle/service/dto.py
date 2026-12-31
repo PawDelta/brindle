@@ -3009,6 +3009,7 @@ class LocalServerDTO(_DTO):
     problem: str | None = None
     code: str = ""
     installed: bool | None = None
+    blocked_by_org: bool = False
 
 
 class LocalServersDTO(_DTO):

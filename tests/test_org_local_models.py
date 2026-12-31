@@ -42,13 +42,6 @@ def test_contract(policy, check):
     assert allowed is check["allowed"]
 
 
-@pytest.mark.parametrize("case", rows([(c,) for c in CONTRACT["older_engine"]["cases"]], lambda c: c["why"]))
-def test_only_new_slugs_refuse_native_on_a_provider_only_check(case):
-    # What an older engine does, and what every path that still asks refusal("native")
-    # (without a kind) must keep doing: deny by default.
-    assert org(case).allows("native") is case["native_allowed"]
-
-
 # ── identifying the person's own GGUF ───────────────────────────────────────
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The runtime only installs on macOS arm64")

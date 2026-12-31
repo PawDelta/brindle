@@ -507,11 +507,14 @@ it("shows the org block on runtime rows even when their servers are running", as
     localRuntime: async () => ({ refusal: null, running: true }),
     localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
     localServers: async () => ({ servers: [{ name: "Ollama", base_url: "http://127.0.0.1:11434/v1", models: [] }] }),
-    savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
+    savedLocalServers: async () => ({ servers: [{ name: "server", base_url: "https://server.example/v1", models: [], blocked_by_org: true }] }),
+    savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
   } as unknown as DaemonClient;
   render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo="/project" /></StoreContext.Provider>);
   await waitFor(() => {
     expect(screen.getByText("Ollama").querySelector('[data-state="blocked"]')).toBeTruthy();
+    const savedRowTitle = screen.getAllByText("Another server").find((title) => title.querySelector("[data-state]"));
+    expect(savedRowTitle?.querySelector('[data-state="blocked"]')).toBeTruthy();
     expect(screen.getByText("brindle local", { exact: true }).querySelector('[data-state="blocked"]')).toBeTruthy();
   });
 });

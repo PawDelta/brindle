@@ -59,6 +59,8 @@ def asked(monkeypatch):
 
 
 def test_finds_servers_and_sends_no_key(asked, monkeypatch):
+    from brindle.daemon.routes_local_models import saved_servers
+
     monkeypatch.setenv("OPENAI_API_KEY", "secret")
     found = {server.name: server for server in local_models.find_servers()}
     assert found["Ollama"].models == ("qwen3-coder:30b",) and found["llama.cpp"].models == ("a", "b")
@@ -67,12 +69,15 @@ def test_finds_servers_and_sends_no_key(asked, monkeypatch):
     assert len(asked) == 4 and "secret" not in str(asked)
     access = team_policy.Access(org_id="org", allowed_providers=("ollama",), allowed_models=("b",))
     monkeypatch.setattr(team_policy, "access", lambda root: access)
-    assert local_models.check_server(SERVER).models == ("b",)
+    kept = local_models.save_server(SERVER)
+    assert kept.models == ("b",) and not kept.blocked_by_org
     saved = local_models.save_model(SERVER, "b", [])
     access = team_policy.Access(org_id="org", allowed_profiles=(saved.profile,))
     assert not local_models.check_server(SERVER).models
     assert local_models.saved_models() == [saved]
     access = team_policy.Access(org_id="org", allowed_providers=("brindle-local",))
+    [kept] = saved_servers(None, {}, {})["servers"]
+    assert kept["blocked_by_org"] and kept["base_url"] == SERVER + "/v1"
     assert local_models.saved_models()[0].refused
     assert refused(local_models.try_tool_call, SERVER, "b") == "policy"
 
@@ -683,10 +688,11 @@ def test_routing_is_saved_only_for_what_was_confirmed(repo, machine, monkeypatch
     assert config.user_settings()["routing_light"] == "claude-haiku"
 
 
-@pytest.mark.variant("a built-in download can start and finish with a missing launch adapter")
-def test_download_ignores_a_missing_launch_adapter(repo, machine, monkeypatch):
+@pytest.mark.variant("the brindle-local grant allows a built-in download through the job")
+def test_download_with_brindle_local_grant(repo, machine, monkeypatch):
     model, queued, fetched = runtime.SMALL_MODEL, [], []
-    config.set_user("local_runtime_lora_path", str(repo / "missing.gguf"))
+    access = team_policy.Access(org_id="org", allowed_providers=("brindle-local",))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
     monkeypatch.setattr(runtime, "ensure_model", lambda name, *args, **kwargs: fetched.append(name))
 
     local_models.start_download(str(repo), model, background=queued.append)
@@ -1280,3 +1286,24 @@ def test_a_removed_custom_model_still_lists_its_tasks_to_take_back(repo, machine
     config.set_user("routing_light", f"local-brindle-{runtime.CUSTOM_MODEL.removesuffix('-gguf')}")
     custom = next(m for m in local_models.runtime_models() if m.name == runtime.CUSTOM_MODEL)
     assert custom.assigned == ("light",)
+
+
+def test_custom_file_removed_during_selection_keeps_inventory(repo, machine, monkeypatch):
+    weights = repo / "mine.gguf"
+    weights.write_bytes(b"weights")
+    config.set_user("local_runtime_model_path", str(weights))
+    read_id = runtime.model_file_id
+    reads = []
+
+    def remove_during_selection(path):
+        file_id = read_id(path)
+        reads.append(path)
+        if len(reads) == 2:
+            weights.unlink()
+        return file_id
+
+    monkeypatch.setattr(runtime, "model_file_id", remove_during_selection)
+    rows = {row.name: row for row in local_models.runtime_models()}
+    assert rows.keys() == {*runtime.MODELS, runtime.CUSTOM_MODEL}
+    assert rows[runtime.CUSTOM_MODEL].on_disk is None
+    assert not weights.exists()

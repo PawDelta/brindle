@@ -71,6 +71,7 @@ class LocalServer:
     code: str = ""                  # with problem: unreachable | unusable | key_required | airgap | unknown
     installed: bool | None = None   # find_servers only; None: can't be told
     complete: bool = True           # whether discovery returned the whole catalog
+    blocked_by_org: bool = False
 
 
 def _server_url(url: str, confirmed: bool) -> tuple[str, str]:
@@ -127,7 +128,8 @@ def _look(name: str, base_url: str) -> LocalServer:
 def offered_server(server: LocalServer, access: team_policy.Access) -> LocalServer:
     """Filter the Settings choices without changing discovery for inventory reporting."""
     kind = team_policy.native_kind("openai", server.base_url, access.managed_endpoint)
-    return replace(server, models=tuple(m for m in server.models if access.allows_native(None, kind, m)))
+    return replace(server, models=tuple(m for m in server.models if access.allows_native(None, kind, m)),
+                   blocked_by_org=not team_policy.kind_allowed(access.allowed_providers, kind))
 
 
 def _places(name: str) -> list[Path]:

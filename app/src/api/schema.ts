@@ -2499,6 +2499,7 @@ export interface LocalSavedModelsDTO {
  */
 export interface LocalServerDTO {
   base_url: string;
+  blocked_by_org?: boolean;
   code?: string;
   installed?: boolean | null;
   models?: string[];

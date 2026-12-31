@@ -244,7 +244,7 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
         </>}
       </RuntimeRow>
       {servers?.map((server) => <ServerRow key={`discovered:${server.base_url}`} client={client} server={server} saved={saved} repo={repo} reload={reload} blockedByOrg={ownServersBlocked} />)}
-      {savedServers.map((server) => <ServerRow key={`saved:${server.base_url}`} client={client} server={server} saved={saved} repo={repo} reload={reload} remote />)}
+      {savedServers.map((server) => <ServerRow key={`saved:${server.base_url}`} client={client} server={server} saved={saved} repo={repo} reload={reload} blockedByOrg={server.blocked_by_org} remote />)}
       <AnotherServer client={client} repo={repo} reload={reload} />
     </div>
   </section>;

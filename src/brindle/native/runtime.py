@@ -211,8 +211,13 @@ def selection(model: str, user: dict | None = None) -> Selection:
                                str(lora), _fingerprint(lora_info) if lora_info else None, args])
         alias = "brindle-" + hashlib.sha256(identity.encode()).hexdigest()
     file_id = model_file_id(weights) if weights else None
-    if weights and _fingerprint(weights.lstat()) != _fingerprint(weights_info):
-        raise ValueError("The selected model changed")
+    if weights:
+        try:
+            current = weights.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            raise ValueError("The selected model changed") from None
+        if _fingerprint(current) != _fingerprint(weights_info):
+            raise ValueError("The selected model changed")
     return Selection(alias, weights, lora, tuple(args), size, file_id)
 
 

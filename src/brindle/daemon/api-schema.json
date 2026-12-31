@@ -15457,6 +15457,11 @@
           "title": "Base Url",
           "type": "string"
         },
+        "blocked_by_org": {
+          "default": false,
+          "title": "Blocked By Org",
+          "type": "boolean"
+        },
         "code": {
           "default": "",
           "title": "Code",
@@ -15514,6 +15519,11 @@
             "base_url": {
               "title": "Base Url",
               "type": "string"
+            },
+            "blocked_by_org": {
+              "default": false,
+              "title": "Blocked By Org",
+              "type": "boolean"
             },
             "code": {
               "default": "",
