@@ -119,6 +119,18 @@ it.each([
   expect(box.value).toBe(shown);
 });
 
+it("adds bold around italic so that both show, and takes the bold off again", () => {
+  render(<Draft initial="*snake_case*" />);
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+  box.setSelectionRange(0, box.value.length);
+  fireEvent.keyDown(box, { key: "b", ctrlKey: true });
+  const { container } = render(<ChatProse text={box.value} />);
+  expect(container.querySelector("strong em")?.textContent).toBe("snake_case");
+  expect(container.textContent).toBe("snake_case");
+  fireEvent.keyDown(box, { key: "b", ctrlKey: true });
+  expect(box.value).toBe("*snake_case*");
+});
+
 it("continues a numbered list and exits on an empty item", () => {
   render(<Draft initial="3. third" />);
   const box = screen.getByRole<HTMLTextAreaElement>("textbox");

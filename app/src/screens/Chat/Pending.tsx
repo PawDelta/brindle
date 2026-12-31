@@ -11,6 +11,7 @@ import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { draftIdentity, type ComposerSend } from "../Session/Chat/Composer";
 import { ChatProse } from "./ChatProse";
+import { storedName } from "./chatFiles";
 import { chatBudgetLabel, chatBytesLeft } from "./chatText";
 import { personName, useChatPeople } from "./people";
 
@@ -97,8 +98,8 @@ export async function postChat(store: ReturnType<typeof useStore>, client: Daemo
         if (/^[\uD800-\uDFFF]$/u.test(character)) throw new Error("Remove invalid Unicode characters before sending.");
       }
     };
-    // Validate before staging files: for a file-only message its names, which the daemon may still change.
-    validate(fileOnly ? files.map((f) => f.name).join("\n") : draftText);
+    // Validate before staging files: for a file-only message the names the daemon will give them.
+    validate(fileOnly ? files.map((f) => storedName(f.name)).join("\n") : draftText);
     // Before the post nothing was sent: refuse, so the composer keeps the draft (it stays under the
     // account it was typed under) instead of clearing text that went nowhere.
     const changed = () => new Error("The account changed before this was sent.");
