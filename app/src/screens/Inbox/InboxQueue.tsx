@@ -247,6 +247,8 @@ function titleText(row: Row): string {
     case "media_post_blocked":
       return item.reason;
     case "shared_with_you":
+      if (n > 1) return `${from ?? "A teammate"} shared ${n} plans with you`;
+      return item.detail || "Plan";
     case "plan_moved":
     case "plan_admin_released":
     case "plan_as_built":
@@ -376,7 +378,8 @@ function aboutOf(row: Row, ctx: QueueContext): ReactNode[] {
       return [<b>{personName(item.from_person)}</b>, ...(row.items.length > 1
         ? row.items.map((i) => <>{i.detail || "Plan"} {decisionCount(i)}</>) : [decisionCount(item)])];
     case "shared_with_you":
-      return [<><b>{personName(item.from_person)}</b> shared this plan with you</>];
+      return row.items.length > 1 ? row.items.map((i) => i.detail || "Plan")
+        : [<><b>{personName(item.from_person)}</b> shared this plan with you</>];
     case "plan_approved":
       return [<><b>{personName(item.from_person)}</b> approved</>, <span data-plan-version={item.plan_version ?? undefined}>Version {item.plan_version}</span>];
     case "plan_ship_ready":
@@ -1333,7 +1336,7 @@ function RowBody(props: RowProps & { title: string }) {
     <div className="iq-body" data-testid="row-body">
       {row.kind === "permission" ? ctx.permission(row) : <>
       {row.kind === "question" && itemDetail(item, titleOf(row))}
-      <ItemLinks item={item} ctx={ctx} named={sessions.length > 1} primary={primaryLink} showDocument={row.kind !== "org_notice" && row.kind !== "review_requested"} onOpenDocument={planLink} />
+      <ItemLinks item={item} ctx={ctx} named={sessions.length > 1} primary={primaryLink} showDocument={row.kind !== "org_notice" && row.kind !== "review_requested" && !(row.kind === "shared_with_you" && row.items.length > 1)} onOpenDocument={planLink} />
       {sessions.filter((i) => ctx.sessionRoot(i) !== ctx.sessionRoot(item))
         .map((i) => <ItemLinks key={ctx.sessionRoot(i)} item={i} ctx={ctx} named showDocument={false} />)}
       {row.kind === "question" && <RelatedInfo results={row.items[0].related ?? undefined} onNavigate={ctx.onNavigate} />}
@@ -1379,9 +1382,10 @@ function RowContents(props: RowProps & { title: string }) {
     <div className="iq-acts">{triage}</div>
   </>;
 
-  if (row.kind === "review_requested") {
+  if (row.kind === "review_requested" || (row.kind === "shared_with_you" && row.items.length > 1)) {
     // The plan itself is read and answered on its own page.
-    const open = (i: InboxItemDTO) => { markRead(); nav?.(sharedDesignRoute(i, ctx)); };
+    // A comment share waits under Needs you until it is read: opening one plan reads only that plan.
+    const open = (i: InboxItemDTO) => { markRead(row.kind === "shared_with_you" ? i : undefined); nav?.(sharedDesignRoute(i, ctx)); };
     const link = (i: InboxItemDTO, label: ReactNode) => <button type="button" className="btn btn-primary text-xs" data-primary={i === item || undefined}
       disabled={i.doc == null || !nav} onClick={() => open(i)}>{label}</button>;
     return <>

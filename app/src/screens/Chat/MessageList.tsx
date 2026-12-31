@@ -72,6 +72,7 @@ export function MessageList({ messages: stored, pending, more, onOlder, gaps = [
   const content = useRef<HTMLDivElement>(null);
   const lastEntry = useRef<HTMLDivElement>(null);
   const lastFootTop = useRef<number | null>(0); // null while the reader is away from the foot
+  const lastSize = useRef("");
   const newest = messages[messages.length - 1]?.seq ?? 0;
   // What the foot has read through: the last message, or a later event the rows do not show.
   const foot = Math.max(newest, watermark);
@@ -91,8 +92,12 @@ export function MessageList({ messages: stored, pending, more, onOlder, gaps = [
     if (!visible || !el || (at && shownAt.current !== at)) return;
     const { scrollHeight, clientHeight } = el;
     const remaining = () => scrollHeight - el.scrollTop - clientHeight;
-    // Native scroll anchoring can lower the offset before we pin after a layout change.
-    if (!pin && remaining() > 1 && lastFootTop.current !== null && el.scrollTop < lastFootTop.current) lastFootTop.current = null;
+    // A layout change can lower the offset (scroll anchoring, a shorter page) before we pin after it: the reader
+    // leaves the foot only by a scroll at an unchanged size.
+    const size = `${scrollHeight} ${clientHeight}`;
+    const resized = size !== lastSize.current;
+    lastSize.current = size;
+    if (!pin && !resized && remaining() > 1 && lastFootTop.current !== null && el.scrollTop < lastFootTop.current) lastFootTop.current = null;
     if (pin && lastFootTop.current !== null) el.scrollTop = scrollHeight;
     const atFoot = remaining() <= 1;
     if (atFoot) lastFootTop.current = el.scrollTop;

@@ -187,6 +187,14 @@ it("adds bold around italic so that both show, and takes the bold off again", ()
   expect(box.value).toBe("*snake_case*");
 });
 
+it("makes part of a file's name bold and leaves its underscores", () => {
+  render(<Draft initial="__init__.py" />);
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+  box.setSelectionRange(2, 6);
+  fireEvent.keyDown(box, { key: "b", ctrlKey: true });
+  expect(box.value).toBe("__**init**__.py");
+});
+
 it("continues a numbered list and exits on an empty item", () => {
   render(<Draft initial="3. third" />);
   const box = screen.getByRole<HTMLTextAreaElement>("textbox");

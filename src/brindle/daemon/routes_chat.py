@@ -406,8 +406,12 @@ def conversation_write(db: DB, sub: str, link: Any, conv: str, live: Callable[[]
     with _cache_write(db, sub, link, transaction=True):
         _conv(db, link.org, {"conv": conv})
         if not live():
-            raise ServiceError("not_a_member", "your membership in this conversation changed", 403)
+            raise _membership_changed()
         yield
+
+
+def _membership_changed() -> ServiceError:
+    return ServiceError("not_a_member", "your membership in this conversation changed", 403)
 
 
 def _queue_row(db: DB, sub: str, doc: str, client_id: str, tail: str, payload: dict, *, kind: str = "chat") -> dict:
@@ -722,6 +726,7 @@ def chat_edit(db: DB, params: Params, body: Body) -> Any:
 
 
 def chat_react(db: DB, params: Params, body: Body) -> dict:
+    from brindle.pro.auth import AuthError
     from brindle.pro.chat_link import ChatError
 
     org, sub, link = _expected_account(db, params)
@@ -732,7 +737,11 @@ def chat_react(db: DB, params: Params, body: Body) -> dict:
         if "reactions" not in (chat_cache.person(db, org, "features") or []):
             raise ServiceError("reactions_unavailable", "Team chat reactions are not available yet", 501)
     try:
-        got = link.api.react(conv, seq, react.emoji, react.on, react.root)
+        got = link.api.react(conv, seq, react.emoji, react.on, react.root, wanted=live)
+    except AuthError as e:
+        if e.code != "not_wanted":
+            raise
+        raise _membership_changed() from None
     except ChatError as e:
         if e.code in ("http_404", "http_405", "method_not_allowed"):
             raise ServiceError("reactions_unavailable", "Team chat reactions are not available yet", 501) from None

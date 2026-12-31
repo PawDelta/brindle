@@ -1073,9 +1073,14 @@ describe("Chat event_reads", () => {
     list.scrollTop = 300;
     await act(async () => { fireEvent.scroll(list); });
     expect(reads).toContainEqual({ seq: 3, root });
-    Object.defineProperty(list, "scrollHeight", { value: 400 });
+    Object.defineProperty(list, "scrollHeight", { value: 400, configurable: true });
     arrive(4);
     expect(list.scrollTop).toBe(400);
+    // An image or emoji loads: the browser moves the offset itself, and says so before the new size is seen.
+    Object.defineProperty(list, "scrollHeight", { value: 500 });
+    fireEvent.scroll(list, { target: { scrollTop: 340 } });
+    arrive(5);
+    expect(list.scrollTop).toBe(500);
   });
 
   // The daemon refuses the read as the channel opens, then recovers and chat state is refreshed.

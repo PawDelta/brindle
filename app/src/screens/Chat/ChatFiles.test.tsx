@@ -109,9 +109,9 @@ it("posts the staged names for a file-only draft and hides the duplicate body wi
   const store = accountStore();
   const files = [{ file: "one", name: "screen_shot.png" }, { file: "two", name: "notes.txt" }];
   let posted!: ChatPostDTO;
-  let uploads = 0;
   const client = {
-    chatUpload: async (_conv: string, file: { name: string }) => { uploads++; return file.name.endsWith(".png") ? files[0] : files[1]; },
+    chatUpload: async (_conv: string, file: { name: string }) => file.name.length === 160 ? { file: "one", name: file.name }
+      : file.name.endsWith(".png") ? files[0] : files[1],
     chatPost: async (_conv: string, body: { text: string; files: string[]; client_id: string }) => {
       if (!body.text.trim()) throw new Error("Missing message body");
       posted = { ...post, text: body.text + "\n\n(notes.txt: secrets were masked before upload)",
@@ -124,10 +124,10 @@ it("posts the staged names for a file-only draft and hides the duplicate body wi
   });
   const empty = { text: "", files: [], mentions: [], here: false };
   await expect(result.current(empty)).rejects.toThrow();
-  const tooMany = Array.from({ length: 103 }, (_, i) => ({ name: `${i}`.padEnd(160, "x"), data_base64: "YQ==" }));
-  await expect(result.current({ ...empty, files: tooMany })).rejects.toThrow();
-  expect(uploads).toBe(0);
-  await act(async () => { await result.current({ ...empty, files: [{ name: " ", data_base64: "YQ==" }] }); });   // stored as "attachment"
+  // Their names fit, but not beside the daemon's note that names them again.
+  const many = Array.from({ length: 60 }, (_, i) => ({ name: `${i}`.padEnd(160, "x"), data_base64: "YQ==" }));
+  await act(async () => { await result.current({ ...empty, files: many }); });
+  expect(posted.text?.split("\n")[0]).toBe("60 files");
   await act(async () => {
     await result.current({ ...empty, files: ["screen shot.png", "notes.txt"].map((name) => ({ name, data_base64: "YQ==" })) });
   });
