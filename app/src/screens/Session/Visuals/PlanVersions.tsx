@@ -3,6 +3,7 @@
    first; every version but the latest is Archived and opens read-only), and the "Building paused"
    banner with its two ways out. The words are the ones the Inbox and the Library use too. */
 
+import { dateTimeTitle, useTimeFormat } from "../../../lib/timeFormat";
 import { useState, type ReactNode } from "react";
 import type { Plan, PlanVersion, PlanVersionSummary } from "../../../api/client";
 import type { PlanGateDTO } from "../../../api/schema";
@@ -45,13 +46,14 @@ export function asBuiltWords(words: string | null, v?: PlanVersionSummary | null
 
 /* An as-built version's record: the commit, who approved it and when, the session that wrote it. */
 export function AsBuiltRecord({ version: v, nameOf }: { version?: PlanVersionSummary | null; nameOf(who: string): string }) {
+  useTimeFormat();
   if (!v?.as_built) return null;
   const who = v.approved_by === "person" ? "you" : v.approved_by ? nameOf(v.approved_by) : null;
   return (
     <p className="m-0 font-sans text-[12.5px] text-ink-2 [overflow-wrap:anywhere]" data-testid="plan-as-built-record" data-version={v.version ?? undefined}>
       As built.
       {v.as_built_commit && <> Checked against commit <code title={v.as_built_commit}>{v.as_built_commit.slice(0, 7)}</code>.</>}
-      {who && ` Approved by ${who}${v.approved_at ? ` on ${new Date(v.approved_at * 1000).toLocaleString()}` : ""}.`}
+      {who && ` Approved by ${who}${v.approved_at ? ` on ${dateTimeTitle(new Date(v.approved_at * 1000))}` : ""}.`}
       {v.as_built_by && ` Written by session ${v.as_built_by}.`}
     </p>
   );

@@ -6,6 +6,7 @@
    says why. The meter and usage percentage show when a limit is near. The
    numbers are the store's (store/usage.tsx, GET /usage). */
 
+import { useTimeFormat } from "../../lib/timeFormat";
 import { forwardRef } from "react";
 import type { ProviderUsage, UsageWindow } from "../../api/client";
 import { notice, card, h2, mono } from "../../components/ui";
@@ -35,6 +36,7 @@ function Meter({ w, now }: { w: UsageWindow; now: number }) {
 }
 
 function ProviderCard({ q, now }: { q: ProviderUsage; now: number }) {
+  useTimeFormat();
   const state = stateOf(q, now);
   const note = q.known && !q.limited ? hint(q) : null;
   return (

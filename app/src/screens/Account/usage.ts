@@ -6,6 +6,7 @@
    sidebar's status-line reading (design/usage/A4) is `nearReading`. Every
    function takes `now` (epoch seconds) so the words can be checked. */
 
+import { formatTime } from "../../lib/timeFormat";
 import type { ProviderUsage, UsageNear, UsageWindow } from "../../api/client";
 
 /* The engine's one "close to the limit" line, every provider alike: provider_health.CLOSING_PERCENT. */
@@ -22,9 +23,7 @@ export const nowSeconds = () => Date.now() / 1000;
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 export const clock = (ts: number) => {
-  const d = new Date(ts * 1000);
-  const h = d.getHours();
-  return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")}${h >= 12 ? "pm" : "am"}`;
+  return formatTime(new Date(ts * 1000)).replace(/\s/g, "").toLowerCase();
 };
 const sameDay = (ts: number, now: number) => new Date(ts * 1000).toDateString() === new Date(now * 1000).toDateString();
 export const when = (ts: number, now: number) => (sameDay(ts, now) ? clock(ts) : `${DAYS[new Date(ts * 1000).getDay()]} ${clock(ts)}`);

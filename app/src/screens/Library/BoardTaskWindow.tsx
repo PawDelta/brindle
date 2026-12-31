@@ -1,3 +1,4 @@
+import { dateTimeTitle, useTimeFormat } from "../../lib/timeFormat";
 import { useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AnalysisDoc, DaemonClient, Plan } from "../../api/client";
 import { openExternal } from "../../api/open";
@@ -63,6 +64,7 @@ export function BoardTaskWindow({ client, doc, repo, record, queue, folder, mean
   updateDraft(update: (draft: TaskDraft) => TaskDraft): void;
   onClose(): void; onOpen(): void; onOpenLink?(url: string): void;
 }) {
+  useTimeFormat();
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
   const who = useWho();
@@ -193,7 +195,7 @@ export function BoardTaskWindow({ client, doc, repo, record, queue, folder, mean
                 <PersonAvatar name={name} sub={author} size="sm" quiet />
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-baseline gap-x-2"><span className="font-semibold">{name}</span>
-                    {at > 0 && Number.isFinite(when.getTime()) && <time dateTime={when.toISOString()} title={when.toLocaleString()}
+                    {at > 0 && Number.isFinite(when.getTime()) && <time dateTime={when.toISOString()} title={dateTimeTitle(when)}
                       className="text-xs text-ink-3">{changedAgo(at)}</time>}</div>
                   <p className="whitespace-pre-wrap break-words">{text}</p>
                 </div>

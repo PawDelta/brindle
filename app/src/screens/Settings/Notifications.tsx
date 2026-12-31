@@ -6,6 +6,7 @@
    holds notifications and sounds (the Inbox number and the sidebar's marks still update) and raises what
    arrived when it ends. */
 
+import { formatTime, useTimeFormat } from "../../lib/timeFormat";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { DaemonError, type DaemonClient } from "../../api/client";
 import { h2, quiet } from "../../components/ui";
@@ -40,7 +41,7 @@ export function pauseChoices(now = Date.now()): { id: string; label: string; unt
   ];
 }
 
-const clock = (at: number) => new Date(at * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+const clock = (at: number) => formatTime(new Date(at * 1000), { weekday: "short", hour: "2-digit", minute: "2-digit" });
 
 function Part({ id, title, blurb, children }: { id: string; title: string; blurb?: string; children: ReactNode }) {
   return (
@@ -65,6 +66,7 @@ export function Notifications({ client }: NotificationsProps): ReactElement {
 }
 
 function AccountNotifications({ client, chat, account }: NotificationsProps & { chat: ChatState; account: ChatAccount }): ReactElement {
+  useTimeFormat();
   const store = useStore();
   const titleOf = useConvTitle();
   const { me } = chat;

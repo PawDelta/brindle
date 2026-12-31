@@ -3,6 +3,7 @@
    opens; when the server could not be asked, it says the replies may be out of date. There is no Threads
    page. */
 
+import { useTimeFormat } from "../../lib/timeFormat";
 import { useEffect, type ReactElement } from "react";
 import type { AnalysisDoc, DaemonClient } from "../../api/client";
 import { ArrowLeftIcon, CloseIcon } from "../../components/icons";
@@ -36,6 +37,7 @@ export interface ThreadPanelProps {
 }
 
 export function ThreadPanel({ client, conv, root, people, linkable, at, onClose, folded = false, navigate }: ThreadPanelProps): ReactElement {
+  useTimeFormat();
   const hold = useChatWindow(client, conv, root);
   const scrollTarget = useScrollTarget(hold, at);
   const first = useAppState((s) => chatWindow(s.chat, conv)?.messages.find((m) => m.seq === root));

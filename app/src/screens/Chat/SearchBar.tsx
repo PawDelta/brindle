@@ -11,6 +11,7 @@
    hairline, nothing is tinted but the found words. The field, the button, the chips and their menus share
    one corner (--r-ctl). */
 
+import { dateTimeTitle, useTimeFormat } from "../../lib/timeFormat";
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import type { DaemonClient } from "../../api/client";
@@ -45,6 +46,7 @@ const SERVER_PAUSE_MS = 300;
 
 /* A hit: who, where and when on one line, the matched words under it. */
 function Hit({ hit, words, where }: { hit: ChatHitDTO; words: Set<string>; where?: string }): ReactElement {
+  useTimeFormat();
   const name = byName(hit, usePerson(hit.by?.sub));
   const ai = hit.by?.kind === "brindle";
   const you = useAppState((s) => !!hit.by?.sub && s.chat.me?.sub === hit.by.sub);
@@ -58,7 +60,7 @@ function Hit({ hit, words, where }: { hit: ChatHitDTO; words: Set<string>; where
           {ai && <AiBadge />}
           {where && <span className="truncate">{where}</span>}
           {hit.root ? <span className="whitespace-nowrap" data-in="thread">in a thread</span> : null}
-          {date && <time title={date.toLocaleString()} className="ml-auto whitespace-nowrap pl-2 font-mono text-[11px]">{datedTime(date)}</time>}
+          {date && <time title={dateTimeTitle(date)} className="ml-auto whitespace-nowrap pl-2 font-mono text-[11px]">{datedTime(date)}</time>}
         </span>
         <span className="block truncate text-sm leading-[21px] text-ink-2" data-testid="search-snippet">{marked(hit.snippet ?? "", words)}</span>
       </span>

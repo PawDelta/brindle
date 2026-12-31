@@ -5,6 +5,7 @@
    Hover or focus keeps the full plan details available, even when the session has no inline reading: when
    each window resets, and the session's tokens so far. A click opens Account › Usage. */
 
+import { useTimeFormat } from "../../lib/timeFormat";
 import { useContext, useEffect, useId, useState, type ReactNode } from "react";
 import type { ProviderUsage, Usage } from "../../api/client";
 import { DaemonContext } from "../../api/context";
@@ -175,6 +176,7 @@ function useSessionTokens(root: string | undefined, open: boolean): number | nul
 /* On hover or focus: each provider's full name, status, % used, projected run-out and reset, then the
    session's tokens. */
 function UsageTip({ id, shown, bound, root, open }: { id: string; shown: ShownProvider[]; bound: Bound | null; root?: string; open: boolean }) {
+  useTimeFormat();
   const now = nowSeconds();
   const tokens = useSessionTokens(root, open);
   return (
@@ -222,6 +224,7 @@ export function SessionUsage({ repo, root, agent, sessionProvider = agent?.provi
   /* To Account › Usage. */
   onOpen?(): void;
 }) {
+  useTimeFormat();
   // Requests that go by a route of their own (an API key, a cloud account, a model on this machine) spend no plan.
   const provider = agent && !agent.route ? agent.provider : undefined;
   const { own, second, shown, live, warning, failed, checking } = useSessionUsage(repo, provider, sessionProvider);
