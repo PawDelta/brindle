@@ -1,11 +1,14 @@
 """The brindle-local and local-server entries of the available_models report
 (design/org-local-models.md)."""
 
+import pytest
+
 from brindle import model_availability as ma
 
 GGUF = "gguf-" + "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 
+@pytest.mark.variant("overlapping server catalogs must deduplicate IDs without mixing them with runtime models and the own-file ID")
 def test_local_report_names_brindle_models_the_own_file_and_own_server_models():
     ollama = ma.Catalog(frozenset({"qwen3-coder:30b", "bad id!"}), "ollama", authoritative=True)
     studio = ma.Catalog(frozenset({"qwen/qwen3-coder-30b", "qwen3-coder:30b"}), "compatible")

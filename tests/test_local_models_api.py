@@ -16,7 +16,7 @@ import pytest
 from brindle import airgap, cascade, config, local_setup, model_availability, profiles, tmux, worker_models
 from brindle.db import Agent, Workspace
 from brindle.native import client, local_models, manage, runner, runtime, serve
-from brindle.pro import team_policy
+from brindle.pro import managed_models, team_policy
 from brindle.service.errors import ServiceError
 
 SERVER = "http://127.0.0.1:8080"
@@ -65,16 +65,34 @@ def test_finds_servers_and_sends_no_key(asked, monkeypatch):
     assert found["LM Studio"].models == () and found["LM Studio"].problem
     assert local_models.check_server("localhost:9000/").base_url == "http://localhost:9000/v1"
     assert len(asked) == 4 and "secret" not in str(asked)
-    access = team_policy.Access(allowed_providers=("ollama",), allowed_models=("b",))
+    access = team_policy.Access(org_id="org", allowed_providers=("ollama",), allowed_models=("b",))
     monkeypatch.setattr(team_policy, "access", lambda root: access)
     assert local_models.check_server(SERVER).models == ("b",)
     saved = local_models.save_model(SERVER, "b", [])
-    access = team_policy.Access(allowed_profiles=(saved.profile,))
+    access = team_policy.Access(org_id="org", allowed_profiles=(saved.profile,))
     assert not local_models.check_server(SERVER).models
     assert local_models.saved_models() == [saved]
-    access = team_policy.Access(allowed_providers=("brindle-local",))
+    access = team_policy.Access(org_id="org", allowed_providers=("brindle-local",))
     assert local_models.saved_models()[0].refused
     assert refused(local_models.try_tool_call, SERVER, "b") == "policy"
+
+
+@pytest.mark.variant("a managed gateway must refuse an explicit Ollama endpoint even when all provider kinds are allowed")
+def test_managed_gateway_refuses_explicit_saved_server_profiles(repo, monkeypatch):
+    endpoint = "http://localhost:11434/v1"
+    root = str(repo)
+    saved = local_models.save_model(endpoint, "existing", ["light"], repo_root=root)
+    managed = managed_models.Managed("org", team_policy.ProviderConfig(
+        "openai-compatible", endpoint="https://gateway.example/v1"), False)
+    access = team_policy.Access(org_id="org", managed=managed)
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+
+    assert local_models.saved_models(root)[0].refused
+    assert refused(local_models.save_model, endpoint, "new", ["medium"], repo_root=root) == "policy"
+    updated = local_models.save_model(endpoint, saved.model, [], repo_root=root)
+    assert updated.refused and updated.sizes == ()
+    local_models.forget_model(saved.profile, root)
+    assert not local_models.saved_models(root)
 
 
 @pytest.mark.parametrize("url, code", [
@@ -1189,6 +1207,26 @@ def test_the_identify_job_returns_the_own_files_id_and_the_row_shows_it(repo, ma
     expected = "gguf-" + hashlib.sha256(b"weights").hexdigest()
     assert (local_models.setup_job().state, local_models.setup_job().file_id) == ("done", expected)
     assert told[-1].file_id == expected and custom().file_id == expected
+
+
+def test_identifying_a_previous_selection_preserves_the_selected_files_id(repo, machine):
+    first, selected = repo / "a.gguf", repo / "b.gguf"
+    first.write_bytes(b"A")
+    selected.write_bytes(b"B")
+    local_models.save_runtime_settings({"model_path": str(selected)})
+    local_models.start_identify(background=lambda run: run())
+    selected_id = local_models.setup_job().file_id
+    assert selected_id
+    local_models.save_runtime_settings({"model_path": str(first)})
+
+    def changed(job):
+        if job.phase == "install" and job.state == "running":
+            local_models.save_runtime_settings({"model_path": str(selected)})
+
+    local_models.start_identify(on_change=changed, background=lambda run: run())
+    custom = next(m for m in local_models.runtime_models() if m.name == runtime.CUSTOM_MODEL)
+    assert custom.file_id == selected_id
+    assert local_models.setup_job().code == "changed"
 
 
 def test_remove_own_model_through_the_settings_route_with_an_invalid_adapter(repo):

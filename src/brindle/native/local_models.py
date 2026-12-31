@@ -46,6 +46,7 @@ from brindle import (
 from brindle.native import client, manage, route, runtime, serve
 from brindle.pro import team_policy
 from brindle.service.errors import ServiceError
+from brindle.service.routing import RoutingPolicy
 
 log = logging.getLogger(__name__)
 
@@ -320,21 +321,24 @@ def _sizes(name: str) -> tuple[str, ...]:
 
 
 def saved_models(repo_root: str | None = None) -> list[SavedModel]:
-    access = team_policy.access(repo_root)
-    models = []
-    for saved in _saved_models():
-        kind = team_policy.native_kind("openai", saved.base_url, access.managed_endpoint)
-        if not access.allows_native(saved.profile, kind, saved.model):
-            saved = replace(saved, refused=access.native_denial(kind, saved.model))
-        models.append(saved)
-    return models
+    return _saved_models(RoutingPolicy.load(repo_root or "", user_library=True))
 
 
-def _saved_models() -> list[SavedModel]:
+def _saved_refusal(gate: RoutingPolicy, name: str, text: str) -> str | None:
+    with _told():
+        try:
+            sources = profiles.load_sources(name, None, text=text)
+            return gate.refusal(profiles.launch_profile(sources, gate.repo_root))
+        except (KeyError, profiles.ProfileError) as e:
+            return str(e)
+
+
+def _saved_models(gate: RoutingPolicy | None = None) -> list[SavedModel]:
     """All saved profiles, including those hidden by policy, for cleanup."""
     _settings()     # refused whether or not there is a model to list
     names = sorted(path.stem for path in config.user_profiles_dir().glob(f"{_PREFIX}*.md"))
-    return [SavedModel(name, saved[0].base_url or "", saved[0].model or "", _sizes(name), saved[0].context_tokens)
+    return [SavedModel(name, saved[0].base_url or "", saved[0].model or "", _sizes(name), saved[0].context_tokens,
+                       refused=_saved_refusal(gate, name, saved[1]) if gate else None)
             for name in names if (saved := _saved(name)) is not None]
 
 
@@ -360,9 +364,7 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
     parsed = profiles._parse(text, name) if model.isprintable() else None
     if not model or parsed is None or (parsed.name, parsed.model, parsed.base_url) != (name, model, base):
         raise ServiceError("invalid_model", "This model's name can't be written to an agent file.")
-    access = team_policy.access(repo_root)
-    kind = team_policy.native_kind(parsed.api, base, access.managed_endpoint)
-    refusal = None if access.allows_native(name, kind, model) else access.native_denial(kind, model)
+    refusal = _saved_refusal(RoutingPolicy.load(repo_root or "", user_library=True), name, text)
 
     def gives_back(rules: object = None) -> None:
         """A refused model may only give tasks back: nothing new is chosen for it.
@@ -445,7 +447,7 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
                     private_file.write_text(path, replaced)
             raise
         kept = _saved(name)
-    return SavedModel(name, base, model, _sizes(name), kept[0].context_tokens if kept else None)
+    return SavedModel(name, base, model, _sizes(name), kept[0].context_tokens if kept else None, refused=refusal)
 
 
 def forget_model(name: str, repo_root: str | None = None, *, repos: Iterable[str] = (),
@@ -1013,9 +1015,18 @@ def start_identify(*, on_change: Callable[[SetupJob], None] | None = None,
     if not isinstance(path, str) or not path:
         raise ServiceError("no_model", "Choose a GGUF file for the custom local model.", 409)
 
+    def commit(write: Callable[[], None]) -> None:
+        def apply(user: dict):
+            if user.get(_SETTINGS["model_path"]) != path:
+                raise _changed("The model file selection")
+            write()
+            return config.KEEP_SETTING
+
+        config.update_user_together(apply)
+
     def identify(progress: runtime.OnProgress) -> str:
         try:
-            return runtime.register_model_file(Path(path), progress)
+            return runtime.register_model_file(Path(path), progress, commit=commit)
         except (OSError, ValueError) as e:
             raise ServiceError("unreadable", f"The model file couldn't be identified: {e}") from None
 

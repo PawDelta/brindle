@@ -558,10 +558,12 @@ def engine_path() -> Path | None:
     return _installed_engine(root / _ENGINE_ARCHIVE, root / _ENGINE_RELEASE)
 
 
-def register_model_file(path: Path, progress: OnProgress | None = None) -> str:
+def register_model_file(path: Path, progress: OnProgress | None = None, *,
+                        commit: Callable[[Callable[[], None]], None] | None = None) -> str:
     """Hash the person's own GGUF at ``path`` and record its sha256 with the file's
     fingerprint, so :func:`model_file_id` can name it; returns that id. Reads the
-    file only: no grant is needed to identify it."""
+    file only: no grant is needed to identify it. A settings caller can wrap
+    the record write to recheck its selection under the settings writer lock."""
     _require_platform()
     path = _resolved_file(path)
     if not stat.S_ISREG(path.lstat().st_mode):
@@ -581,13 +583,20 @@ def register_model_file(path: Path, progress: OnProgress | None = None) -> str:
         if progress:
             progress(Progress("verify", path.name, source.tell(), before.st_size))
     fingerprint = _fingerprint(before)
-    if _fingerprint(path.lstat()) != fingerprint:
-        raise ValueError("The model changed while it was being identified")
     private_file.make_dir(_root())
     if progress:
         progress(Progress("install", path.name))
-    _write_record(_root() / "custom-gguf.json", {"path": str(path), "fingerprint": fingerprint,
-                                                 "sha256": digest.hexdigest()})
+
+    def write() -> None:
+        if _fingerprint(path.lstat()) != fingerprint:
+            raise ValueError("The model changed while it was being identified")
+        _write_record(_root() / "custom-gguf.json", {"path": str(path), "fingerprint": fingerprint,
+                                                     "sha256": digest.hexdigest()})
+
+    if commit is None:
+        write()
+    else:
+        commit(write)
     file_id = "gguf-" + digest.hexdigest()
     if model_file_id(path) != file_id:
         raise OSError("Could not record the model's identity")
