@@ -6440,11 +6440,11 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
         tmux.paste(agent.tmux_window, text, lead=lead, server=server,
                    authorize=authorize, **options)
         if confirm and state.get("entered"):
-            end = time.monotonic() + ENTER_TAKEN_WITHIN
-            while not _taken_in(db, agent, state, lambda: (
+            # If Codex is still drawing, let the turn-end hook or queue sweep
+            # confirm this recorded Enter on its next delivery pass.
+            if not _taken_in(db, agent, state, lambda: (
                     drawn[0] and baseline[0] is not _INPUT_UNREAD and _pane_input(agent) == baseline[0])):
-                if time.monotonic() >= end:
-                    raise _PasteBlocked
+                raise _PasteBlocked
             state["stage"] = "submitted"
             record()
     except _PasteBlocked:
@@ -6454,11 +6454,6 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
     if message_id is not None and resume is None:
         db.mark_delivered(message_id)
         db.set_mark(agent.id, "pane-delivery", None)
-
-
-# How long a CLI may take to take in a message after Enter (Provider.confirms_enter)
-# before it is left to a later flush to look at again.
-ENTER_TAKEN_WITHIN = 2.0
 
 
 def _codex_live_dialog(provider, screen: str) -> bool:
@@ -6677,7 +6672,8 @@ def _draft_is_whole(agent: Agent, state: dict) -> bool:
     for text in (lead, lead + state["body"]):
         shown = text.rstrip()
         if "\n" not in text and (draft == shown or _wrapped_length(draft, shown) == len(shown)):
-            return at == (len(rows[last].rstrip()) + len(text) - len(shown), last)
+            line = rows[last].rstrip() + text[len(shown):]
+            return at == (tmux.display_width(line), last)
     return False
 
 

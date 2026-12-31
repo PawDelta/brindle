@@ -61,7 +61,8 @@ class Pane:
             rows = SGR.sub("", self._screen()).splitlines()
             prompt = max(i for i, row in enumerate(rows) if row.startswith("›"))
             space = len(self.draft) - len(self.draft.rstrip(" "))
-            x = 2 + len(self._rows()[-1]) + space - self.back
+            last = self._rows()[-1]
+            x = 2 + len(last) + last.count("界") + space - self.back
             return SimpleNamespace(stdout=f"{x}\t{prompt + len(self._rows()) - 1}\n", returncode=0)
 
     def _wrote(self, what, text):
@@ -144,6 +145,7 @@ def test_an_answered_approval_above_the_composer_holds_nothing_back(db, pane, st
     assert pane.draft == "" and db.message_delivered(message)
 
 
+@pytest.mark.variant("Claude's old transcript question must not block its worker's Enter")
 def test_a_claude_worker_can_receive_an_answer_to_a_transcript_question(db, pane, monkeypatch):
     worker = Agent("w1", db.get_agent("c1").workspace_id, "developer", "claude", "c1", "worker",
                    "idle", "@0", None, time.time())
@@ -188,9 +190,15 @@ def test_a_lead_typed_but_never_recorded_is_finished_once(db, pane, monkeypatch,
 @pytest.mark.parametrize("when", [
     "lead",
     pytest.param("body", marks=pytest.mark.variant("read between the paste and its Enter: the whole notice is left")),
+    pytest.param("wide-body", marks=pytest.mark.variant("a wide character occupies two terminal cells during erase")),
 ])
 def test_a_notice_read_while_it_is_typed_leaves_the_composer_empty(db, pane, when):
-    _notice(db)
+    if when == "wide-body":
+        db.enqueue_held("c1", "Peer update", None)
+        db.enqueue("c1", "Unread mail from 界", None, notice=True)
+        when = "body"
+    else:
+        _notice(db)
     read = []
     pane.after[when] = lambda: read.extend(db.read_held("c1"))
     agents.flush(db, "c1")
