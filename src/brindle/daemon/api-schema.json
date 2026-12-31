@@ -13562,7 +13562,7 @@
     "LocalCurrentJobDTO": {
       "$defs": {
         "LocalSetupJobDTO": {
-          "description": "A background setup or model download; also the payload (``job``) of ``local_models.job`` events.",
+          "description": "A background setup, model download or own-file identification; also the payload (``job``) of\n``local_models.job`` events. ``file_id``: a done identify job's.",
           "properties": {
             "cause": {
               "default": "",
@@ -13586,6 +13586,18 @@
               "default": null,
               "title": "File"
             },
+            "file_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "File Id"
+            },
             "free": {
               "anyOf": [
                 {
@@ -13605,7 +13617,8 @@
             "kind": {
               "enum": [
                 "setup",
-                "download"
+                "download",
+                "identify"
               ],
               "title": "Kind",
               "type": "string"
@@ -13796,6 +13809,18 @@
           ],
           "title": "Assigned"
         },
+        "file_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File Id"
+        },
         "fits": {
           "anyOf": [
             {
@@ -13951,6 +13976,18 @@
                 }
               ],
               "title": "Assigned"
+            },
+            "file_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "File Id"
             },
             "fits": {
               "anyOf": [
@@ -14189,7 +14226,7 @@
           "type": "object"
         },
         "LocalSetupJobDTO": {
-          "description": "A background setup or model download; also the payload (``job``) of ``local_models.job`` events.",
+          "description": "A background setup, model download or own-file identification; also the payload (``job``) of\n``local_models.job`` events. ``file_id``: a done identify job's.",
           "properties": {
             "cause": {
               "default": "",
@@ -14213,6 +14250,18 @@
               "default": null,
               "title": "File"
             },
+            "file_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "File Id"
+            },
             "free": {
               "anyOf": [
                 {
@@ -14232,7 +14281,8 @@
             "kind": {
               "enum": [
                 "setup",
-                "download"
+                "download",
+                "identify"
               ],
               "title": "Kind",
               "type": "string"
@@ -14748,7 +14798,7 @@
       "type": "object"
     },
     "LocalSetupJobDTO": {
-      "description": "A background setup or model download; also the payload (``job``) of ``local_models.job`` events.",
+      "description": "A background setup, model download or own-file identification; also the payload (``job``) of\n``local_models.job`` events. ``file_id``: a done identify job's.",
       "properties": {
         "cause": {
           "default": "",
@@ -14772,6 +14822,18 @@
           "default": null,
           "title": "File"
         },
+        "file_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File Id"
+        },
         "free": {
           "anyOf": [
             {
@@ -14791,7 +14853,8 @@
         "kind": {
           "enum": [
             "setup",
-            "download"
+            "download",
+            "identify"
           ],
           "title": "Kind",
           "type": "string"
@@ -39458,6 +39521,10 @@
     {
       "method": "POST",
       "path": "/v1/local-models/runtime/download"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/local-models/runtime/identify"
     },
     {
       "method": "GET",

@@ -3018,10 +3018,11 @@ class LocalSavedModelsDTO(_DTO):
 
 
 class LocalSetupJobDTO(_DTO):
-    """A background setup or model download; also the payload (``job``) of ``local_models.job`` events."""
+    """A background setup, model download or own-file identification; also the payload (``job``) of
+    ``local_models.job`` events. ``file_id``: a done identify job's."""
     id: str
     model: str
-    kind: Literal["setup", "download"]
+    kind: Literal["setup", "download", "identify"]
     state: Literal["running", "done", "failed"]
     phase: str
     file: str | None = None
@@ -3032,6 +3033,7 @@ class LocalSetupJobDTO(_DTO):
     cause: str = ""
     free: int | None = None
     needed: int | None = None
+    file_id: str | None = None
 
 
 class LocalCurrentJobDTO(_DTO):
@@ -3086,6 +3088,7 @@ class LocalRuntimeModelDTO(_DTO):
     memory: int | None = None
     agents: int | None = None
     refused: str | None = None
+    file_id: str | None = None      # the person's own file, once identified: the id an org admin allows
 
 
 class LocalRuntimeModelsDTO(_DTO):

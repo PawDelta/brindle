@@ -1066,9 +1066,20 @@ def test_policy_keeps_saved_and_downloaded_models_for_removal(tiny, asked, monke
     path.parent.mkdir(parents=True)
     path.write_bytes(payload)
     server = local_models.save_server(SERVER)
-    local_models.save_model(SERVER, "a", ["light"])
+    local_models.save_model(SERVER, "a", ["light", "medium"])
     access = team_policy.Access(org_id="org", allowed_providers=("claude",))
     monkeypatch.setattr(team_policy, "access", lambda root: access)
+    # Refused, it can give a task back but take no new one, nor a new context size.
+    assert refused(local_models.save_model, SERVER, "a", ["light", "heavy"]) == "policy"
+    assert refused(local_models.save_model, SERVER, "a", ["light"], context_tokens=999) == "policy"
+    update, rules = config.update_user, config.user_settings()["routing_rules"]
+    with monkeypatch.context() as edited:     # another edit takes light back just before the save writes
+        edited.setattr(config, "update_user", lambda key, change: (
+            update(key, lambda now: {k: v for k, v in now.items() if k != "light"}), update(key, change)))
+        assert refused(local_models.save_model, SERVER, "a", ["light"]) == "policy"
+    assert "light" not in config.user_settings()["routing_rules"]
+    config.set_user("routing_rules", rules)
+    assert local_models.save_model(SERVER, "a", ["light"]).sizes == ("light",)
     saved, = local_models.saved_models()
     downloaded, = local_models.runtime_models()
     assert saved.refused and downloaded.refused and downloaded.installed
@@ -1125,6 +1136,23 @@ def test_removal_deletes_only_the_confirmed_files(machine, monkeypatch):
     serve._save_started({})
     local_models.remove_downloads(local_models.plan_removal().id)
     assert not path.exists() and not local_models.runtime_status().removable
+
+
+def test_the_identify_job_returns_the_own_files_id_and_the_row_shows_it(repo, machine):
+    weights, adapter = repo / "mine.gguf", repo / "adapter.gguf"
+    weights.write_bytes(b"weights")
+    adapter.write_bytes(b"adapter")
+    local_models.save_runtime_settings({"model_path": str(weights), "lora_path": str(adapter)})
+    adapter.unlink()    # the model can't be launched now, but its file can still be named
+    custom = lambda: next(m for m in local_models.runtime_models() if m.name == runtime.CUSTOM_MODEL)  # noqa: E731
+    assert custom().file_id is None
+    queued, told = [], []
+    job = local_models.start_identify(on_change=told.append, background=queued.append)
+    assert (job.kind, job.state) == ("identify", "running")
+    queued.pop()()
+    expected = "gguf-" + hashlib.sha256(b"weights").hexdigest()
+    assert (local_models.setup_job().state, local_models.setup_job().file_id) == ("done", expected)
+    assert told[-1].file_id == expected and custom().file_id == expected
 
 
 def test_a_removed_custom_model_still_lists_its_tasks_to_take_back(repo, machine):
