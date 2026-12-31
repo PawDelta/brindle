@@ -19,6 +19,8 @@ import { StoreContext } from "../../store/useStore";
 import { useRequestAccess } from "../Library/useRequestAccess";
 import { attachmentDetails, attachmentLabel, attachmentLine, attachmentLink, attachmentTitle } from "./attachmentStyles";
 import { isChatImage } from "./chatFiles";
+import { CodeCard, useNearCode } from "./CodeCard";
+import { CODE_PREVIEW_BYTES } from "./codeHighlight";
 import { LibraryCard } from "./LibraryCard";
 import { ShareLinkedPlan, useChatPeople } from "./people";
 
@@ -40,7 +42,10 @@ const noted = (text: string | undefined, name: string | undefined) =>
 export function hasFileNamesAsBody({ text, files }: ChatPostDTO): boolean {
   if (!text || !files?.length || files.some((file) => !file.name)) return false;
   const names = files.map((file) => file.name).join("\n");
-  return text === names || (text.startsWith(`${names}\n\n(`) && MASKED_NOTE.exec(text)?.index === names.length + 1);
+  if (text === names) return true;
+  // A note that only counts the files marks none of their chips, so the text that says it stays.
+  const note = MASKED_NOTE.exec(text);
+  return text.startsWith(`${names}\n\n(`) && note?.index === names.length + 1 && !/^\d+ of the files$/.test(note[1]);
 }
 
 function ImagePreview({ file, type, name, client }: { file: string; type: string; name: string; client: DaemonClient }) {
@@ -91,16 +96,19 @@ function ImagePreview({ file, type, name, client }: { file: string; type: string
       setOpen(false);
     };
     let link = store.getState().chat.link;
+    let returns = 0;   // times chat came back since this effect began
     let missing = false;
     const unsubscribe = store.subscribe(() => {
       if (!fresh()) return hide();
       const before = link;
       link = store.getState().chat.link;
-      if (missing && link === "live" && before !== "live") void load();
+      if (link !== "live" || before === "live") return;
+      returns++;
+      if (missing) void load();
     });
     fail.current = hide;
     const load = async () => {
-      const asked = link;
+      const asked = returns;
       missing = false;
       try {
         const blob = await client.chatFileBytes(file, account, controller.signal);
@@ -111,7 +119,7 @@ function ImagePreview({ file, type, name, client }: { file: string; type: string
       } catch {
         if (!fresh()) return;
         // Not here yet: read it again when chat is back, which may have been while this read failed.
-        if (asked !== "live" && link === "live") void load();
+        if (asked !== returns && link === "live") void load();
         else {
           missing = true;
           setWaiting(false);
@@ -143,6 +151,55 @@ function ImagePreview({ file, type, name, client }: { file: string; type: string
 function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient }): ReactElement {
   const store = useContext(StoreContext);
   const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
+  const freshAccount = () => !!(store && account && chatAccountFresh(store.getState().chat, account));
+  const current = useSyncExternalStore(store?.subscribe ?? noSubscribe, freshAccount);
+  const row = useRef<HTMLLIElement>(null);
+  const eligible = current && !isChatImage(file.type) && (file.size ?? 0) <= CODE_PREVIEW_BYTES;
+  const near = useNearCode(row, eligible);
+  const [preview, setPreview] = useState<{ client: DaemonClient; name: string; text: string; language: string }>();
+  const name = file.name || "file";
+  const type = file.type;
+  const code = eligible && preview?.client === client && preview.name === name ? preview : undefined;
+  useEffect(() => {
+    if (!near || !account || !store || code) return;
+    const controller = new AbortController();
+    const fresh = () => !controller.signal.aborted && chatAccountFresh(store.getState().chat, account);
+    let link = store.getState().chat.link;
+    let returns = 0;   // times chat came back since this effect began
+    let failed = false;
+    const load = async () => {
+      const asked = returns;
+      failed = false;
+      try {
+        const { attachmentLanguage } = await import("./codeLanguages");
+        const language = attachmentLanguage(name, type);
+        if (language === undefined || !fresh()) return;
+        const blob = await client.chatFileBytes(file.file, account, controller.signal, CODE_PREVIEW_BYTES);
+        if (blob.size > CODE_PREVIEW_BYTES || !fresh()) return;
+        const text = new TextDecoder("utf-8", { fatal: true }).decode(await blob.arrayBuffer());
+        // Text source can have whitespace controls, but binary headers and NULs cannot be source.
+        if (/[\u0000-\u0008\u000e-\u001f\u007f]/.test(text) || !fresh()) return;
+        setPreview({ client, name, text, language });
+      } catch {
+        if (!fresh()) return;
+        if (asked !== returns && link === "live") void load();
+        else failed = true;
+      }
+    };
+    const unsubscribe = store.subscribe(() => {
+      if (!fresh()) return controller.abort();
+      const before = link;
+      link = store.getState().chat.link;
+      if (link !== "live" || before === "live") return;
+      returns++;
+      if (failed) void load();
+    });
+    void load();
+    return () => {
+      controller.abort();
+      unsubscribe();
+    };
+  }, [near, account, store, client, file.file, name, type, code]);
   const cancel = useRef<(() => void) | null>(null);
   useLayoutEffect(() => () => cancel.current?.(), [store, client, file.file]);
   const [busy, setBusy] = useState(false);
@@ -182,21 +239,29 @@ function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient })
     }
   };
   const fileSize = size(file.size);
-  const fileName = file.name || "file";
+  const downloadButton = (label: string, className: string) => (
+    <button type="button" data-action="file-download" data-busy={busy || undefined} disabled={busy}
+      aria-label={`Download ${name}`} className={`${className} disabled:opacity-50`}
+      onClick={download}>{label}</button>
+  );
   return (
-    <li className={attachmentLine} data-testid="chat-file" data-file={file.file}>
-      <span className={attachmentLabel}>{file.type?.startsWith("image/") ? "Image" : "File"}</span>
-      <div className="min-w-0">
-        {file.type && isChatImage(file.type) && <ImagePreview file={file.file} type={file.type} name={fileName} client={client} />}
-        <button type="button" data-action="file-download" data-busy={busy || undefined} disabled={busy}
-          aria-label={`Download ${fileName}`} className={`${attachmentTitle} ${attachmentLink} disabled:opacity-50`}
-          onClick={download}>{fileName}</button>
-        {(fileSize || file.masked) && <p className={attachmentDetails}>
-          {fileSize && <span className="whitespace-nowrap">{fileSize}</span>}
-          {file.masked && <span data-field="masked">{fileSize && " · "}secrets masked</span>}
-        </p>}
+    <li ref={row} className={code ? "min-w-0" : attachmentLine} data-testid="chat-file" data-file={file.file}>
+      {code ? <>
+        <CodeCard text={code.text} name={name} language={code.language} download={downloadButton("Download", "text-xs hover:underline")} />
+        {file.masked && <p className={attachmentDetails} data-field="masked">secrets masked</p>}
         {error && <p role="alert" className={`${attachmentDetails} text-fail`}>{error}</p>}
-      </div>
+      </> : <>
+        <span className={attachmentLabel}>{file.type?.startsWith("image/") ? "Image" : "File"}</span>
+        <div className="min-w-0">
+          {file.type && isChatImage(file.type) && <ImagePreview file={file.file} type={file.type} name={name} client={client} />}
+          {downloadButton(name, `${attachmentTitle} ${attachmentLink}`)}
+          {(fileSize || file.masked) && <p className={attachmentDetails}>
+            {fileSize && <span className="whitespace-nowrap">{fileSize}</span>}
+            {file.masked && <span data-field="masked">{fileSize && " · "}secrets masked</span>}
+          </p>}
+          {error && <p role="alert" className={`${attachmentDetails} text-fail`}>{error}</p>}
+        </div>
+      </>}
     </li>
   );
 }
