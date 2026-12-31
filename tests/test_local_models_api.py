@@ -186,6 +186,7 @@ def test_tells_apart_why_a_server_cannot_be_used_and_whether_it_is_installed(mon
     found = {server.name: (server.code, server.installed) for server in local_models.find_servers()}
     assert found == {"Ollama": (code, False), "llama.cpp": (code, True),
                      "LM Studio": (code, False if sys.platform in ("darwin", "win32") else None)}
+    assert local_models.check_server("http://localhost:8000/v1").code == code
     # A place that can't be looked into says nothing either way.
     monkeypatch.setattr(local_models, "_places", lambda name: [os.path.abspath("locked")])
     stat = os.stat

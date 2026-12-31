@@ -42,6 +42,7 @@ import json
 import math
 import os
 import re
+import ssl
 import selectors
 import subprocess
 import sys
@@ -720,9 +721,7 @@ def _get_json(url: str, headers: Mapping[str, str], timeout: float) -> dict:
     except urllib.error.URLError as exc:
         if loopback and isinstance(exc.reason, ConnectionRefusedError):
             raise _DiscoveryError("connection_refused") from None
-        if isinstance(exc.reason, TimeoutError):
-            raise _DiscoveryError("timeout") from None
-        raise _DiscoveryError("failed") from None
+        raise _DiscoveryError("failed" if isinstance(exc.reason, ssl.SSLError) else "unreachable") from None
     if len(body) > MAX_BYTES:
         raise _DiscoveryError("failed")
     try:
