@@ -98,7 +98,7 @@ def test_personal_entitlement_omits_model_report(report_client, backend, monkeyp
     assert queries == [{"providers": ["codex"]}]
 
 
-@pytest.mark.parametrize("available,ollama,saved_address,unreachable", [
+@pytest.mark.parametrize("available,ollama,saved_address,refused", [
     (True, False, None, False),
     (False, False, None, False),
     pytest.param(False, True, None, False, marks=pytest.mark.variant(
@@ -114,7 +114,7 @@ def test_personal_entitlement_omits_model_report(report_client, backend, monkeyp
 ])
 @pytest.mark.variant("an empty catalog must clear the org's report while an unreadable one must keep it")
 def test_empty_catalog_clears_but_unreadable_catalog_preserves_report(
-    report_client, backend, monkeypatch, available, ollama, saved_address, unreachable,
+    report_client, backend, monkeypatch, available, ollama, saved_address, refused,
 ):
     client, queries = report_client
     monkeypatch.setattr(doctor, "signed_in_providers", lambda: ["codex"])
@@ -126,8 +126,8 @@ def test_empty_catalog_clears_but_unreadable_catalog_preserves_report(
     def discover(request, budget):
         if request.provider == "native":
             if request.base_url == "http://127.0.0.1:11434":
-                if unreachable:
-                    raise ma._DiscoveryError("unreachable")
+                if refused:
+                    raise ma._DiscoveryError("connection_refused")
                 return ma.Catalog(frozenset(), "ollama", authoritative=True)
             return ma.Catalog(frozenset(), "compatible", complete=False)
         if not available:
@@ -140,7 +140,7 @@ def test_empty_catalog_clears_but_unreadable_catalog_preserves_report(
     [query] = queries
     if saved_address:
         assert saved_address not in str(query)
-    if available and not saved_address and not (ollama and unreachable):
+    if available and not saved_address and not (ollama and refused):
         assert json.loads(query["available_models"][0]) == {}
     else:
         assert "available_models" not in query
