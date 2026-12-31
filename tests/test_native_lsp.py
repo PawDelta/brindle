@@ -211,7 +211,7 @@ def test_runner_owns_servers_across_turns(tmp_path, server, patient, monkeypatch
                              parent_id=None, id="w1")
     workspace = SimpleNamespace(path=str(tmp_path), repo_root=str(tmp_path))
     profile = runner.Profile(worker.profile, "", worker.provider, "", permission_mode="plan",
-                             allowed_tools=[], model="test", api="openai", base_url="local")
+                             allowed_tools=[], model="test", api="openai", base_url="http://127.0.0.1:11434/v1")
     pending = [SimpleNamespace(id=1, body="read", sender_id=None), SimpleNamespace(id=2, body="finish", sender_id=None)]
     db = SimpleNamespace(get_agent=lambda _: worker, get_workspace=lambda _: workspace,
                          update_agent=lambda *a, **k: None, set_status=lambda *a: None,
