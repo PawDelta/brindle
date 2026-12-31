@@ -2,7 +2,7 @@
 
 The approved look for emoji in Team chat: every standard emoji, in the logo's tan, coral, lavender and green.
 
-- `original.json`: 46 emoji in the approved original style (faces, skull, objects, animals, food). These win over every other source.
+- `original.json`: 49 emoji in the approved original style (faces, skull, objects, animals, food), including the final 🤐 😬 🥴. These win over every other source. 🥴 has swirl eyes, so 😵‍💫 needs a clearly different drawing.
 - `emoji.mjs`: the first 28 drawn for brindle (48 x 48 SVG), keyed by their Unicode character. They win over the outside sources.
 - `suite.mjs`: the prototype that finds art for the rest of the standard list and recolours it (`recolour`, in OKLCH: lightness is kept, hue and chroma move to the nearest palette colour). It needs the packages below beside it in `node_modules`; `node suite.mjs sheet` writes a sample page and prints coverage.
 
