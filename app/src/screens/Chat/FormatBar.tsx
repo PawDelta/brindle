@@ -1,6 +1,7 @@
 import { ALargeSmall, Bold, Italic, Link, List, ListOrdered, Maximize2, Minimize2, Underline } from "lucide-react";
 import { Fragment, type KeyboardEvent } from "react";
 import { shortcut } from "../../lib/platform";
+import { linkLabel } from "../Knowledge/Markdown";
 
 const BUTTONS = [
   { command: "bold", label: "Bold", key: "b", Icon: Bold },
@@ -86,7 +87,7 @@ const WRAPS = {
   bold: { marks: ["**", "**"], applied: /\*\*([^\n]*?)\*\*|__([^\n]*?)__/g },
   italic: { marks: ["_", "_"], applied: /(?<!\*)\*([^*\n]*)\*(?!\*)|\b_([^_\n]*)_\b|(?<!\w)__(?!\w)/g },
   underline: { marks: ["<u>", "</u>"], applied: /<u>([^\n]*?)<\/u>/gi },
-  link: { marks: ["[", "](https://)"], applied: /\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\((?:[^\s()]|\([^\s()]*\))+\)/g },
+  link: { marks: ["[", "](https://)"], applied: /\[((?:\\[[\]]|[^[\]\\\n]|\\(?![[\]])|\[[^[\]\n]*\])*)\]\((?:[^\s()]|\([^\s()]*\))+\)/g },
 };
 
 export function editChatFormat(text: string, from: number, to: number, command: FormatCommand): ChatFormatEdit {
@@ -145,9 +146,10 @@ function unwrapSelection(text: string, from: number, to: number, command: keyof 
   for (const match of text.matchAll(applied)) {
     const start = match.index;
     const end = start + match[0].length;
-    const inner = match[1] ?? match[2] ?? "";
+    const body = match[1] ?? match[2] ?? "";
+    const inner = command === "link" ? linkLabel(body) : body;
     const bodyStart = start + open.length;
-    const bodyEnd = bodyStart + inner.length;
+    const bodyEnd = bodyStart + body.length;
     if ((from >= start && to <= end && from <= bodyEnd && to >= bodyStart)
       || (command === "link" && from > bodyEnd && to < end)) {
       const offset = (at: number) => start + Math.min(inner.length, Math.max(0, at - bodyStart));
@@ -160,10 +162,10 @@ function wrapSelection(text: string, from: number, to: number, command: keyof ty
   const { marks: [open, close] } = WRAPS[command];
   const picked = text.slice(from, to);
   if (command === "link") {
-    // A label is one line, and its square brackets come in pairs (Markdown.tsx).
+    // A label is one line, and its square brackets come in pairs or after a \ (Markdown.tsx).
     const line = picked.replace(/\s*\n\s*/g, " ");
-    const paired = /^(?:[^[\]]|\[[^[\]]*\])*$/.test(line);
-    const label = (paired ? line : line.replace(/\[/g, "(").replace(/\]/g, ")")) || "link";
+    const paired = /^(?:[^[\]]|\[[^[\]]*\])*$/.test(line) && linkLabel(line) === line;
+    const label = (paired ? line : line.replace(/[[\]]/g, "\\$&")) || "link";
     const address = from + label.length + 3;
     return { from, to, insert: open + label + close, selection: [address, address + "https://".length] };
   }

@@ -35,6 +35,16 @@ it("opens an address with characters the desktop's open_url refuses in their enc
   expect(openExternal).toHaveBeenLastCalledWith("https://example.com/search?q=%7Bname%7D%7Call", undefined);
 });
 
+it.each([
+  ["[https://example.com]", "https://example.com/"],
+  ["[https://example.com/path].", "https://example.com/path"],
+  ["([http://[::1]:8080/a[1]])", "http://[::1]:8080/a[1]"],
+])("links the address alone in %j", (text, href) => {
+  const { container } = render(<ChatProse text={text} />);
+  expect(screen.getByRole("link").getAttribute("href")).toBe(href);
+  expect(container.textContent).toBe(text);
+});
+
 it("reduces live and clipped preview formatting to visible text", () => {
   expect(chatPlainText("…notes](https://example.com) <u>and [the agenda](https://example.com)</u> and [the debrief](https://exa…"))
     .toBe("…notes and the agenda and the debrief…");
@@ -97,7 +107,7 @@ it("consumes the link shortcut in the field with the toolbar closed", () => {
 it.each([
   ["see [draft]", "see [draft]"],
   ["two\nlines", "two lines"],
-  ["1] first", "1) first"],
+  ["1] first", "1] first"],
 ])("links %j so that it shows as a link", (picked, shown) => {
   render(<Draft initial={picked} />);
   const box = screen.getByRole<HTMLTextAreaElement>("textbox");
