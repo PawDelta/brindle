@@ -330,3 +330,26 @@ def test_a_first_enter_taken_during_the_second_keeps_its_record(db, pane, rollou
     monkeypatch.setattr(db, "record_pane_delivery", record)
     agents.flush(db, "c1")
     assert pane.submitted == taken           # never typed a second time
+
+
+@pytest.mark.variant("the process ends between the body's paste and recording it, and the person sends the draft")
+def test_a_body_pasted_but_unrecorded_and_sent_by_hand_is_not_typed_again(db, pane, monkeypatch):  # noqa: F811
+    message = db.enqueue("c1", "next step", None)
+
+    def stop():
+        raise Killed
+
+    pane.after["body"] = stop
+    with monkeypatch.context() as dying:
+        dying.setattr(db, "requeue_claimed", lambda *a: None)
+        with pytest.raises(Killed):
+            agents.flush(db, "c1")
+    sent = pane.draft
+    assert sent == LEAD + "next step"
+    pane.submitted.append(sent)              # the person sends it
+    _person_empties(pane)
+    for f in Path(os.environ["CODEX_HOME"]).rglob("rollout-*"):
+        f.unlink()                           # no rollout to settle it yet
+    _turn_ends(db, sent)
+    agents.flush(db, "c1")
+    assert pane.submitted == [sent] and not db.message_delivered(message)

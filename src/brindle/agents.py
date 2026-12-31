@@ -6213,6 +6213,13 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
     def authorize(write=True):
         entering = confirm and write and state["stage"] == "body"
         before = state.get("entered")    # an earlier attempt's Enter, which may yet go in
+        # The body's writes (load-buffer, paste-buffer): noted before them, so
+        # a process that ends after the paste but before progress("body") leaves
+        # a draft that may be whole, and perhaps sent by hand, never "lead only".
+        body_next = (write and message_id is not None
+                     and (state["stage"] == "lead" or (state["stage"] is None and not state["lead"])))
+        if body_next and not state.get("body_writing"):
+            record(body_writing=True)
         if entering:
             # Before the key itself: a process that ends right after it must
             # not leave a message that may have gone in to be typed again.
@@ -6225,6 +6232,11 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
             if entering:     # stopped before this key: what was known before it stands
                 try:
                     record(entered=bool(before))
+                except _PasteBlocked:
+                    pass
+            if body_next:    # stopped before the body's paste: it never went in
+                try:
+                    record(body_writing=False)
                 except _PasteBlocked:
                     pass
             raise
@@ -6692,7 +6704,8 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
                 return True
             if not _composer_settled(agent):
                 return False  # the person's text and this delivery's are still there: theirs to send or clear
-            if state["stage"] != "lead":
+            # A body whose paste began counts as written: it may have gone in whole.
+            if state["stage"] != "lead" or state.get("body_writing"):
                 # Stopped after the body, and the composer is empty with no
                 # turn running. A prompt carrying it would have acknowledged
                 # it (_acknowledge_submitted: Claude Code, OpenCode; Codex's
@@ -6704,7 +6717,7 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
                 # So is a Codex delivery whose Enter was pressed with no record
                 # that it went in, or whose body was typed with no telling.
                 if (state.get("turn_started") or state.get("entered")
-                        or (provider.confirms_enter and state["stage"] == "body"
+                        or (provider.confirms_enter and (state["stage"] == "body" or state.get("body_writing"))
                             and _recorded_input(db, agent, state) is None)):
                     db.retain_unresolved(row["id"], agent.id)
                 else:
