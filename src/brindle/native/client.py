@@ -177,11 +177,13 @@ class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
     the endpoint's say-so."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        from brindle.native import serve
+
         old = urllib.parse.urlsplit(req.full_url)
         try:
             new = urllib.parse.urlsplit(urllib.parse.urljoin(req.full_url, newurl))
-            same = (old.scheme, (old.hostname or "").lower(), old.port) == \
-                   (new.scheme, (new.hostname or "").lower(), new.port)
+            same = (old.scheme, serve.endpoint_hostname(req.full_url).lower(), old.port) == \
+                   (new.scheme, serve.endpoint_hostname(new.geturl()).lower(), new.port)
         except ValueError:
             same = False
         if not same:
@@ -593,13 +595,17 @@ class Client:
             payload = {k: v for k, v in payload.items() if k != "stream"}
         data = json.dumps(payload).encode("utf-8")
         last: ClientError | None = None
-        url = self.endpoint.url(stream)
         # Defence in depth for air-gap mode: the profile gate at launch is the
         # first line, this refuses an endpoint that still isn't local (a
         # base_url overridden after the gate, or a profile wrongly marked local).
         from brindle import airgap, spawn
         from brindle.native import runner, runtime, serve
 
+        try:
+            url = self.endpoint.url(stream)
+            serve.endpoint_hostname(url)
+        except ValueError:
+            raise ClientError("Invalid model endpoint") from None
         try:
             airgap.guard(url, "model request")
         except airgap.AirGapError as e:

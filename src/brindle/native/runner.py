@@ -241,6 +241,7 @@ def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] |
         headers["Authorization"] = f"Bearer {endpoint.api_key}"
         headers["x-api-key"] = endpoint.api_key
     try:
+        serve.endpoint_hostname(url)
         if serve.is_llama(base):
             response = serve.llama_get("/v1/models", timeout, base_url=base)
         else:
@@ -251,7 +252,7 @@ def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] |
     except urllib.error.HTTPError as e:
         e.close()
         return True, None, f"reachable (HTTP {e.code} from {url}; couldn't list models)"
-    except (urllib.error.URLError, TimeoutError, OSError, CredentialError) as e:
+    except (urllib.error.URLError, TimeoutError, OSError, CredentialError, ValueError) as e:
         return False, None, f"not reachable: {getattr(e, 'reason', e)}"
     try:
         data = json.loads(body)
@@ -325,10 +326,13 @@ def ollama_kind(endpoint: Endpoint, timeout: float) -> bool | None:
     import urllib.error
     import urllib.request
 
+    from brindle.native import serve
+
     host = _host(endpoint)
-    if host.endswith(":11434"):
-        return True
     try:
+        serve.endpoint_hostname(host)
+        if host.endswith(":11434"):
+            return True
         with urllib.request.urlopen(host + "/api/version", timeout=timeout) as resp:
             body = json.loads(resp.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as e:

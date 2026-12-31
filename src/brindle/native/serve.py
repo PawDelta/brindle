@@ -181,7 +181,12 @@ def endpoint_hostname(base_url: str) -> str:
         name, _ = url.hostname, url.port
     except ValueError:
         raise ValueError("Invalid model endpoint") from None
-    if not name or url.scheme not in ("http", "https"):
+    authority = url.netloc.rpartition("@")[2]
+    # urllib unquotes the authority and the socket layer applies IDNA.
+    # A bracketed IPv6 literal can carry a percent-delimited scope ID.
+    scoped_ipv6 = authority.startswith("[") and name and ":" in name
+    if (not name or url.scheme not in ("http", "https") or not authority.isascii()
+            or ("%" in authority and not scoped_ipv6)):
         raise ValueError("Invalid model endpoint")
     return name
 
@@ -206,10 +211,11 @@ def _host(base_url: str) -> str:
 
 def is_llama(base_url: str) -> bool:
     """Whether the URL selects the reserved loopback runtime."""
+    if not is_local(base_url):
+        return False
     try:
         url = urlparse(base_url)
-        return (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1", "0.0.0.0")
-                and url.port in runtime.MODEL_PORTS.values() and url.username is None
+        return (url.scheme == "http" and url.port in runtime.MODEL_PORTS.values() and url.username is None
                 and url.path.rstrip("/") in ("", "/v1") and not (url.query or url.fragment))
     except ValueError:
         return False
