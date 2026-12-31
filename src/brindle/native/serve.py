@@ -80,6 +80,7 @@ class LaunchDenied(ValueError):
 
 NOTICE_SECONDS = 2 * 3600
 NOTICE_BYTES = 4 * 1024**3
+MODEL_VERIFY_EVERY = 3 * 3600
 
 
 def log_path() -> Path:
@@ -152,7 +153,7 @@ def record_started(host: str, pid: int) -> None:
 
 
 def _record_started(host: str, pid: int, *, memory: int | None = None, alias: str | None = None,
-                    identified: bool = False) -> None:
+                    identified: bool = False, digest_grant: dict | None = None) -> None:
     """``identified``: raise OSError, recording nothing, when the process can't be told."""
     from brindle import procs
 
@@ -164,7 +165,10 @@ def _record_started(host: str, pid: int, *, memory: int | None = None, alias: st
         raise OSError("could not identify the llama-server just started")
     records = _records()
     records[host] = (pid, birth)
-    _save_started(records, launch=(host, {"memory": memory, "alias": alias, "at": time.time()}))
+    launch = {"memory": memory, "alias": alias, "at": time.time()}
+    if digest_grant is not None:
+        launch["digest_grant"] = digest_grant
+    _save_started(records, launch=(host, launch))
 
 
 def is_local(base_url: str) -> bool:
@@ -420,8 +424,8 @@ def llama_server_present(host: str, answered: bool) -> bool:
     return answered or bool(prior and prior[1] and procs.birth_of(prior[0], steady=True) == prior[1])
 
 
-def _launch_policy(repo_root: str | None, model: str, profiles: list[str], choice: runtime.Selection) -> None:
-    """Recheck the person's runtime setting and current org policy at admission."""
+def _launch_policy(repo_root: str | None, model: str, profiles: list[str], choice: runtime.Selection) -> bool:
+    """Recheck settings and policy at admission. Return whether it needed a digest grant."""
     from brindle import config
     from brindle.pro import team_policy
 
@@ -435,6 +439,8 @@ def _launch_policy(repo_root: str | None, model: str, profiles: list[str], choic
     if not any(access.allows_native(profile, team_policy.LOCAL_RUNTIME, model, choice.file_id)
                for profile in checked_profiles):
         raise LaunchDenied("policy", access.native_denial(team_policy.LOCAL_RUNTIME, model, choice.file_id))
+    return bool(choice.file_id) and not any(
+        access.allows_native(profile, team_policy.LOCAL_RUNTIME, model) for profile in checked_profiles)
 
 
 def start_llama(server: Server, *, context_tokens: int, parallel: int,
@@ -464,6 +470,9 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
         if served is False:
             raise ValueError(f"the running llama-server does not serve the selected configuration for {model}")
         if llama_server_present(host, answered):
+            entry = _record_data().get(host)
+            if isinstance(entry, dict) and entry.get("verification_failed"):
+                raise LaunchDenied("policy", "The running model failed its file identity check")
             if runtime.selection(model) != choice:
                 raise ValueError("the local runtime selection changed during the server check")
             if served is not True and choice.alias != model:
@@ -477,10 +486,14 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
             raise ValueError(f"the verified llama-server or model {model} is missing")
         key_path = _llama_key_path()
 
+        digest_grant = None
+
         def launch_guard() -> None:
-            _launch_policy(repo_root, model, server.profiles, choice)
+            nonlocal digest_grant
+            required = _launch_policy(repo_root, model, server.profiles, choice)
             if runtime.selection(model) != choice:
                 raise LaunchDenied("changed", "the local runtime selection changed before launch")
+            digest_grant = {"path": str(choice.weights), "id": choice.file_id} if required else None
 
         launch_guard()
         key_path.parent.mkdir(parents=True, exist_ok=True)
@@ -503,7 +516,7 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
         )
         try:
             _record_started(host, proc.pid, memory=choice.size + context * CONTEXT_BYTES_PER_TOKEN,
-                            alias=choice.alias, identified=True)
+                            alias=choice.alias, identified=True, digest_grant=digest_grant)
         except OSError:
             proc.terminate()
             raise
@@ -956,23 +969,92 @@ def stop_llama(db, host: str, grace: float = 5.0) -> str:
     with filelock.locked(_server_lock(), blocking=False):
         if host not in _records(strict=True):
             return "not_running"
-        private_file.make_dir(llama_setup_lock().parent)
-        with filelock.locked(llama_setup_lock(), blocking=False), ExitStack() as locks:
-            stopped = _stop_unused(db, grace, locks, only={host}, setup_locked=True, asked=True)
+        stopped = _stop_llama_locked(db, host, grace)
         if host in _records(strict=True):
             return "in_use" if host in hosts_in_use(db) else "unknown"
         # No line: its process had already ended.
         return "stopped" if stopped else "not_running"
 
 
+def _stop_llama_locked(db, host: str, grace: float = 5.0, *, invalid: bool = False) -> list[str]:
+    private_file.make_dir(llama_setup_lock().parent)
+    with filelock.locked(llama_setup_lock(), blocking=False), ExitStack() as locks:
+        return _stop_unused(db, grace, locks, only={host}, setup_locked=True, asked=True, invalid=invalid)
+
+
+class ModelVerification:
+    """One daemon watch's checks of the digest grant used to start the custom server."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.checked_at = None
+        self.checked = None
+
+    def sweep(self) -> None:
+        from brindle import procs
+
+        host = _host(llama_base_url(runtime.CUSTOM_MODEL))
+        entry = _record_data().get(host)
+        grant = entry.get("digest_grant") if isinstance(entry, dict) else None
+        if not isinstance(grant, dict):
+            self.checked = self.checked_at = None
+            return
+        path_value, file_id = grant.get("path"), grant.get("id")
+        if not isinstance(path_value, str) or not Path(path_value).is_absolute():
+            return
+        if not isinstance(file_id, str) or not re.fullmatch(r"gguf-[0-9a-f]{64}", file_id):
+            return
+        path = Path(path_value)
+        fingerprint = runtime.model_fingerprint(path)
+        pid, birth = _records(data={host: entry}).get(host, (None, None))
+        if birth is None or pid is None:
+            return
+        now = self.clock()
+        check = (pid, birth, path, file_id, fingerprint)
+        failed = entry.get("verification_failed") is True
+        if (not failed and self.checked == check and self.checked_at is not None
+                and now - self.checked_at < MODEL_VERIFY_EVERY):
+            return
+        if procs.birth_of(pid, steady=True) != birth:
+            return
+        if not failed:
+            digest = None
+            if fingerprint is not None:
+                try:
+                    with runtime.model_hash_priority():
+                        digest, opened = runtime._hash_model_file(path)
+                except (OSError, ValueError):
+                    pass  # A stable file that could not be read loses its identity.
+                else:
+                    if opened != fingerprint:
+                        return
+            failed = digest is None or "gguf-" + digest != file_id
+        with filelock.locked(_server_lock(), blocking=False):
+            data = _record_data(strict=True)
+            records = _records(strict=True, data=data)
+            current = data.get(host, {})
+            if (records.get(host) != (pid, birth) or not isinstance(current, dict)
+                    or current.get("digest_grant") != grant or procs.birth_of(pid, steady=True) != birth):
+                return
+            if not current.get("verification_failed"):
+                if not runtime.reconcile_model_identity(path, fingerprint, digest):
+                    return
+                if not failed:
+                    self.checked, self.checked_at = check, self.clock()
+                    return
+                _save_started(records, launch=(host, {"verification_failed": True}))
+            # A revoked file admission applies even to a server with active clients.
+            _stop_llama_locked(None, host, invalid=True)
+
+
 def _stop_unused(db, grace: float, locks: ExitStack, *, only: set[str] | None = None,
-                 setup_locked: bool = False, asked: bool = False) -> list[str]:
+                 setup_locked: bool = False, asked: bool = False, invalid: bool = False) -> list[str]:
     from brindle import procs
 
     records = _records()
     if not records:
         return []
-    in_use = hosts_in_use(db)
+    in_use = set() if invalid else hosts_in_use(db)
     unknown = (OSError, subprocess.SubprocessError, HostsUnknown)
     lines = []
     for host, (pid, birth) in list(records.items()):
@@ -997,7 +1079,7 @@ def _stop_unused(db, grace: float, locks: ExitStack, *, only: set[str] | None = 
                     except BlockingIOError:
                         continue
                     setup_locked = True
-                if host in hosts_in_use(db):
+                if not invalid and host in hosts_in_use(db):
                     continue
         except unknown:
             continue     # can't be told: keep the record for the next sweep
@@ -1010,7 +1092,8 @@ def _stop_unused(db, grace: float, locks: ExitStack, *, only: set[str] | None = 
                 if stopped:
                     name = "llama-server" if llama else "ollama serve"
                     lines.append(f"stopped {name} at {host} (pid {pid}): "
-                                 + ("asked to" if asked else "no brindle session uses it"))
+                                 + ("model identity failed verification" if invalid else
+                                    "asked to" if asked else "no brindle session uses it"))
                 if llama and procs.alive(pid) and procs.birth_of(pid, steady=True) in (birth, None):
                     continue
             except unknown:
