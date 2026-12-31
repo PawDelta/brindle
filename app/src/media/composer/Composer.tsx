@@ -11,6 +11,7 @@ import { EmailPreview } from "../email/EmailPreview";
 import { canCancelEmail, type EmailAccount, type EmailAudiences, type EmailDecision, type EmailDraft } from "../email/types";
 import { ImageIcon } from "../icons";
 import { button, PREVIEWED } from "../parts";
+import { useTimeFormat } from "../../lib/timeFormat";
 import { formatTime } from "../timeFormat";
 import { PLATFORM_NAMES, type Platform } from "../types";
 import { AskBox, ChangeBar, ChangePanel, LeavePrompt, MediaPicker, MoreMenu, StatusLine, TOOL, Toolbar, WhenBar, measure, whenLabel, whenSummary, type MenuActions } from "./chrome";
@@ -143,6 +144,7 @@ const emailSourceOf = (doc: PostDoc) => JSON.stringify([
 ]);
 
 export function Composer(props: ComposerProps) {
+  useTimeFormat();
   const { client, accounts, brand, mode, backLabel, readOnly, savedStatus = "draft", onSave, onPrimary, skipLabel, onSkip, canChange = true, menu, extra, placeholder, canAttach: mayAttach = true, measureMedia = measure } = props;
   const table = useNetworkRules(client);
   const [doc, setDoc] = useState<PostDoc>(props.doc);
@@ -165,7 +167,7 @@ export function Composer(props: ComposerProps) {
   const [leaving, setLeaving] = useState<((go: boolean) => void) | null>(null);
   const [saving, setSaving] = useState<"idle" | "saving" | "failed">("idle");
   const [saveError, setSaveError] = useState("");
-  const [savedAt, setSavedAt] = useState("");
+  const [savedAt, setSavedAt] = useState<Date>();
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
   const [email, setEmail] = useState(props.email);
@@ -301,7 +303,7 @@ export function Composer(props: ComposerProps) {
       if (kept && currentEmail && kept.id === currentEmail.id && kept.revision > currentEmail.revision) adoptEmail(kept);
       baselineRef.current = d;
       setBaseline(d);
-      setSavedAt(formatTime(new Date()));
+      setSavedAt(new Date());
       setSaving("idle");
       return true;
     } catch (error) {
@@ -637,7 +639,7 @@ export function Composer(props: ComposerProps) {
     // Delete waits for any save still out, so it finds the post that save made
     onDelete: menu?.onDelete ? () => { void enqueue(async () => { await menu.onDelete?.(); }); } : undefined,
   };
-  const saveNote = saving === "failed" ? saveError : saving === "saving" ? "Saving" : savedAt ? `Saved ${savedAt}` : "";
+  const saveNote = saving === "failed" ? saveError : saving === "saving" ? "Saving" : savedAt ? `Saved ${formatTime(savedAt)}` : "";
   /* A draft started to go with a picture or video asks for it when the preview has no slot. */
   const wanted = (doc.wants === "image" || doc.wants === "video") &&
     (rules.need === "none" || rules.need === "optional") && mine.length === 0 ? doc.wants : undefined;

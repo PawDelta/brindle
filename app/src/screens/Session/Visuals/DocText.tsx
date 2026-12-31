@@ -6,7 +6,7 @@
    anchor underlined, a suggestion's change shown as struck and inserted text. */
 
 import { Fragment, memo, useContext, type ReactNode } from "react";
-import { BULLET, FENCE, HEADING, INLINE, NUMBERED, RULE, TABLE_SEP } from "../../Knowledge/Markdown";
+import { BULLET, FENCE, HEADING, INLINE, NUMBERED, RULE, TABLE_SEP, closesFence } from "../../Knowledge/Markdown";
 import { visualLink } from "./client";
 import { VISUAL_LINK, VisualLinkContext } from "./link";
 
@@ -343,7 +343,7 @@ export const DocText = memo(function DocText({ body, marks = [], layout, approve
     const fence = FENCE.exec(line);
     if (fence) {
       const code: number[] = [];
-      for (i++; i < lines.length && !text(i).trim().startsWith(fence[1]); i++) code.push(i);
+      for (i++; i < lines.length && !closesFence(text(i), fence[1]); i++) code.push(i);
       i++;
       const k = key();
       put((leaf) =>

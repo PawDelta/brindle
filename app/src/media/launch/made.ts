@@ -1,3 +1,4 @@
+import { formatTime } from "../../lib/timeFormat";
 import type { MarkKind } from "../parts";
 
 /* Launches the person makes, as the engine holds them (brindle.media.made_launches). */
@@ -119,12 +120,12 @@ export function fieldsOf(launch: MadeLaunch | ReadBack): LaunchFields {
   };
 }
 
-/* "Thu 17", "09:00": a post's day, or its time on the launch day itself. */
+/* "Thu 17", "9:00 AM": a post's day, or its time on the launch day itself. */
 export function whenLabel(post: MadePost, launchAt: string): string {
   const at = new Date(post.at);
   const day = new Date(launchAt);
   if (at.toDateString() === day.toDateString()) {
-    return at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+    return formatTime(at);
   }
   return `${at.toLocaleDateString("en-GB", { weekday: "short" })} ${at.getDate()}`;
 }
@@ -136,6 +137,6 @@ export function shortDay(iso: string): string {
 
 export function holdLine(launch: Pick<MadeLaunch, "hold" | "pageUrl" | "holdUntil">): string {
   if (launch.hold === "page") return `${(launch.pageUrl ?? "").replace(/^https?:\/\//, "")} is live`;
-  if (launch.hold === "time") return launch.holdUntil ? `${shortDay(launch.holdUntil)}, ${new Date(launch.holdUntil).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}` : "a time";
+  if (launch.hold === "time") return launch.holdUntil ? `${shortDay(launch.holdUntil)}, ${formatTime(new Date(launch.holdUntil))}` : "a time";
   return "";
 }

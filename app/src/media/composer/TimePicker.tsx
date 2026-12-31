@@ -1,27 +1,34 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
 import { ClockIcon } from "../../components/icons";
+import { useTimeFormat } from "../../lib/timeFormat";
 import { button } from "../parts";
 import { clock, clockTime, formatTime } from "../timeFormat";
 import { useDismiss } from "../useDismiss";
 
-const { locale, hour12: twelveHour, hourCycle } = clock.resolvedOptions();
-const part = (hour: number, type: Intl.DateTimeFormatPartTypes) =>
-  clock.formatToParts(clockTime(hour)).find((entry) => entry.type === type)?.value ?? "";
-const periods = [part(0, "dayPeriod"), part(12, "dayPeriod")];
-const periodMarkers = [[periods[0], "am"], [periods[1], "pm"], ["am", "am"], ["pm", "pm"]] as const;
-const sample = clock.formatToParts(clockTime(14, 37));
-const separator = sample.slice(sample.findIndex((entry) => entry.type === "hour") + 1,
-  sample.findIndex((entry) => entry.type === "minute")).map((entry) => entry.value).join("");
-const hours = Array.from({ length: twelveHour ? 12 : 24 }, (_, index) =>
-  part(twelveHour ? (index + 1) % 12 : index, "hour"));
-const minutes = Array.from({ length: 60 }, (_, minute) =>
-  minute.toLocaleString(locale, { minimumIntegerDigits: 2, useGrouping: false }));
-const digits = Array.from({ length: 10 }, (_, digit) => digit.toLocaleString(locale));
+/* What the picker shows and reads for one clock (../timeFormat). */
+function partsOf(clock: Intl.DateTimeFormat) {
+  const { locale, hour12: twelveHour, hourCycle } = clock.resolvedOptions();
+  const part = (hour: number, type: Intl.DateTimeFormatPartTypes) =>
+    clock.formatToParts(clockTime(hour)).find((entry) => entry.type === type)?.value ?? "";
+  const periods = [part(0, "dayPeriod"), part(12, "dayPeriod")];
+  const sample = clock.formatToParts(clockTime(14, 37));
+  return {
+    locale, twelveHour, hourCycle, periods,
+    periodMarkers: [[periods[0], "am"], [periods[1], "pm"], ["am", "am"], ["pm", "pm"]] as const,
+    separator: sample.slice(sample.findIndex((entry) => entry.type === "hour") + 1,
+      sample.findIndex((entry) => entry.type === "minute")).map((entry) => entry.value).join(""),
+    hours: Array.from({ length: twelveHour ? 12 : 24 }, (_, index) =>
+      part(twelveHour ? (index + 1) % 12 : index, "hour")),
+    minutes: Array.from({ length: 60 }, (_, minute) =>
+      minute.toLocaleString(locale, { minimumIntegerDigits: 2, useGrouping: false })),
+    digits: Array.from({ length: 10 }, (_, digit) => digit.toLocaleString(locale)),
+  };
+}
 const pad = (value: number) => String(value).padStart(2, "0");
 const pack = (hour: number, minute: number) => `${pad(hour)}:${pad(minute)}`;
 
-function parseTime(text: string) {
+function parseTime(text: string, { locale, digits, periodMarkers, separator, hourCycle }: ReturnType<typeof partsOf>) {
   let normalized = text.trim().toLocaleLowerCase(locale);
   digits.forEach((digit, number) => { normalized = normalized.replaceAll(digit, String(number)); });
   for (const [period, suffix] of periodMarkers) {
@@ -111,7 +118,11 @@ export function TimePicker({ label, value, onChange, disabled, className, pill }
   const input = useRef<HTMLInputElement>(null);
   const id = useId();
   const open = editing && !disabled;
-  const candidate = typed?.trim() ? parseTime(typed) : picked;
+  useTimeFormat();
+  const current = clock();
+  const parts = useMemo(() => partsOf(current), [current]);
+  const { twelveHour, periods, hours, minutes } = parts;
+  const candidate = typed?.trim() ? parseTime(typed, parts) : picked;
   const selected = candidate ?? picked ?? (value || "09:00");
   const [hour, minute] = selected.split(":").map(Number);
   const shown = value ? formatTime(value) : "Pick a time";

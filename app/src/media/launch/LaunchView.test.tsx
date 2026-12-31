@@ -1,9 +1,13 @@
 import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setTimeFormat } from "../../lib/timeFormat";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { ConnectedHeldLaunches } from "./ConnectedViews";
 
-beforeEach(() => vi.useFakeTimers());
+beforeEach(() => {
+  setTimeFormat("24-hour");
+  vi.useFakeTimers();
+});
 afterEach(() => {
   cleanup();
   vi.useRealTimers();

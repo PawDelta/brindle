@@ -17,7 +17,7 @@ from test_routes_chat import ME, link_repo, signed_in, synced
 
 from brindle import bus, chat_cache, chat_verbs, permissions, plan_outbox
 from brindle.daemon import events, holds
-from brindle.daemon.routes_chat import CHAT_ROUTES
+from brindle.daemon.routes_chat import CHAT_ROUTES, masked_note
 from brindle.db import DB, Agent, Workspace
 from brindle.pro import analysis_docs, chat_link, session_log
 from brindle.service import inbox
@@ -215,6 +215,14 @@ def test_a_persons_message_says_which_of_its_files_were_masked_also_once_the_fil
     assert all(SECRET not in data.decode() for data in api.uploads.values())     # masked before upload
     assert sent["text"].startswith("the env")
     assert "env.txt" in sent["text"] and "notes.txt" not in sent["text"]
+
+
+@pytest.mark.variant("names that do not fit give way to their number; the same lines with a short list never refused the message")
+def test_a_message_with_too_many_masked_files_to_name_says_how_many():
+    names = [f"{n:03}".ljust(156, "x") + ".txt" for n in range(102)]
+    body, _, note = masked_note("102 files", names).partition("\n\n")
+    assert body == "102 files"
+    assert "102" in note and names[0] not in note
 
 
 def test_staged_attachment_changed_before_delivery_refuses_the_post(db, monkeypatch):

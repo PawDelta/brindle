@@ -2589,7 +2589,7 @@ export class DaemonClient {
   }
 
   /* A file a message carries, by its server id, as bytes (kept on this machine once fetched). */
-  async chatFileBytes(file: string, account?: ChatAccount, signal?: AbortSignal): Promise<Blob> {
+  async chatFileBytes(file: string, account?: ChatAccount, signal?: AbortSignal, maxBytes?: number): Promise<Blob> {
     let response: Response;
     try {
       response = await this.fetchImpl(this.url(`/chat/files/${encodeURIComponent(file)}`, expectedAccount(account)), {
@@ -2602,7 +2602,26 @@ export class DaemonClient {
       const got = (await response.json().catch(() => undefined)) as { error?: { code?: string; message?: string } } | undefined;
       throw new DaemonError(got?.error?.code ?? "http", got?.error?.message ?? response.statusText, response.status);
     }
-    return response.blob();
+    if (maxBytes === undefined) return response.blob();
+    if (Number(response.headers.get("content-length")) > maxBytes || !response.body) {
+      await response.body?.cancel();
+      throw new Error("File preview unavailable");
+    }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return new Blob(chunks);
+        size += value.byteLength;
+        if (size > maxBytes) throw new Error("File preview unavailable");
+        chunks.push(new Uint8Array(value));
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
   }
 
   /* Ask a teammate (UC-48): a request to take Library plan `doc`, sent to `to` (a sub) in conversation `conv`. */
