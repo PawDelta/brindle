@@ -12,7 +12,7 @@ import { chatPrefs, subscribeInboxAttention, waitingCount } from "../../store/ap
 import type { ChatHere, ChatPostDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import type { AppStore } from "../../store/store";
-import { chatPlainText } from "../Knowledge/Markdown";
+import { chatPreview } from "../Chat/chatPreview";
 import { describeItem, isPlan, isShelfOnly, itemKey, kindLabel, prDecision } from "./items";
 import { activeRows, chatNotifies, chatPaused, partOf, type ChatPrefs } from "./queue";
 
@@ -418,7 +418,7 @@ function describe(item: InboxItemDTO, messageLimit = Infinity): string {
     const c = item.chat;
     const who = c.sender?.handle ? `@${c.sender.handle}` : c.sender?.kind === "brindle" ? "brindle" : "";
     const where = c.conv_name ? `#${c.conv_name}` : "";
-    return [[who, where].filter(Boolean).join(" in "), chatPlainText(item.excerpt || item.reason).slice(0, messageLimit)].filter(Boolean).join(": ");
+    return [[who, where].filter(Boolean).join(" in "), chatPreview(item.excerpt || item.reason).text.slice(0, messageLimit)].filter(Boolean).join(": ");
   }
   const who = item.agent_id ? `${item.agent_id}: ` : "";
   if (item.kind === "review_requested") return `${who}${item.detail || describeItem(item)}`;

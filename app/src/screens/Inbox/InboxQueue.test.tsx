@@ -1122,12 +1122,12 @@ describe("the Inbox queue", () => {
       kind, reason: "said", inbox_group: group, item_key: key, read: false, excerpt: "the cache is warm",
       chat: { key, org: "o_acme", conv: "c_general", conv_name: "general", seq: 4, sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person", ...fields },
     });
-    const mentionItem = { ...chat("chat_mention", "chat:c_general:4"), excerpt: "@sam, look at sam@example.org" };
+    const mentionItem = { ...chat("chat_mention", "chat:c_general:4"), excerpt: "@sam, **look**:\n~~~\n**kept**\n~~~" };
     const dmItem = chat("chat_direct", "chat-dm:c_dm", { conv: "c_dm", conv_name: null });
     const shownItems = [
       chat("chat_thread_reply", "chat-thread:c_general:2", { root: 2, thread_seq: 3 }),
       chat("chat_answer", "chat:c_general:6", { seq: 6 }),
-      { ...chat("chat_told", "chat:c_general:7", { seq: 7 }), excerpt: "@sam, look at sam@example.org" },
+      { ...chat("chat_told", "chat:c_general:7", { seq: 7 }), excerpt: "@sam, look at sam@example.org and `@code`" },
       chat("chat_question", "chat:c_general:8", { seq: 8, waiting: true }, "needs_you"),
       chat("chat_work_request", "chat-req:r_9", { waiting: true, request: "r_9", sender: { kind: "agent", sub: "a_1", handle: "planner-bot" }, sender_kind: "agent" }, "needs_you"),
       chat("permission", "chat-perm:s_1:p_2", { waiting: true, session: "s_1", id: "p_2", sender: { kind: "supervisor", sub: "u_me" }, sender_kind: "own_supervisor" }, "needs_you"),
@@ -1150,6 +1150,7 @@ describe("the Inbox queue", () => {
     expect(notify.mock.calls.map(([, , link]) => link)).toEqual([
       "brindle://chat/o_acme/c_general?seq=4", "brindle://chat/o_acme/c_dm?seq=4",
     ]);
+    expect(notify.mock.calls[0][1]).toMatch(/@sam, look:\s+\*\*kept\*\*/);   // code keeps its own characters
     expect(counts.at(-1)).toBe(items.length);
     expect(document.querySelectorAll("[data-testid=chat-row]")).toHaveLength(shownItems.length);
     const chatRow = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="chat-row"][data-kind="${kind}"]`)!;

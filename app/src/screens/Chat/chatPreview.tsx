@@ -19,7 +19,7 @@ export function chatPreview(source: string) {
 
   return {
     text,
-    render(renderPlain?: (text: string) => ReactNode, shown = text, from = 0) {
+    render(renderPlain?: (text: string, code?: boolean) => ReactNode, shown = text, from = 0) {
       let offset = 0;
       // A shortened Inbox title is a prefix of the trimmed excerpt, with a final ellipsis.
       const clipped = !text.startsWith(shown, from);
@@ -29,7 +29,7 @@ export function chatPreview(source: string) {
         offset += part.text.length;
         if (offset <= from || start >= end) return null;
         const value = part.text.slice(Math.max(0, from - start), end - start);
-        return <Fragment key={index}>{part.code ? renderPlain?.(value) ?? value : <EmojiText text={value} renderPlain={renderPlain} />}</Fragment>;
+        return <Fragment key={index}>{part.code ? renderPlain?.(value, true) ?? value : <EmojiText text={value} renderPlain={renderPlain} />}</Fragment>;
       })}{clipped && "…"}</>;
     },
   };
