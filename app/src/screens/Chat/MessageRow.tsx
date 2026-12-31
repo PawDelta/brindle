@@ -138,23 +138,27 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
   const [editing, setEditing] = useState<string | null>(null);
   const [editExpanded, setEditExpanded] = useState(false);
   const editField = useRef<HTMLTextAreaElement>(null);
+  const openingScrollTop = useRef<number | undefined>(undefined);
   const editOpen = editing !== null;
-  // Place the caret at the end once when the field opens.
-  useLayoutEffect(() => {
-    const el = editField.current;
-    if (editOpen && el) el.setSelectionRange(el.value.length, el.value.length);
-  }, [editOpen]);
   useLayoutEffect(() => {
     const el = editField.current;
     if (!el || !editExpanded) return;
     const log = el.closest<HTMLElement>('[role="log"]');
-    const scrollTop = log?.scrollTop ?? 0;
+    const scrollTop = openingScrollTop.current ?? log?.scrollTop ?? 0;
+    openingScrollTop.current = undefined;
     // Measuring at the natural height can briefly shrink the log and clamp its scroll offset.
     el.style.height = "auto";
     const { scrollHeight, offsetHeight, clientHeight } = el;
     if (scrollHeight) el.style.height = `${scrollHeight + offsetHeight - clientHeight}px`;
     if (log && log.scrollTop !== scrollTop) log.scrollTop = scrollTop;
   }, [editing, editExpanded]);
+  // Focus the fitted field without moving the log, and place the caret at its end.
+  useLayoutEffect(() => {
+    const el = editField.current;
+    if (!editOpen || !el) return;
+    el.focus({ preventScroll: editExpanded });
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [editOpen, editExpanded]);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -204,7 +208,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
         act(() => onEdit(text), () => setEditing(null));
       }}>
         <textarea className={`${field} ${editExpanded ? "min-h-[min(170px,48vh)] max-h-[48vh] overflow-y-auto" : "min-h-16"}`}
-          aria-label="Edit message" value={editing} autoFocus ref={editField}
+          aria-label="Edit message" value={editing} ref={editField}
           onChange={(e) => setEditing(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape") { e.stopPropagation(); setEditing(null); return; }
@@ -246,9 +250,11 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
   const actions = !message.deleted && editing === null && (reply || edit || remove) && (
     <div className={`absolute right-0 -top-3.5 z-10 flex max-w-full flex-wrap items-center gap-1 rounded-ctl border border-line-strong bg-surface p-[3px] text-xs shadow-md ${confirming ? "" : "pointer-events-none opacity-0 group-hover/message:pointer-events-auto group-hover/message:opacity-100 group-focus-within/message:pointer-events-auto group-focus-within/message:opacity-100"}`}>
       {reply && <button type="button" data-thread-trigger className={`${quiet} min-h-5 px-1.5 py-0.5 text-xs`} onClick={(e) => reply(e.currentTarget)}>Reply</button>}
-      {edit && <button type="button" className={`${quiet} min-h-5 px-1.5 py-0.5 text-xs`} onClick={() => {
+      {edit && <button type="button" className={`${quiet} min-h-5 px-1.5 py-0.5 text-xs`} onClick={(e) => {
         const text = message.text ?? "";
-        setEditExpanded(/\n[^\S\n]*\n/.test(text));
+        const expanded = /\n[^\S\n]*\n/.test(text);
+        openingScrollTop.current = expanded ? e.currentTarget.closest('[role="log"]')?.scrollTop : undefined;
+        setEditExpanded(expanded);
         setEditing(text);
       }}>Edit</button>}
       {remove && <>
