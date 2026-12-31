@@ -43,6 +43,13 @@ def test_contract(policy, check):
     assert allowed is check["allowed"]
 
 
+@pytest.mark.parametrize("case", rows([(c,) for c in CONTRACT["older_engine"]["cases"]], lambda c: c["why"]))
+def test_only_new_slugs_refuse_native_on_a_provider_only_check(case):
+    # What an older engine does, and what every path that still asks refusal("native")
+    # (without a kind) must keep doing: deny by default.
+    assert org(case).allows("native") is case["native_allowed"]
+
+
 # ── identifying the person's own GGUF ───────────────────────────────────────
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The runtime only installs on macOS arm64")
@@ -80,6 +87,10 @@ def test_registered_gguf_is_named_by_its_digest_until_the_file_changes(tmp_path,
     pytest.param("replaced-server", marks=pytest.mark.variant("an old hash result cannot stop a newer launch")),
     pytest.param("tightened-client", marks=pytest.mark.variant("requests can reuse a server after a catch-all is removed")),
     pytest.param("tightened-reuse", marks=pytest.mark.variant("explicit setup can reuse a server after policy changes")),
+    pytest.param("tightened-setup", marks=pytest.mark.variant("setup's already-serving path enrolls before any request")),
+    pytest.param("tightened-setup-busy", marks=pytest.mark.variant("setup cannot succeed when enrollment is blocked")),
+    pytest.param("tightened-setup-cancelled", marks=pytest.mark.variant("cancelling at launch leaves enrollment pending")),
+    pytest.param("tightened-warmup", marks=pytest.mark.variant("policy can narrow while a new server loads")),
     pytest.param("busy-record", marks=pytest.mark.variant("a busy server lock must not discard a finished hash")),
     pytest.param("enrolled-busy", marks=pytest.mark.variant("an enrolled request can overlap a server record writer")),
     pytest.param("ownership-probe-error", marks=pytest.mark.variant("a failed enrollment ownership probe is a client error")),
@@ -124,11 +135,30 @@ def test_running_custom_model_digest_verification(case, tmp_path, monkeypatch):
     host = serve.llama_base_url(model).removesuffix("/v1")
     monkeypatch.setattr(serve, "hosts_in_use", lambda db: {host})
     server = serve.Server(host, models=[model])
-    serve.start_llama(server, context_tokens=4096, parallel=1, repo_root=None)
-    if tightened or case in ("enrolled-busy", "ownership-probe-error"):
-        monkeypatch.setattr(runner, "llama_status", lambda *args: (True, True))
-        allowed = (granted,)
-        if case != "tightened-reuse":
+    if case == "tightened-warmup":
+        def finish_loading(*args, **kwargs):
+            nonlocal allowed
+            allowed = (granted,)
+            return True
+
+        monkeypatch.setattr(runtime, "ensure_engine", lambda *args, **kwargs: None)
+        monkeypatch.setattr(serve, "wait_reachable", finish_loading)
+        assert local_setup.setup_runtime(model=model)
+    else:
+        serve.start_llama(server, context_tokens=4096, parallel=1, repo_root=None)
+    if (tightened and case != "tightened-warmup") or case in ("enrolled-busy", "ownership-probe-error"):
+        setup = case.startswith("tightened-setup")
+        if setup:
+            def probe(*args):
+                nonlocal allowed
+                allowed = (granted,)
+                return True, True
+
+            monkeypatch.setattr(runner, "llama_status", probe)
+        else:
+            monkeypatch.setattr(runner, "llama_status", lambda *args: (True, True))
+            allowed = (granted,)
+        if case != "tightened-reuse" and not setup:
             profile = profiles.load_profile(f"dev.{model}")
             endpoint = runner.endpoint_for(profile)
             endpoint.file_id = agents._check_launch_model("", profile.provider, model, profile)
@@ -142,6 +172,23 @@ def test_running_custom_model_digest_verification(case, tmp_path, monkeypatch):
             client.Client(endpoint)._post({})
         elif case == "tightened-reuse":
             assert serve.start_llama(server, context_tokens=4096, parallel=1, repo_root=None) is None
+        elif setup:
+            if case == "tightened-setup-busy":
+                with serve.filelock.locked(serve._server_lock()):
+                    result = local_setup.setup_runtime(model=model)
+                assert not result and result.code == "launch"
+            elif case == "tightened-setup-cancelled":
+                class Cancelled(Exception):
+                    pass
+
+                def cancel(progress):
+                    if progress.phase == "launch":
+                        raise Cancelled
+
+                with pytest.raises(Cancelled):
+                    local_setup.setup_runtime(model=model, progress=cancel)
+                assert not serve._record_data()[host]["digest_grant"]["required"]
+            assert local_setup.setup_runtime(model=model)
         elif case == "enrolled-busy":
             with serve.filelock.locked(serve._server_lock()):
                 assert client.Client(endpoint)._post({}) == {}

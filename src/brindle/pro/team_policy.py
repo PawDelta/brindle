@@ -1357,17 +1357,23 @@ KIND_NAMES = {LOCAL_RUNTIME: "brindle's local runtime", OWN_SERVER: "members' ow
 def native_kind(api: str | None, base_url: str | None, managed_endpoint: str | None = None) -> str:
     """Which of NATIVE_KINDS a native profile with ``api`` and ``base_url`` is, as
     launched (after managed_models.apply_profile). ``managed_endpoint``: the
-    endpoint the org's managed routing gives native profiles, which is hosted."""
+    endpoint the org's managed routing gives native profiles, which is hosted.
+    An invalid endpoint has kind "unknown"."""
     from brindle.native import catalog, cloud, serve
     from brindle.worker_models import OPENROUTER_URL
 
-    if not base_url or (managed_endpoint and base_url.rstrip("/") == managed_endpoint.rstrip("/")):
+    if not base_url:
+        return HOSTED_API
+    try:
+        host = serve.endpoint_hostname(base_url)
+    except ValueError:
+        return "unknown"
+    if managed_endpoint and base_url.rstrip("/") == managed_endpoint.rstrip("/"):
         return HOSTED_API
     if (api or "").lower() in cloud.CLOUD_APIS:
         return HOSTED_API
     if serve.is_llama(base_url):
         return LOCAL_RUNTIME
-    host = urlsplit(base_url).hostname
     if host in {urlsplit(url).hostname for url in (*catalog.DEFAULT_BASE_URLS.values(), OPENROUTER_URL)}:
         return HOSTED_API
     return OWN_SERVER

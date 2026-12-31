@@ -174,9 +174,28 @@ def _record_started(host: str, pid: int, *, memory: int | None = None, alias: st
     _save_started(records, launch=(host, launch))
 
 
-def is_local(base_url: str) -> bool:
-    """Whether ``base_url`` is on this machine (loopback), not just any host."""
-    name = (urlparse(base_url).hostname or "").lower()
+def endpoint_hostname(base_url: str) -> str:
+    """Return the host of an HTTP endpoint, or raise for a malformed address."""
+    try:
+        url = urlparse(base_url)
+        name, _ = url.hostname, url.port
+    except ValueError:
+        raise ValueError("Invalid model endpoint") from None
+    if not name or url.scheme not in ("http", "https"):
+        raise ValueError("Invalid model endpoint")
+    return name
+
+
+def is_local(base_url: str, *, strict: bool = False) -> bool:
+    """Whether the endpoint is on this machine. Strict lookups reject malformed addresses."""
+    if not base_url:
+        return False
+    try:
+        name = endpoint_hostname(base_url)
+    except ValueError:
+        if strict:
+            raise
+        return False
     return name in ("localhost", "127.0.0.1", "::1", "0.0.0.0")
 
 
@@ -355,9 +374,9 @@ def local_servers(repo_root: str | None) -> list[Server]:
             continue
         try:
             ep = runner.endpoint_for(p)
+            if not is_local(ep.base_url):
+                continue
         except ValueError:
-            continue
-        if not is_local(ep.base_url):
             continue
         host = _host(ep.base_url)
         s = by_host.setdefault(host, Server(host))
@@ -866,7 +885,7 @@ ENDPOINT_MARK = "native-endpoint"
 def record_endpoint(db, agent_id: str, base_url: str, *, keep: bool = False) -> None:
     """Record where a native runner sends requests; ``keep``: as well as where it did."""
     hosts = set((db.mark(agent_id, ENDPOINT_MARK) or "").split()) if keep else set()
-    if is_local(base_url):
+    if is_local(base_url, strict=True):
         hosts.add(_host(base_url))
     db.set_mark(agent_id, ENDPOINT_MARK, "\n".join(sorted(hosts)))
 
@@ -889,7 +908,7 @@ def _agent_hosts(db, agent) -> set[str]:
         base = profile.base_url or ""
         if is_llama(base):     # the port goes by the model, whatever the URL says
             base = llama_base_url(profile.model)
-        return {_host(base)} if is_local(base) else set()
+        return {_host(base)} if is_local(base, strict=True) else set()
     except Exception:  # noqa: BLE001 - whatever stops the lookup, the use is unknown
         raise HostsUnknown(f"could not read the profile of agent {agent.id}") from None
 

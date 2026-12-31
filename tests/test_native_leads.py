@@ -19,6 +19,50 @@ def _profile(repo, name: str, body: str) -> None:
     (d / f"{name}.md").write_text(f"---\nname: {name}\nprovider: native\n{body}---\nhi\n")
 
 
+@pytest.mark.parametrize("grant", [
+    pytest.param("native", marks=pytest.mark.variant("the legacy native grant covers known kinds only")),
+    pytest.param("ollama", marks=pytest.mark.variant("the legacy Ollama grant requires a known own-server kind")),
+    pytest.param(None, marks=pytest.mark.variant("an unrestricted listing still skips an unusable endpoint")),
+])
+def test_malformed_profile_does_not_hide_valid_native_profile(repo, monkeypatch, grant):
+    from brindle import autopilot, config, profiles, quota, worker_models
+    from brindle.native import runner
+    from brindle.pro import team_policy as tp
+    from brindle.service.routing import RoutingPolicy
+
+    _no_keys(monkeypatch)
+    root = str(repo)
+    _profile(repo, "bad", 'base_url: "http://[::1"\nmodel: broken\n')
+    _profile(repo, "good", "base_url: http://127.0.0.1:11434/v1\nmodel: usable\n")
+    access = tp.Access(org_id="org_1" if grant else None,
+                       allowed_providers=(grant,) if grant else None)
+    monkeypatch.setattr(tp, "access", lambda root: access)
+    monkeypatch.setattr(serve, "ollama_available", lambda: False)
+    rows = leads.lead_models(root, catalog_data={}, local_has=lambda *args: True)
+    assert "good" in {row.profile for row in rows}
+    assert "bad" not in {row.profile for row in rows}
+    monkeypatch.setattr(runner, "ollama_kind", lambda *args: False)
+    monkeypatch.setattr(serve, "reachable", lambda server: True)
+    cfg = config.RepoConfig(routing={"light": ["bad", "good"]})
+    _, remaining, skipped, _ = autopilot.eligible(cfg, root, "light")
+    assert remaining == ["good"] and len(skipped) == 1
+    assert quota.native_down(root, profiles.load_profile("bad", root))
+    gate = RoutingPolicy.load(root)
+    for name in ("good", "bad"):
+        profile = profiles.load_profile(name, root)
+        pick = worker_models.Model(name, name, worker_models.LOCAL, "native", name, model=profile.model)
+        assert worker_models.allowed(access, pick, root) is (name == "good")
+        if grant:
+            assert bool(gate.policy_refusal(profile, profile.provider, profile.model)) is (name == "bad")
+
+
+def test_local_server_scan_skips_malformed_endpoint(repo):
+    root = str(repo)
+    _profile(repo, "bad", 'base_url: "http://[::1"\nmodel: broken\n')
+    _profile(repo, "good", "base_url: http://127.0.0.1:11434/v1\nmodel: usable\n")
+    assert any("good" in server.profiles for server in serve.local_servers(root))
+
+
 def test_key_models_come_from_the_catalog_resolver_and_never_a_subscription(repo, monkeypatch):
     _no_keys(monkeypatch)
     keystore.set_key("ANTHROPIC_API_KEY", "sk-ant-test-stored-1234")
