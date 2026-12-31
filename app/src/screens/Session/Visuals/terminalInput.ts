@@ -2,7 +2,7 @@ import type { DaemonClient } from "../../../api/client";
 import type { PtyViewOpener } from "../../../api/ptyView";
 import { logDebug } from "../../../api/debug";
 
-const RECORD_WINDOW = 250;
+const RECORD_WINDOW = 1500;
 
 /* Several characters in one write are a paste the terminal didn't bracket: keys arrive one at a time. */
 const isBurst = (data: string) => data.length > 4 && !data.startsWith("\x1b");

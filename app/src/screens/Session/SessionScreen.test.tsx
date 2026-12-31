@@ -616,10 +616,13 @@ describe("SessionScreen", () => {
     }
     await waitFor(() => expect(view.written.join("")).toBe("Make a visual\r"));
     term().type("\r"); term().type("y\r");
+    if (enabled) {
+      await waitFor(() => expect(submitted).toHaveLength(2));
+      await act(async () => release());
+    }
     await waitFor(() => expect(view.written.join("")).toBe("Make a visual\r\ry\r"));
     daemon.print("sup1", "Make a visual\r");
     await waitFor(() => expect(term().written).toContain("Make a visual"));
-    expect(submitted).toHaveLength(enabled ? 2 : 0);
     if (!enabled) {
       term().type("Use Opus");
       term().type("\r");

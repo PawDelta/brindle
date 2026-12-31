@@ -164,9 +164,11 @@ def _agent_panes() -> dict[str, list[int]]:
     db = DB()
     try:
         server = tmux.server_pid()
-        panes = tmux.list_panes()
+        batch_pids = not isinstance(tmux.DIALECT, tmux.Psmux)
+        panes = tmux.list_panes(include_pids=True) if batch_pids else tmux.list_panes()
+        window_pids = panes.window_pids if batch_pids else tmux.window_pids
         owners = agents.pane_owners(db, panes)
-        found = _Panes({a.id: tmux.window_pids(a.tmux_window) for a in db.list_agents()
+        found = _Panes({a.id: window_pids(a.tmux_window) for a in db.list_agents()
                         if a.status not in ("done", "paused") and a.tmux_window
                         and agents.same_server(a, panes) and panes.get(a.tmux_window)
                         and agents.owns_pane(db, a, owners)})
