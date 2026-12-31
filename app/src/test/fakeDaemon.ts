@@ -335,6 +335,7 @@ function chatPostOut(m: ChatPostDTO, me: string | undefined): Record<string, unk
     files: m.files?.map((f) => filled({ name: null, type: null, size: null, state: null, masked: false }, f)),
     library: m.library?.map((l) => filled({ title: null, kind: null, stage: null, access: null }, l)),
     sources: m.sources?.map((s) => filled({ title: null, detail: null, linked: false }, s)),
+    reactions: m.reactions?.length ? m.reactions.map((r) => ({ ...r, me: !!me && r.subs.includes(me) })) : undefined,
   });
 }
 /* permissions.PRESETS, a few rules each (the engine's are longer): the
@@ -5165,6 +5166,32 @@ export class FakeDaemon {
         }
         return json({ disconnected: true });
       }
+    }
+    const react = path.match(/^\/chat\/conversations\/([^/]+)\/messages\/([^/]+)\/reactions$/);
+    if (react && method === "PUT") {
+      const [, conv, seq] = react;
+      if (!inConv(conv)) return notMember();
+      const { emoji, on, root } = body;
+      if (!Number.isInteger(Number(seq)) || Number(seq) < 1 || typeof emoji !== "string" || !emoji ||
+          typeof on !== "boolean" || (root != null && (typeof root !== "number" || !Number.isInteger(root) || root < 1))) {
+        return error("invalid", "a reaction needs a target, emoji and state", 422);
+      }
+      if (!chat.state.features?.includes("reactions")) return error("reactions_unavailable", "Team chat reactions are not available yet", 501);
+      const rows = typeof root === "number" ? chat.threads[threadKey(conv, root)] : chat.messages[conv];
+      const message = rows?.find((m) => m.seq === Number(seq) && !m.deleted);
+      if (!message || !me) return error("not_found", "no such message", 404);
+      const reactions = message.reactions ?? [];
+      const existing = reactions.find((r) => r.emoji === emoji);
+      if ((existing?.subs.includes(me) ?? false) !== on) {
+        if (!existing) reactions.push({ emoji, count: 1, me: true, subs: [me] });
+        else {
+          existing.subs = on ? [...existing.subs, me] : existing.subs.filter((sub) => sub !== me);
+          existing.count = existing.subs.length;
+        }
+        message.reactions = reactions.filter((r) => r.count > 0);
+        this.publish("chat.changed", { payload: { org, conv, what: "message", seq: message.seq, root } });
+      }
+      return json({ message: chatPostOut(message, me) });
     }
     const m = path.match(/^\/chat\/conversations\/([^/]+)(?:\/(messages|threads|members|plans|links|read|prefs|files|ask-teammate|order|slack)(?:\/([^/]+))?)?$/);
     if (!m) return error("not_found", `no route ${path}`, 404);

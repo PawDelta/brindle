@@ -47,6 +47,28 @@ describe("chat_pages", () => {
     expect(chatWindow(store.getState().chat, conv)?.pending).toEqual([]);
   });
 
+  it("refreshes and removes reaction data on an existing message", async () => {
+    const store = createAppStore();
+    const client = daemonWithChat().client();
+    store.dispatch({ type: "chat_state", state: await client.chatState() });
+    store.dispatch({ type: "chat_open", conv });
+    const { gen, opened } = store.getState().chat;
+    const page = await client.chatMessages(conv);
+    store.dispatch({ type: "chat_page", conv, page, gen, opened, asked: 0, through: 1 });
+    store.dispatch({ type: "stream", message: { type: "event", kind: "chat.changed", id: 1, ts: 1,
+      repo_root: null, root_id: null, task_id: null, agent_id: null, workspace_id: null,
+      payload: { org: "org_a", what: "message", conv, seq: 2 } } });
+    const reactions = [{ emoji: "👍", count: 1, me: true, subs: [ME.sub] }];
+    const reacted = { ...page, have: 2, head: 2,
+      messages: [{ ...page.messages![0], reactions }] };
+    store.dispatch({ type: "chat_page", conv, page: reacted, gen, opened, asked: 2, through: 2 });
+    const window = chatWindow(store.getState().chat, conv);
+    expect(window?.messages[0].reactions).toEqual(reactions);
+    expect(window?.stale).toBe(false);
+    store.dispatch({ type: "chat_page", conv, page: { ...page, have: 3, head: 3 }, gen, opened, asked: 3, through: 3 });
+    expect(chatWindow(store.getState().chat, conv)?.messages[0].reactions).toBeUndefined();
+  });
+
   function pendingRead() {
     let finish!: (state: ChatStateDTO) => void;
     const promise = new Promise<ChatStateDTO>((resolve) => { finish = resolve; });

@@ -214,6 +214,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   const markPasted = () => change(draftKey, (s) => ({ ...s, hasPaste: !!s.text }));
 
   const editor = useRef<HTMLTextAreaElement>(null);
+  const frame = useRef<HTMLDivElement>(null);
   // A channel's mention picker (c2, Mentions.tsx): open only where `people` is given.
   const mentions = useChatMentions({ scope: disabled ? undefined : people, value: text, onText, box: editor });
   const picker = useRef<HTMLInputElement>(null);
@@ -242,8 +243,12 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   const fit = () => {
     const el = editor.current;
     if (!el) return;
+    // The box keeps its height meanwhile: a list beside it would grow into the space, and WebKit scroll it off its foot.
+    const around = frame.current;
+    if (around) around.style.height = `${around.offsetHeight}px`;
     el.style.height = "auto";
     if (el.scrollHeight) el.style.height = `${el.scrollHeight}px`;
+    if (around) around.style.height = "";
     setScrolled(el.scrollTop > 0);
   };
   useLayoutEffect(() => {
@@ -547,6 +552,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
       <span role="status" className="sr-only" data-testid="chat-drop-live">{dropping ? dropWord : ""}</span>
       {mentions.list}
       <div
+        ref={frame}
         data-testid="chat-composer"
         style={{ maxHeight: expanded ? undefined : "40vh" }}
         className={`flex min-h-0 flex-col border bg-field transition-[border-color,box-shadow] duration-150 ${compact
