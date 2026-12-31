@@ -6,9 +6,11 @@
    offered unless locked, since the Library itself still decides what the person may read. */
 
 import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
+import { createPortal } from "react-dom";
 import type { DaemonClient } from "../../api/client";
 import { sharedChatLibraryLinks } from "../../api/libraryReads";
 import type { ChatLibraryReviewDTO } from "../../api/schema";
+import { Sheet } from "../../components/Sheet";
 import type { Route } from "../../routes";
 import type { ChatCard, ChatFileDTO, ChatLibraryLinkDTO, ChatPostDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
@@ -16,6 +18,7 @@ import { useLibraryDocChanges } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
 import { useRequestAccess } from "../Library/useRequestAccess";
 import { attachmentDetails, attachmentLabel, attachmentLine, attachmentLink, attachmentTitle } from "./attachmentStyles";
+import { isChatImage } from "./chatFiles";
 import { LibraryCard } from "./LibraryCard";
 import { ShareLinkedPlan, useChatPeople } from "./people";
 
@@ -33,6 +36,73 @@ const size = (bytes?: number) => bytes == null ? "" : bytes < 1024 ? `${bytes} B
 const MASKED_NOTE = /(?:^|\n)\((.+): secrets were masked before upload\)$/;
 const noted = (text: string | undefined, name: string | undefined) =>
   !!name && `, ${MASKED_NOTE.exec(text ?? "")?.[1] ?? ""}, `.includes(`, ${name}, `);
+
+export function hasFileNamesAsBody({ text, files }: ChatPostDTO): boolean {
+  if (!text || !files?.length || files.some((file) => !file.name)) return false;
+  const names = files.map((file) => file.name).join("\n");
+  return text === names || (text.startsWith(`${names}\n\n(`) && MASKED_NOTE.exec(text)?.index === names.length + 1);
+}
+
+function ImagePreview({ file, type, name, client }: { file: string; type: string; name: string; client: DaemonClient }) {
+  const store = useContext(StoreContext);
+  const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
+  const [url, setUrl] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const fail = useRef<() => void>(undefined);
+  useLayoutEffect(() => {
+    setUrl(null);
+    setOpen(false);
+    if (!store || !account || !chatAccountFresh(store.getState().chat, account)) return;
+    const controller = new AbortController();
+    const fresh = () => !controller.signal.aborted && chatAccountFresh(store.getState().chat, account);
+    let objectUrl: string | undefined;
+    const dispose = () => {
+      unsubscribe();
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      objectUrl = undefined;
+    };
+    const hide = () => {
+      dispose();
+      setUrl(null);
+      setOpen(false);
+    };
+    const unsubscribe = store.subscribe(() => {
+      if (!fresh()) hide();
+    });
+    fail.current = hide;
+    void (async () => {
+      try {
+        const blob = await client.chatFileBytes(file, account, controller.signal);
+        if (!fresh()) return;
+        // The daemon serves generic bytes. Give the image decoder the allowed raster type.
+        objectUrl = URL.createObjectURL(blob.slice(0, blob.size, type));
+        setUrl(objectUrl);
+      } catch {
+        if (fresh()) hide();
+      }
+    })();
+    return dispose;
+  }, [account, client, file, store, type]);
+  if (!url) return null;
+  const close = () => {
+    setOpen(false);
+    trigger.current?.focus();
+  };
+  return (
+    <>
+      <button ref={trigger} type="button" aria-label={`Open ${name}`} aria-haspopup="dialog" onClick={() => setOpen(true)}
+        className="mb-1 block max-w-full cursor-zoom-in overflow-hidden rounded-md border border-line focus-visible:outline-2 focus-visible:outline-ink">
+        <img src={url} alt={name} className="max-h-60 w-auto max-w-full object-contain" onError={() => fail.current?.()} />
+      </button>
+      {open && createPortal(
+        <Sheet label={name} title={<span className="[overflow-wrap:anywhere]">{name}</span>} fixed wide onClose={close}>
+          <img src={url} alt={name} className="m-auto max-h-full max-w-full object-contain" onError={() => fail.current?.()} />
+        </Sheet>, document.body)}
+    </>
+  );
+}
 
 function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient }): ReactElement {
   const store = useContext(StoreContext);
@@ -80,7 +150,8 @@ function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient })
   return (
     <li className={attachmentLine} data-testid="chat-file" data-file={file.file}>
       <span className={attachmentLabel}>{file.type?.startsWith("image/") ? "Image" : "File"}</span>
-      <div>
+      <div className="min-w-0">
+        {file.type && isChatImage(file.type) && <ImagePreview file={file.file} type={file.type} name={fileName} client={client} />}
         <button type="button" data-action="file-download" data-busy={busy || undefined} disabled={busy}
           aria-label={`Download ${fileName}`} className={`${attachmentTitle} ${attachmentLink} disabled:opacity-50`}
           onClick={download}>{fileName}</button>

@@ -6,7 +6,7 @@ import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { DaemonError, type DaemonClient } from "../../api/client";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { button, quiet } from "../../components/ui";
-import { chatDraftKey, chatWindow, sendChatPending, type ChatPendingDTO } from "../../store/chat";
+import { chatDraftKey, chatWindow, sendChatPending, type ChatFileDTO, type ChatPendingDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { draftIdentity, type ComposerSend } from "../Session/Chat/Composer";
@@ -49,7 +49,7 @@ export function useAccountGuard(conv?: string) {
 // The daemon may have queued a post even when its reply never reached the composer.
 // Keep its key and staged files with the draft until acknowledgement or an edit.
 const attempts = new WeakMap<object, ComposerSend & {
-  doc: string | null; keys: string[]; client_id: string;
+  doc: string | null; staged: ChatFileDTO[]; client_id: string;
   gen: number; membership: number | undefined; unresolvedPosts: number;
 }>();
 
@@ -84,15 +84,19 @@ export async function postChat(store: ReturnType<typeof useStore>, client: Daemo
     conv: string; root?: number; account: ReturnType<typeof verifiedChatAccount>; membership?: number;
     library?: () => string | null; notified?: () => number | undefined; draft?: string;
     clientId?: string; posting?: (client_id: string) => void;
-  }, { text, mentions: resolved, here, files = [] }: ComposerSend): Promise<{ client_id: string; state?: string }> {
+  }, { text: draftText, mentions: resolved, here, files = [] }: ComposerSend): Promise<{ client_id: string; state?: string }> {
+    const fileOnly = !draftText.trim() && files.length > 0;
     // ChatSendDTO counts Unicode code points in the full body, including expanded pastes.
-    // Validate before staging any files, since a rejected post would leave them in the outbox.
-    if (!text.trim()) throw new Error("Add a message before sending.");
-    let length = 0;
-    for (const character of text) {
-      if (++length > 16384) throw new Error("Shorten your message to 16,384 characters or fewer.");
-      if (/^[\uD800-\uDFFF]$/u.test(character)) throw new Error("Remove invalid Unicode characters before sending.");
-    }
+    const validate = (body: string) => {
+      if (!body.trim()) throw new Error("Add a message before sending.");
+      let length = 0;
+      for (const character of body) {
+        if (++length > 16384) throw new Error("Shorten your message to 16,384 characters or fewer.");
+        if (/^[\uD800-\uDFFF]$/u.test(character)) throw new Error("Remove invalid Unicode characters before sending.");
+      }
+    };
+    // Validate typed text before staging files. For a file-only message the daemon supplies the names.
+    if (!fileOnly) validate(draftText);
     // Before the post nothing was sent: refuse, so the composer keeps the draft (it stays under the
     // account it was typed under) instead of clearing text that went nowhere.
     const changed = () => new Error("The account changed before this was sent.");
@@ -110,23 +114,27 @@ export async function postChat(store: ReturnType<typeof useStore>, client: Daemo
     // Before POST, a new membership needs fresh staging. After POST, replay the exact
     // payload and id even across a break, since the daemon may already have accepted it.
     if (!attempt || (!attempt.unresolvedPosts && (attempt.gen !== account.gen || attempt.membership !== membership)) ||
-        attempt.text !== text || attempt.here !== here || attempt.doc !== doc || attempt.files.length !== files.length ||
+        attempt.text !== draftText || attempt.here !== here || attempt.doc !== doc || attempt.files.length !== files.length ||
         (clientId !== undefined && attempt.client_id !== clientId) ||
         attempt.files.some((f, i) => f.name !== files[i].name || f.data_base64 !== files[i].data_base64)) {
-      attempt = { text, mentions: resolved, here, doc, files, keys: [], client_id: clientId ?? newClientId(),
+      attempt = { text: draftText, mentions: resolved, here, doc, files, staged: [], client_id: clientId ?? newClientId(),
         gen: account.gen, membership, unresolvedPosts: 0 };
       attempts.set(identity, attempt);
       const count = here ? notified?.() : undefined;
       if (count !== undefined) hereCounts.set(attempt.client_id, count);
     }
-    const { keys, client_id, mentions } = attempt;
-    for (const f of files.slice(keys.length)) {
+    const { staged, client_id, mentions } = attempt;
+    for (const f of files.slice(staged.length)) {
       if (stale()) throw changed();
-      const { file } = await client.chatUpload(conv, f, account);
+      const file = await client.chatUpload(conv, f, account);
       if (stale()) throw changed();
-      keys.push(file);
+      staged.push(file);
     }
     if (stale()) throw changed();
+    const keys = staged.map((f) => f.file);
+    // Use the daemon's names so the received message can recognize its own attachment list.
+    const text = fileOnly ? staged.map((f, i) => f.name ?? files[i].name).join("\n") : draftText;
+    if (fileOnly) validate(text);
     let answered: string | undefined;
     await sendChatPending(store, { conv, root, client_id }, async () => {
       posting?.(client_id);
