@@ -3,12 +3,14 @@ import { Compartment, EditorState, StateEffect, StateField } from "@codemirror/s
 import { Decoration, EditorView, keymap, lineNumbers, type DecorationSet } from "@codemirror/view";
 import { useLayoutEffect, useRef, useState } from "react";
 import { field, main, quiet } from "../../components/ui";
+import { storedName } from "./chatFiles";
 import { CODE_PREVIEW_BYTES, highlightCode } from "./codeHighlight";
-import { codeLanguages, defaultCodeName, filenameLanguage, terraform } from "./codeLanguages";
+import { codeFileName, codeLanguages, filenameLanguage, terraform } from "./codeLanguages";
 
 export interface CodeDraft {
   text: string;
   language: string;
+  automaticName?: boolean;
 }
 
 let lastLanguage = "";
@@ -33,10 +35,12 @@ export default function CodeEditor({ initial, onAttach, onClose }: {
   onAttach(file: File, code: CodeDraft): Promise<boolean>;
   onClose(): void;
 }) {
-  const [name, setName] = useState(initial?.name ?? "");
-  const [selected, setSelected] = useState(initial?.language);
-  const inferred = terraform(name) ? "Terraform" : filenameLanguage(name)?.name;
-  const language = selected ?? inferred ?? lastLanguage;
+  const [name, setName] = useState(initial?.automaticName ? undefined : initial?.name);
+  const [selected, setSelected] = useState(initial?.language ?? lastLanguage);
+  const typedName = name?.trim() ? storedName(name.trim()) : "";
+  const inferred = terraform(typedName) ? "Terraform" : filenameLanguage(typedName)?.name;
+  const language = inferred ?? selected;
+  const outgoingName = codeFileName(name, language);
   const [search, setSearch] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -112,7 +116,9 @@ export default function CodeEditor({ initial, onAttach, onClose }: {
     const text = view.state.doc.toString();
     view.dispatch({ effects: readOnly.reconfigure([EditorState.readOnly.of(true), EditorView.editable.of(false)]) });
     setSaving(true);
-    const attached = await onAttach(new File([text], name.trim() || defaultCodeName(language), { type: "text/plain" }), { text, language });
+    const attached = await onAttach(new File([text], outgoingName, { type: "text/plain" }), {
+      text, language, automaticName: !typedName,
+    });
     if (attached) {
       lastLanguage = language;
       onClose();
@@ -134,24 +140,22 @@ export default function CodeEditor({ initial, onAttach, onClose }: {
     }}>
     <div className="grid grid-cols-2 gap-2 text-xs">
       <label className="grid gap-1">File name
-        <input className={field} value={name} placeholder={defaultCodeName(language)} disabled={saving}
-          onChange={(event) => {
-            const next = event.target.value;
-            setName(next);
-            if (terraform(next) || filenameLanguage(next)) setSelected(undefined);
-          }} />
+        <input className={field} value={name ?? outgoingName} placeholder={outgoingName} disabled={saving}
+          onChange={(event) => setName(event.target.value)} />
       </label>
       <label className="grid gap-1">Search languages
         <input className={field} type="search" value={search} disabled={saving} onChange={(event) => setSearch(event.target.value)} />
       </label>
       <label className="col-span-2 grid gap-1">Language
-        <select className={field} value={language} disabled={saving} onChange={(event) => setSelected(event.target.value)}>
+        <select className={field} value={language} disabled={saving || !!inferred} onChange={(event) => setSelected(event.target.value)}>
           {(!language || !query || "plain text".includes(query)) && <option value="">Plain text</option>}
           {codeLanguages.filter((item) => item.name === language || item.alias.some((alias) => alias.includes(query)))
             .map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
           {(language === "Terraform" || "terraform".includes(query)) && <option value="Terraform">Terraform (plain text)</option>}
         </select>
       </label>
+      {name?.trim() && outgoingName !== name.trim() &&
+        <output className="col-span-2 break-all text-ink-2">Will attach as <span className="font-mono">{outgoingName}</span></output>}
     </div>
     <div ref={host} className="min-w-0 rounded border border-line" />
     {confirm ? <div role="alertdialog" aria-label="Discard code changes?" className="flex items-center justify-end gap-2 text-sm">

@@ -53,7 +53,17 @@ it("edits an attached draft and sends the replacement as a normal file", async (
     const view = EditorView.findFromDOM(element.closest<HTMLElement>(".cm-editor")!)!;
     act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }));
   };
-  fireEvent.change(within(dialog).getByLabelText("File name"), { target: { value: "cafe.py" } });
+  const name = within(dialog).getByRole<HTMLInputElement>("textbox", { name: "File name" });
+  const language = within(dialog).getByRole<HTMLSelectElement>("combobox", { name: "Language" });
+  fireEvent.change(language, { target: { value: "TypeScript" } });
+  expect(name.value).toBe("snippet.ts");
+  fireEvent.change(name, { target: { value: "cafe" } });
+  fireEvent.change(language, { target: { value: "Dockerfile" } });
+  expect(within(dialog).getByRole("status").textContent).toContain("Dockerfile");
+  fireEvent.change(language, { target: { value: "CMake" } });
+  expect(within(dialog).getByRole("status").textContent).toContain("CMakeLists.txt");
+  fireEvent.change(language, { target: { value: "Python" } });
+  expect(within(dialog).getByRole("status").textContent).toContain("cafe.py");
   replace(typing(), 'print("before")');
   fireEvent.keyDown(typing(), { key: "Escape" });
   expect(screen.getByRole("alertdialog")).toBeTruthy();
@@ -63,6 +73,9 @@ it("edits an attached draft and sends the replacement as a normal file", async (
   expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Reply" }));
   fireEvent.click(within(chip).getByRole("button", { name: /^cafe\.py/ }));
   const reopened = screen.getByRole("dialog");
+  const reopenedLanguage = within(reopened).getByRole<HTMLSelectElement>("combobox", { name: "Language" });
+  expect(reopenedLanguage.value).toBe("Python");
+  expect(reopenedLanguage.disabled).toBe(true);
   const code = within(reopened).getByRole("textbox", { name: "Code" });
   expect(code.textContent).toBe('print("before")');
   replace(code, 'print("café")');
