@@ -262,3 +262,14 @@ def test_typing_during_the_receipt_write_withholds_enter(db, pane, monkeypatch):
     monkeypatch.setattr(db, "record_pane_delivery", slow_record)
     agents.flush(db, "c1")
     assert pane.submitted == [] and pane.draft == LEAD + "next step and also"
+
+
+@pytest.mark.variant("a live unrecorded lead whose cursor the person moved: the body is never pasted mid-line")
+def test_a_lead_left_with_the_cursor_moved_is_not_resumed(db, pane, monkeypatch):
+    message = db.enqueue("c1", "next step", None)
+    _die_after_the_lead(db, pane, monkeypatch)
+    pane.back = 5        # they moved the cursor into it, then stopped typing
+    assert agents.flush(db, "c1") is False
+    assert pane.draft == LEAD and pane.submitted == [] and not db.message_delivered(message)
+    pane.back = 0
+    _delivers(db, pane, message)

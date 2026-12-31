@@ -6211,12 +6211,24 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
         return fresh
 
     def authorize(write=True):
-        if confirm and write and state["stage"] == "body":
+        entering = confirm and write and state["stage"] == "body"
+        if entering:
             # Before the key itself: a process that ends right after it must
             # not leave a message that may have gone in to be typed again.
             # Written first: the write can wait behind another writer, and
             # every check below must judge the pane as it is after that wait.
             record(entered=True)
+        try:
+            _authorize(write)
+        except _PasteBlocked:
+            if entering:     # stopped before the key: it certainly never went in
+                try:
+                    record(entered=False)
+                except _PasteBlocked:
+                    pass
+            raise
+
+    def _authorize(write):
         fresh = current()
         if message_id is not None and fresh.mode == "interactive":
             if not write:
@@ -6655,7 +6667,11 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
             if received or (received is None and (
                     state.get("entered") or state.get("input") is not None or _pane_input(agent) is not None)):
                 return False  # the person may have sent and recalled this draft
-        if stage == "lead" and not (led and _partial_composer(agent, state, "lead")):
+        # Resuming after the lead pastes at the cursor: only with the cursor still
+        # right behind it and, where the input was saved, no key pressed since.
+        resumable = led and _partial_composer(agent, state, "lead") and _draft_is_whole(agent, state) and (
+            state.get("input") is None or _untouched(agent, state))
+        if stage == "lead" and not resumable:
             if wrote and provider.confirms_enter and _taken_in(
                     db, agent, state, lambda: state.get("entered") and _untouched(agent, state)):
                 # brindle's Enter, taken in late, or the person's own: even
