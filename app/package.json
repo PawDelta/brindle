@@ -38,6 +38,7 @@
     "emojibase-data": "18.0.0",
     "loro-codemirror": "0.3.3",
     "loro-crdt": "1.17.1",
+    "lucide-react": "1.97.0",
     "mermaid": "12.3.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",

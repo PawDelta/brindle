@@ -213,7 +213,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
     const text = message.text ?? "";
     body = <p className="whitespace-pre-wrap text-sm leading-[21px] text-ink [overflow-wrap:anywhere]" data-kind="unknown">{renderText ? renderText(text, "body") : text}</p>;
   } else {
-    body = <Prose text={message.text ?? ""} renderText={renderText} compact />;
+    body = <Prose text={message.text ?? ""} renderText={renderText} compact chatFormatting />;
   }
 
   const reply = onReply && !message.root && !message.replies ? onReply : undefined;

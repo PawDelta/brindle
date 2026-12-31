@@ -8,9 +8,9 @@ import { open } from "@tauri-apps/plugin-dialog";
 
 export type OpenUrl = (url: string) => Promise<void>;
 
-export const openExternal: OpenUrl = async (url) => {
+export const openExternal = async (url: string, options?: { allowMailto: boolean }): Promise<void> => {
   if (isTauri()) {
-    await invoke("open_url", { url });
+    await invoke("open_url", { url, ...options });
     return;
   }
   window.open(url, "_blank", "noopener");

@@ -1,0 +1,106 @@
+import { ALargeSmall, Bold, Italic, Link, List, ListOrdered, Underline } from "lucide-react";
+import { Fragment } from "react";
+import { shortcut } from "../../lib/platform";
+
+const BUTTONS = [
+  { command: "bold", label: "Bold", key: "b", Icon: Bold },
+  { command: "italic", label: "Italic", key: "i", Icon: Italic },
+  { command: "underline", label: "Underline", key: "u", Icon: Underline },
+  { command: "link", label: "Link", key: "k", Icon: Link, divider: true },
+  { command: "bullets", label: "Bulleted list", Icon: List, divider: true },
+  { command: "numbers", label: "Numbered list", Icon: ListOrdered },
+] as const;
+export type FormatCommand = typeof BUTTONS[number]["command"];
+export const formatShortcut = (key: string) => BUTTONS.find((button) => "key" in button && button.key === key)?.command;
+
+const buttonClass = "inline-flex size-7 shrink-0 items-center justify-center rounded-[4px] text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink-2 disabled:opacity-[var(--dim)]";
+const glyph = { size: 17, strokeWidth: 1.75, "aria-hidden": true } as const;
+
+export function FormatToggle({ open, disabled, toggle }: { open: boolean; disabled: boolean; toggle(): void }) {
+  return <button type="button" aria-label="Formatting" title="Formatting" aria-expanded={open} disabled={disabled}
+    className={buttonClass + (open ? " bg-surface-2 text-ink" : "")} onMouseDown={(e) => e.preventDefault()} onClick={toggle}>
+    <ALargeSmall {...glyph} />
+  </button>;
+}
+
+export function FormatBar({ disabled, apply }: { disabled: boolean; apply(command: FormatCommand): void }) {
+  return <div role="toolbar" aria-label="Message formatting" className="flex shrink-0 items-center gap-0.5 px-1.5 pt-1.5">
+    {BUTTONS.map(({ command, label, Icon, ...options }) => <Fragment key={command}>
+      {"divider" in options && <span aria-hidden className="mx-1 h-4 w-px bg-line" />}
+      <button type="button" aria-label={label} title={"key" in options ? `${label} (${shortcut(`⌘${options.key.toUpperCase()}`)})` : label}
+        disabled={disabled} className={buttonClass} onMouseDown={(e) => e.preventDefault()} onClick={() => apply(command)}>
+        <Icon {...glyph} />
+      </button>
+    </Fragment>)}
+  </div>;
+}
+
+export interface ChatFormatEdit {
+  from: number;
+  to: number;
+  insert: string;
+  selection: [number, number];
+}
+
+const LIST_PREFIX = /^([ \t]*)(?:([-*+])|(\d+)([.)]))([ \t]+)/;
+const lineStart = (text: string, at: number) => at ? text.lastIndexOf("\n", at - 1) + 1 : 0;
+const lineEnd = (text: string, at: number) => {
+  const next = text.indexOf("\n", at);
+  return next < 0 ? text.length : next;
+};
+
+export function continueList(text: string, from: number, to: number): ChatFormatEdit | undefined {
+  const start = lineStart(text, from);
+  const end = lineEnd(text, from);
+  const line = text.slice(start, end);
+  const match = LIST_PREFIX.exec(line);
+  if (!match || to > end || from < start + match[0].length) return;
+  if (!line.slice(match[0].length).trim()) return { from: start, to: end, insert: "", selection: [start, start] };
+  const [, indent, bullet, number, delimiter, space] = match;
+  const insert = "\n" + indent + (bullet ?? (BigInt(number) + 1n).toString() + delimiter) + space;
+  const caret = from + insert.length;
+  return { from, to, insert, selection: [caret, caret] };
+}
+
+const WRAPS = {
+  bold: { marks: ["**", "**"], applied: /\*\*([\s\S]*?)\*\*|__([\s\S]*?)__/g },
+  italic: { marks: ["_", "_"], applied: /(?<!\*)\*([^*\n]*)\*(?!\*)|\b_([^_\n]*)_\b|(?<!\w)__(?!\w)/g },
+  underline: { marks: ["<u>", "</u>"], applied: /<u>([\s\S]*?)<\/u>/gi },
+  link: { marks: ["[", "](https://)"], applied: /\[([^\]\n]*)\]\((?:[^\s()]|\([^\s()]*\))+\)/g },
+};
+
+export function editChatFormat(text: string, from: number, to: number, command: FormatCommand): ChatFormatEdit {
+  if (command === "bullets" || command === "numbers") {
+    const start = lineStart(text, from);
+    const end = lineEnd(text, to > from && text[to - 1] === "\n" ? to - 1 : to);
+    const lines = text.slice(start, end).split("\n");
+    const marks = lines.map((line) => LIST_PREFIX.exec(line));
+    const remove = marks.every((mark) => mark && (command === "bullets" ? mark[2] : mark[3]));
+    const prefixes = marks.map((mark, i) => (mark?.[1] ?? "") + (remove ? "" : command === "bullets" ? "- " : `${i + 1}. `));
+    const insert = lines.map((line, i) => prefixes[i] + line.slice(marks[i]?.[0].length ?? 0)).join("\n");
+    const caret = start + prefixes[0].length + Math.max(0, from - start - (marks[0]?.[0].length ?? 0));
+    return { from: start, to: end, insert, selection: from === to ? [caret, caret] : [start, start + insert.length] };
+  }
+
+  const { marks: [open, close], applied } = WRAPS[command];
+  for (const match of text.matchAll(applied)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    const inner = match[1] ?? match[2] ?? "";
+    const bodyStart = start + open.length;
+    const bodyEnd = bodyStart + inner.length;
+    if ((from === start && to === end) || (from >= bodyStart && to <= bodyEnd)
+      || (command === "link" && from > bodyEnd && to < end)) {
+      const offset = (at: number) => start + Math.min(inner.length, Math.max(0, at - bodyStart));
+      return { from: start, to: end, insert: inner, selection: [offset(from), offset(to)] };
+    }
+  }
+  const picked = text.slice(from, to);
+  if (command === "link") {
+    const label = picked || "link";
+    const address = from + label.length + 3;
+    return { from, to, insert: open + label + close, selection: [address, address + "https://".length] };
+  }
+  const insideWord = command === "italic" && (/\w/.test(text[from - 1] ?? "") || /\w/.test(text[to] ?? ""));
+  return { from, to, insert: insideWord ? `*${picked}*` : open + picked + close, selection: [from + open.length, to + open.length] };
+}
