@@ -49,7 +49,9 @@ Write the fewest tests that would fail without your change, and keep them fast.
 
 - Each test must finish within 10 seconds, and should take well under one. The
   suite fails any test over that duration limit (`BRINDLE_TEST_DURATION_LIMIT`
-  changes it) unless it is marked `@pytest.mark.slow("why")`.
+  changes it) unless it is marked `@pytest.mark.slow("why")`. When duration is
+  the sole cause of failure in Linux or macOS CI, the job runs just those tests
+  once more without xdist and passes only if they all pass within the same limit.
 - Call functions and seed database rows. Don't start the brindle CLI, git
   repos, tmux or subprocesses unless spawning is what the test is about.
 - One end-to-end test per feature at most. Share expensive setup through

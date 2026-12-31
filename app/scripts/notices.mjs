@@ -5,6 +5,7 @@
    license field, then every license text they come with, each text once with
    the packages it covers:
    - the npm packages the front end ships (package-lock.json's non-dev ones),
+   - the artwork compiled into the emoji set from three dev-only packages,
    - the Rust crates the shell links (`cargo metadata`'s normal dependencies,
      for TAURI_ENV_TARGET_TRIPLE when Tauri sets it),
    - when src-tauri/engine/ exists (macOS: scripts/build_engine.sh; Windows:
@@ -23,6 +24,13 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(HERE, "..");
 const OUT = join(APP, "src-tauri/notices/THIRD_PARTY_NOTICES.txt");
 const LICENSE_FILE = /^(licen[cs]e|copying|notice|copyright)/i;
+// The Iconify packages link to the upstream licenses in info.json. Their
+// tarballs contain no license files, so keep the upstream notices with the app.
+const EMOJI_ART = {
+  "@iconify-json/fluent-emoji-flat": { license: "MIT", files: ["fluentui-emoji-MIT.txt"] },
+  "@iconify-json/flag": { license: "MIT", files: ["flag-icons-MIT.txt"] },
+  "@iconify-json/noto": { license: "Apache-2.0", files: ["noto-emoji-Apache-2.0.txt", "noto-emoji-svg-NOTICE.txt"] },
+};
 
 /** @typedef {{ kind: string, name: string, version: string, license: string, texts: string[] }} Entry */
 
@@ -44,15 +52,27 @@ function licenseTexts(dir, deep = false) {
 /** @param {string} app @returns {Entry[]} */
 function npmEntries(app) {
   const lock = JSON.parse(readFileSync(join(app, "package-lock.json"), "utf8"));
+  /** @param {string} name */
+  const emojiNotice = (name) => Object.entries(EMOJI_ART).find(([pkg]) => pkg === name)?.[1];
   return Object.entries(lock.packages ?? {})
-    .filter(([path, pkg]) => path.startsWith("node_modules/") && !pkg.dev && !pkg.devOptional)
-    .map(([path, pkg]) => ({
-      kind: "npm",
-      name: path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length),
-      version: pkg.version ?? "",
-      license: pkg.license ?? "unknown",
-      texts: licenseTexts(join(app, path)),
-    }));
+    .flatMap(([path, pkg]) => {
+      if (!path.startsWith("node_modules/")) return [];
+      const name = path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length);
+      const art = emojiNotice(name);
+      if (!art && (pkg.dev || pkg.devOptional)) return [];
+      const texts = licenseTexts(join(app, path));
+      if (art) {
+        const { license, files } = art;
+        if (pkg.license !== license) throw new Error(`Emoji artwork licence changed for ${name}`);
+        for (const file of files) {
+          texts.push(readFileSync(join(app, "../design/brindle-emoji/licenses", file), "utf8").trim());
+        }
+        if (name === "@iconify-json/noto") {
+          texts.push("Brindle modified the Noto Emoji SVG artwork by recolouring and repackaging it.");
+        }
+      }
+      return [{ kind: "npm", name, version: pkg.version ?? "", license: pkg.license ?? "unknown", texts }];
+    });
 }
 
 /** The crates the root package links: its normal (not dev or build) dependencies, transitively. */
