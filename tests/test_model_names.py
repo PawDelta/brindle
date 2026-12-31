@@ -377,16 +377,25 @@ def test_unset_supervisor_falls_back_to_the_heavy_model_when_it_can_run(tmp_path
     assert agents._with_default_model(p, ws, agent, None).model == BUILTIN_ALIASES.get(fallback, fallback)
 
 
-@pytest.mark.variant("the Agents page reads routing_default_model, not the launch path: its row shows what launches")
-def test_the_routing_preview_shows_the_model_an_unpinned_supervisor_launches(tmp_path, monkeypatch):
+@pytest.mark.parametrize("checkout", [
+    pytest.param(False, marks=pytest.mark.variant("no checkout yet: the page reads routing_default_model")),
+    pytest.param(True, marks=pytest.mark.variant("the session's checkout: workspace_models resolves it as a root launches")),
+])
+def test_the_agents_page_shows_the_model_an_unpinned_supervisor_launches(tmp_path, monkeypatch, checkout):
     from types import SimpleNamespace
-    from brindle import agents, provider_health, providers
+    from brindle import agents, keystore, provider_health, providers
+    from brindle.db import Workspace
     from brindle.model_catalog import default_model
+    from brindle.service.routing import RoutingPolicy
 
     monkeypatch.setattr(providers, "claude_launch_model", lambda alias, *a, **k: alias)
     monkeypatch.setattr(providers, "claude_config_dir", lambda: str(tmp_path))
+    monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
     monkeypatch.setattr(agents, "_version_upgrade", lambda *a, **k: str)
+    monkeypatch.setattr(agents, "_effective_window_env", lambda *a, **k: {})
+    monkeypatch.setattr(keystore, "prompts_allowed", lambda: True)
     monkeypatch.setattr(provider_health, "check", lambda *a, **k: SimpleNamespace(ok=True))
-    for name, model in (("supervisor", default_model("claude", supervisor=True)), ("developer", default_model("claude"))):
-        p = profiles.Profile(name=name, description="", provider="claude", prompt="")
-        assert agents.routing_default_model(p, str(tmp_path), env={}) == model
+    ws = Workspace("w", str(tmp_path), "w", "root", "", None, str(tmp_path), None, "", 0) if checkout else None
+    policy = RoutingPolicy.load(str(tmp_path), workspace=ws)
+    assert policy.runs("supervisor")[1] == default_model("claude", supervisor=True)
+    assert policy.runs("developer")[1] == default_model("claude")

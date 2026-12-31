@@ -2832,13 +2832,16 @@ def routing_model(profile, repo_root: str, *, cwd: str | None = None,
 
 
 def routing_default_model(profile, repo_root: str, *, cwd: str | None = None,
-                          env: dict[str, str] | None = None) -> str | None:
-    """``routing_model`` for a profile that leaves its model unset."""
+                          env: dict[str, str] | None = None, root: bool = False) -> str | None:
+    """``routing_model`` for a profile that leaves its model unset. ``root``: for a session's
+    root (_heavy_root), which takes the heavy fallback where it can run, as its launch does."""
     ws = _preview_workspace(repo_root, cwd)
     heavy = None
-    if profile.name == "supervisor":    # a session's root: the model its launch would take
-        root = Agent("preview", ws.id, profile.name, profile.provider, None, "interactive", "starting", "", None, 0)
-        heavy = _heavy_can_run(profile, ws, root, env or {})
+    if root:
+        candidate = Agent("preview", ws.id, profile.name, profile.provider, None, "interactive", "starting", "",
+                          None, 0)
+        route = env if env is not None else {**os.environ, **profile.env}
+        heavy = _heavy_can_run(profile, ws, candidate, route)
     return providers.default_launch_model(profile, ws.path, env=env, repo_root=ws.repo_root,
                                           upgrade=_version_upgrade(profile, ws, effective=env), heavy=heavy)
 

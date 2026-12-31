@@ -21,6 +21,9 @@ from brindle.service.dto import (
 )
 from brindle.service.errors import ServiceError
 
+# A session's root runs these: the Agents page shows them on the model a root launches with.
+ROOT_PROFILES = frozenset({agents.SUPERVISOR})
+
 
 def provider_name(provider: str | None) -> str | None:
     return team_policy.CLI_NAMES.get(provider, provider) if provider else None
@@ -208,7 +211,9 @@ class RoutingPolicy:
                 acc = team_policy.Access(org_id=acc.org_id, error=str(e))
         from brindle.policy import workspace_models
 
-        model_fields = workspace_models(workspace, user_library=user_library) if workspace else None
+        # The supervisor row is a session's root: shown on the model its launch takes.
+        model_fields = workspace_models(workspace, user_library=user_library,
+                                        root_profiles=ROOT_PROFILES) if workspace else None
         return cls(acc, managed, repo_root, user_library=user_library, _model_fields=model_fields)
 
     @property
@@ -221,7 +226,8 @@ class RoutingPolicy:
             from brindle.policy import _profile_fields
 
             resolved = self._model_fields(profile) if self._model_fields else None
-            self._runs[profile] = resolved or _profile_fields(profile, self.repo_root, user_library=self.user_library)
+            self._runs[profile] = resolved or _profile_fields(profile, self.repo_root, user_library=self.user_library,
+                                                              root=profile in ROOT_PROFILES)
         return self._runs[profile]
 
     def runs(self, profile: str) -> tuple[str | None, str | None]:
