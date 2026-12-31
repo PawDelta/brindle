@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from brindle import cloud_credential, company_login, config, private_file
-from brindle.providers import SingleFlight
+from brindle.singleflight import SingleFlight
 
 CACHE_SECONDS = 30.0
 LAUNCH_CACHE_SECONDS = 300.0

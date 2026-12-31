@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 
 from starlette.requests import Request
 
-from brindle import codex_hook, entry, provider_homes, providers, providers_install, quota, spawn
+from brindle import codex_hook, entry, provider_homes, providers, providers_install, quota, spawn, statusline
 from brindle.daemon import routes_read
 from brindle.profiles import Profile
 
@@ -122,12 +122,12 @@ def test_desktop_codex_usage_only_serves_rollouts_from_current_login(tmp_path, m
 
 def test_served_claude_usage_follows_subscription_switch_and_back(tmp_path, monkeypatch):
     config = tmp_path / ".claude.json"
-    monkeypatch.setattr(providers, "claude_global_config", lambda: str(config))
+    monkeypatch.setattr(provider_homes, "claude_global_config", lambda: str(config))
     monkeypatch.setattr(providers, "claude_binary", lambda: "claude")
     # On Windows the launch command asks the CLI its version first; the tests' claude is a stub.
     monkeypatch.setattr(providers_install, "probe_version", lambda path: "2.1.139")
     monkeypatch.setattr(provider_homes, "launch_env", lambda provider: {"CLAUDE_CONFIG_DIR": str(tmp_path)})
-    monkeypatch.setattr(providers, "_own_status_line", lambda project: None)
+    monkeypatch.setattr(statusline, "own_status_line", lambda project: None)
     monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
     monkeypatch.setattr(quota, "_refresh_codex_lazily", lambda: None)
     monkeypatch.setattr(quota, "_claude_usage_at", 0.0)
@@ -182,7 +182,7 @@ def test_served_claude_usage_follows_subscription_switch_and_back(tmp_path, monk
     else:
         name, identity = words[0].split("=", 1)
     monkeypatch.setenv(name, identity)
-    providers.status_line(json.dumps({"rate_limits": {
+    statusline.status_line(json.dumps({"rate_limits": {
         "five_hour": {"used_percentage": 79}}}))
     assert served()["windows"][0]["used"] == 79
     login("A")
@@ -192,11 +192,11 @@ def test_served_claude_usage_follows_subscription_switch_and_back(tmp_path, monk
     assert quota.refresh_claude_usage(force=True)
 
     # An older CLI still carries B's status-line reading after switching back.
-    providers.status_line(json.dumps({"rate_limits": {
+    statusline.status_line(json.dumps({"rate_limits": {
         "five_hour": {"used_percentage": 78}}}))
     assert served()["windows"][0]["used"] == 25
     monkeypatch.delenv("BRINDLE_CLAUDE_USAGE_IDENTITY")
-    providers.status_line(json.dumps({"rate_limits": {
+    statusline.status_line(json.dumps({"rate_limits": {
         "five_hour": {"used_percentage": 78}}}))
     assert served()["windows"][0]["used"] == 25
 

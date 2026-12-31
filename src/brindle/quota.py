@@ -690,9 +690,9 @@ def _key_billed(provider: str, *, auth: str | None = None) -> bool:
     status line once recorded doesn't apply."""
     if provider != "claude" or auth == "subscription":
         return False
-    from brindle import providers
+    from brindle import claude_auth
 
-    return providers.claude_credential(auth=auth).keyed
+    return claude_auth.claude_credential(auth=auth).keyed
 
 
 def _managed_for(repo_root: str | None):
@@ -722,9 +722,9 @@ def _effective_route_env(provider: str, repo_root: str | None = None,
     ``connections._selectors`` blanks that clear an inherited/stored cloud route)."""
     out: dict[str, str] = {}
     if provider == "claude":
-        from brindle import company_identity, company_login, providers
+        from brindle import claude_auth, company_identity, company_login
 
-        if providers.claude_org_managed():
+        if claude_auth.claude_org_managed():
             return out
         try:
             enforced = company_identity.enforced_route_env()
@@ -795,9 +795,9 @@ def _route_scope(provider: str, *, repo_root: str | None = None,
         parts.append("key")
     route = _effective_route_env(provider, repo_root, env)
     if provider == "claude":
-        from brindle import providers
+        from brindle import claude_auth
 
-        org_managed = providers.claude_org_managed()
+        org_managed = claude_auth.claude_org_managed()
         if org_managed:
             parts.append(f"org-managed:{org_managed}")
         for var in _CLAUDE_NON_SUBSCRIPTION_VARS:

@@ -225,6 +225,14 @@ def launch_env(provider: str) -> dict[str, str]:
     return _prepared(provider, where) if where is not None and isolated(provider) else {}
 
 
+def claude_global_config() -> str:
+    """Claude Code's global state file, where it records trusted folders:
+    ``.claude.json`` in its config folder when that is moved (brindle's own,
+    or ``$CLAUDE_CONFIG_DIR``), else ``~/.claude.json``."""
+    config = launch_env("claude").get("CLAUDE_CONFIG_DIR") or os.environ.get("CLAUDE_CONFIG_DIR")
+    return os.path.join(config, ".claude.json") if config else os.path.expanduser("~/.claude.json")
+
+
 def decide(provider: str) -> str | None:
     """The config home a new agent on ``provider`` runs with, decided once
     (at spawn) and stored on it: brindle's home's path, or "" for the
@@ -402,10 +410,10 @@ def _person_servers() -> dict:
 def copy_mcp_servers(where: Path) -> bool:
     """Copy the person's user-scope MCP servers into brindle's Claude home
     ``where``, once (see the module docstring). Whether it merged any now."""
-    from brindle import providers
-
     if (where / MCP_MARKER).exists():
         return False
+    from brindle import providers
+
     with providers._config_lock():
         if (where / MCP_MARKER).exists():   # another launch copied while this one waited
             return False

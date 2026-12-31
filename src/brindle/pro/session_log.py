@@ -29,7 +29,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from typing import Any
 
-from brindle import bus, chat_cache, filelock, knowledge, plan_outbox
+from brindle import bus, chat_cache, filelock, knowledge
 from brindle.db import DB, Agent
 
 RENEW_SECONDS = 60          # a running session's status is renewed this often (section 5.11)
@@ -394,6 +394,8 @@ def status_body(db: DB, root_id: str, event: str) -> dict[str, Any]:
 
 def _queue(db: DB, org: str, owner: str, root_id: str, tail: str, body: dict) -> str:
     """One row written to the session's outbox doc. Its key (``client_id``)."""
+    from brindle import plan_outbox
+
     if tail == "/status":
         # Bind even a finish to the account receiving this row, after any offer changes.
         body = {**body, **request_fields(db, root_id, org, owner)}
@@ -1080,6 +1082,8 @@ FAILED_PRESET = "preset"      # Agent.failed_why: service.inbox.FAILED says it t
 def _queue_fail(db: DB, made: dict[str, Any], reason: str) -> str | None:
     """``fail`` for the request written to the outbox, to be sent when the link next can; the conversation
     to wake, or None when there is no one to send it for. One row per request: a repeat is the same row."""
+    from brindle import plan_outbox
+
     org, conv = made.get("org"), str(made.get("conv") or "")
     # The accepting person, kept with the request: with no link signed in, or another account's, the row
     # waits in the outbox until that account's link next sends.

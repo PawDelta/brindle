@@ -137,11 +137,11 @@ def apply(profile, repo_root: str | None = None):
 def _org(provider: str, repo: str | None) -> tuple[str | None, dict[str, str]]:
     """Why the org, not the person, decides how ``provider`` connects (None
     when it doesn't), and the variables of the route it sets, when it sets one."""
-    from brindle import company_identity, providers
+    from brindle import claude_auth, company_identity
     from brindle.pro import managed_models
 
     if provider == "claude":
-        if what := providers.claude_org_managed():
+        if what := claude_auth.claude_org_managed():
             return f"Claude Code's managed settings on this machine ({what}) decide how Claude connects", {}
         if (enforced := company_identity.enforced_route_env()) is not None:
             return "your org enforces its company identity for Claude Code", dict(enforced)

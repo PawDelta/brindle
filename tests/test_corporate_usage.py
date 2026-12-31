@@ -50,7 +50,7 @@ def _claude_login(tmp_path, monkeypatch, account: dict):
     cfg.write_text(json.dumps({"oauthAccount": account}), encoding="utf-8")
     for var in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_BASE_URL"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr(providers, "claude_global_config", lambda: str(cfg))
+    monkeypatch.setattr(provider_homes, "claude_global_config", lambda: str(cfg))
     monkeypatch.setattr(provider_homes, "launch_env", lambda provider: {"CLAUDE_CONFIG_DIR": str(tmp_path)})
     monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
     return cfg
@@ -509,7 +509,7 @@ def test_real_limit_error_on_corporate_unknown_usage_still_triggers_failover(
     """When corporate usage is unknown (Bedrock / OAuth token / API key / 403), a real quota or
     spend limit error from the CLI must still record LIMITED and trigger failover."""
     # No .claude.json oauthAccount AND Bedrock route active (unknown usage).
-    monkeypatch.setattr(providers, "claude_global_config", lambda: str(tmp_path / "missing.claude.json"))
+    monkeypatch.setattr(provider_homes, "claude_global_config", lambda: str(tmp_path / "missing.claude.json"))
     monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
     monkeypatch.setattr(preflight, "check", lambda provider, repo_root=None, **kw: [])
     monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: tmux.PaneSnapshot())

@@ -289,14 +289,14 @@ def stored_env() -> dict[str, str]:
     """The company's Claude Code environment stored by company login, for
     ``agents.agent_env``. Empty when none, or when Claude Code's own managed
     settings pick the backend and credential (they take precedence)."""
-    from brindle import providers
+    from brindle import claude_auth
 
     try:
         got = config.user_settings().get(ENV_KEY)
     except (OSError, ValueError):
         return {}
     env = got.get("env") if isinstance(got, dict) else None
-    if not isinstance(env, dict) or providers.claude_org_managed():
+    if not isinstance(env, dict) or claude_auth.claude_org_managed():
         return {}
     if not got.get("self_serve") and got.get("org") != _current_org():
         log.warning("the stored company agent setup is for another org; run `brindle login`")
