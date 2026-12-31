@@ -23,7 +23,8 @@ brindle sends it after that is typed in as a new turn once it's idle.
 
 agy's hooks, mapped onto brindle's:
 - ``PreInvocation`` before each model call: working. ``invocationNum`` 0 means
-  a new turn, typed by the user unless brindle just delivered a message.
+  a new turn, typed by the user unless brindle just delivered a message. After
+  a compaction it also sends the agent its instructions again.
 - ``Stop``: a queued message is typed in as a new turn, and so is what
   brindle's Stop hook would block with (the report reminder, autopilot): a
   ``{"decision": "continue"}`` turn would have no MCP tools to act on it.
@@ -315,6 +316,54 @@ AUTH_ERROR = re.compile(
 )
 
 
+# The last compaction (conversation:step) an agent was sent its instructions after.
+INSTRUCTED_AFTER = "agy-instructed-after"
+# How much of the transcript's end to look for one in: this runs before each model call.
+CHECKPOINT_TAIL = 1_000_000
+
+
+def _last_compaction(path: Path) -> int | None:
+    """The step of the latest compaction near the end of an agy transcript, unless
+    the warm-up, which carries the instructions, was typed in after it (a resume)."""
+    with path.open("rb") as f:
+        f.seek(max(0, path.stat().st_size - CHECKPOINT_TAIL))
+        lines = f.read().decode("utf-8", errors="replace").splitlines()
+    for line in reversed(lines):
+        if '"USER_INPUT"' in line and WARMUP_END in line:
+            return None
+        if '"CHECKPOINT"' not in line:
+            continue
+        try:
+            step = json.loads(line)
+        except ValueError:      # cut by the tail, or still being written
+            continue
+        if step.get("type") == "CHECKPOINT":
+            return step.get("step_index")
+    return None
+
+
+def _instructions_after_compaction(db, agent) -> dict | None:
+    """agy has no compaction hook, and its summary replaces the warm-up that carried
+    the agent's instructions: send them again, once per compaction, before the
+    next model call. agy keeps an injected message in the conversation.
+
+    Not a custom agent (``--agent``), whose system prompt would last: agy 1.6.7
+    gives one only the built-in tools its file names, so no shell or edits by default."""
+    from brindle import agents, usage
+
+    path = usage._antigravity_transcript(agent)
+    step = _last_compaction(path) if path else None
+    ws = db.get_workspace(agent.workspace_id)
+    if step is None or ws is None:
+        return None
+    prompt = agents._profile_for(db, agent, ws).prompt
+    if not prompt or not db.claim_mark(agent.id, INSTRUCTED_AFTER, f"{agent.session_ref}:{step}")[0]:
+        return None
+    return {"injectSteps": [{"systemMessage": {"systemMessage": (
+        "The conversation was compacted, so here are brindle's instructions for this session again. They still "
+        f"apply in full; carry on with the work in progress.\n\n{format_delivered_message(prompt)}")}}]}
+
+
 def handle_hook(db, agent_id: str, event: str, payload: dict) -> dict | None:
     """Translate one agy hook into brindle's own (``agents.handle_hook``) and
     its answer back into agy's format."""
@@ -338,7 +387,7 @@ def handle_hook(db, agent_id: str, event: str, payload: dict) -> dict | None:
                 autopilot.user_spoke(db, agent)
         if payload.get("invocationNum", 0) == 0:
             agents.note_turn_started(db, agent_id)   # a stopped delivery's outcome: unknown from here
-        return None
+        return _instructions_after_compaction(db, db.get_agent(agent_id))
     if event == "agy-post-tool":
         agents.handle_hook(db, agent_id, "tool-done", base)
         return None
