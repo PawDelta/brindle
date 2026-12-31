@@ -19,3 +19,11 @@ Rules:
 - A message always carries the standard Unicode character. Only the drawing is brindle's, so older apps, Slack and copied text keep working.
 - Skin tones and flags are not recoloured. Neutrals are kept light enough to be seen on the dark canvas.
 - The licence notices of all three outside sources ship with the app, and Noto's say that the art was changed.
+
+## Licence texts
+
+`licenses/` holds the originals, fetched from each project on 2026-12-30, because the Iconify packages leave them out.
+
+- Fluent Emoji: `LICENSE` in microsoft/fluentui-emoji.
+- flag-icons: `LICENSE` in lipis/flag-icons.
+- Noto: the drawings are covered by `2D/svg/LICENSE` in googlefonts/noto-emoji (Apache 2.0; `svg/LICENSE` before September 2026). That repository's top-level `LICENSE` is the Open Font License and is for the fonts, which we don't use. `noto-emoji-svg-NOTICE.txt` is the notice, `noto-emoji-Apache-2.0.txt` the full licence.
