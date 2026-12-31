@@ -713,7 +713,7 @@ describe("Chat draft_isolation", () => {
   });
 
   it.each([
-    ["Message #general", "   "],
+    ["Message #general", "\ud800"],
     ["Reply", "a".repeat(16385)],
   ])("rejects invalid text before staging a file in %s", async (placeholder, draft) => {
     const store = createAppStore();

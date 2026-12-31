@@ -17,6 +17,7 @@ import { LibraryLink, planMentions, type LinkableDocs } from "./LibraryLink";
 import { MessageList, type Chosen } from "./MessageList";
 import { isTeamSuggestion } from "./RuleSuggestion";
 import { MessageRow } from "./MessageRow";
+import { TeamChatDrop } from "./TeamChatDrop";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
 import { ShareLinkedPlan } from "./people";
 import { useConvTitle } from "./sidebarPeople";
@@ -61,6 +62,7 @@ export function ThreadPanel({ client, conv, root, people, linkable, at, onClose,
   const markRead = useReadMarker(client, { conv }, root);
   return (
     <RailShell label="Thread" testId="thread-panel" folded={folded} replaceWhenFolded railStyle="w-[360px] bg-canvas-2">
+      <TeamChatDrop enabled={row?.state !== "archived"}>{(drop) => <>
       <div className="flex min-h-[52px] shrink-0 items-center gap-2 border-b border-line pl-4 pr-2">
         {folded && <button type="button" className="flex shrink-0 items-center gap-1.5 rounded-sm text-xs text-ink-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink"
           aria-label="Back to conversation" onClick={onClose}><ArrowLeftIcon size={16} />
@@ -104,11 +106,12 @@ export function ThreadPanel({ client, conv, root, people, linkable, at, onClose,
         empty={w?.loaded && !w.stale && <p className="mt-4 text-xs text-ink-3" data-state="empty">No replies yet.</p>}
       />
       <div className="shrink-0 px-4 pb-6 pt-2">
-        <Composer compact="reply" value={text} onText={setText} onSend={send} people={planMentions(people, linkable, pickLink)} placeholder={row?.state === "archived" ? "This channel is read-only" : "Reply"} draftKey={draftKey} attach={false} autoFocus testId="thread-composer"
+        <Composer compact="reply" value={text} onText={setText} onSend={send} {...drop} people={planMentions(people, linkable, pickLink)} placeholder={row?.state === "archived" ? "This channel is read-only" : "Reply"} draftKey={draftKey} autoFocus testId="thread-composer"
           disabled={row?.state === "archived"}
           above={linked && <ShareLinkedPlan key={linked.id} client={client} conv={conv} doc={linked.id} />}
           addSlot={(visible, onClose) => <LibraryLink {...linkable} client={client} conv={conv} visible={visible} onClose={onClose} onLink={pickLink} disabled={row?.state === "archived"} />} />
       </div>
+      </>}</TeamChatDrop>
     </RailShell>
   );
 }

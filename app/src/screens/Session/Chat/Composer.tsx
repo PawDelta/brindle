@@ -18,6 +18,7 @@ import { notKeyed } from "../../../lib/typedText";
 import { useDismiss } from "../../../media/useDismiss";
 import type { ChatMention } from "../../../store/chat";
 import { isPlanDoc } from "../../Library/libraryStages";
+import { fitChatFile, isChatImage } from "../../Chat/chatFiles";
 import { useChatMentions, type MentionScope } from "../Visuals/Mentions";
 
 export interface ComposerSend {
@@ -66,6 +67,7 @@ export interface ComposerProps {
   testId?: string;
   /* Whether files can be attached (a channel's message takes them once l2 uploads them). */
   attach?: boolean;
+  teamChatFiles?: boolean;
 }
 
 /** Text typed elsewhere (the agent's pane) put in the box at its caret, the keyboard moved to the box with it:
@@ -180,7 +182,7 @@ function mentionsIn(text: string, people?: MentionScope): ChatMention[] {
   return people.people.filter((p) => named.has(p.name.toLowerCase())).map((p) => ({ handle: p.name, sub: p.key }));
 }
 
-export function Composer({ value: text, onText, onSend, busy = false, disabled = false, placeholder, people, draftKey, addSlot, dropping = false, droppedFiles, onFilesConsumed, label, above, notice, actions, error: heldError, onError, typing, native = false, compact, testId = "composer", attach = true, autoFocus }: ComposerProps): ReactElement {
+export function Composer({ value: text, onText, onSend, busy = false, disabled = false, placeholder, people, draftKey, addSlot, dropping = false, droppedFiles, onFilesConsumed, label, above, notice, actions, error: heldError, onError, typing, native = false, compact, testId = "composer", attach = true, autoFocus, teamChatFiles = false }: ComposerProps): ReactElement {
   const { files, pastes, linked, token: pending } = useSyncExternalStore(watch, () => slots.get(draftKey) ?? EMPTY);
   const setFiles = (next: Next<Attached[]>) => change(draftKey, (s) => ({ ...s, files: resolve(next, s.files) }));
   const setPastes = (next: Next<Pasted[]>) => change(draftKey, (s) => ({ ...s, pastes: resolve(next, s.pastes) }));
@@ -290,7 +292,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   const addFiles = async (list: File[], pasted = false) => {
     if (!list.length) return;
     const key = draftKey;
-    const { added, error } = await readAttached(list, pasted);
+    const { added, error } = await readAttached(list, pasted, teamChatFiles);
     if (!still(key)) return;
     if (added.length) setFiles((now) => [...now, ...added]);
     setError(error);
@@ -569,15 +571,21 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
 export const addChoice = "flex w-full items-center gap-2 rounded-[4px] px-2 py-1 text-sm text-ink hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ink-2 disabled:opacity-[var(--dim)]";
 
 /* Dropped, picked or pasted files read for their chips, and what to say of any that can't be. */
-export async function readAttached(list: File[], pasted = false): Promise<{ added: Attached[]; error: string | null }> {
-  const read = await Promise.allSettled(list.map(fileAttachment));
+export async function readAttached(list: File[], pasted = false, teamChat = false): Promise<{ added: Attached[]; error: string | null }> {
+  const fitted = teamChat ? await Promise.all(list.map(fitChatFile)) : list;
+  const read = await Promise.allSettled(fitted.map((file) => file && fileAttachment(file)));
   const added = read.flatMap((r, i): Attached[] => {
-    if (r.status !== "fulfilled") return [];
-    const type = list[i].type;
-    return [{ id: ++nextChipId, ...r.value, bytes: list[i].size, image: type.startsWith("image/") ? `data:${type};base64,${r.value.data_base64}` : null, pasted }];
+    const file = fitted[i];
+    if (r.status !== "fulfilled" || !r.value || !file) return [];
+    const image = teamChat ? isChatImage(file.type) : file.type.startsWith("image/");
+    return [{ id: ++nextChipId, ...r.value, bytes: file.size, image: image ? `data:${file.type};base64,${r.value.data_base64}` : null, pasted }];
   });
   const unread = list.filter((_, i) => read[i].status === "rejected").map((f) => f.name);
-  return { added, error: unread.length ? `Couldn't read ${unread.join(", ")}.` : null };
+  const oversized = list.filter((_, i) => fitted[i] === null).map((f) => f.name);
+  return { added, error: [
+    oversized.length ? `Files must be 8 MB or smaller: ${oversized.join(", ")}.` : "",
+    unread.length ? `Couldn't read ${unread.join(", ")}.` : "",
+  ].filter(Boolean).join(" ") || null };
 }
 
 /* The files a paste is of, none when it is text. */
