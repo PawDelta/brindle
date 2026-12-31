@@ -199,7 +199,7 @@ def _write_settings(root: Path, folder: Path, selected: str, agent_id: str, serv
     if isinstance(names, str):
         names = [names]
     # Gemini rebuilds project context when it starts a chat with compressed history.
-    context["fileName"] = list(dict.fromkeys([*names, "GEMINI.md", INSTRUCTIONS]))
+    context["fileName"] = list(dict.fromkeys([*names, INSTRUCTIONS]))
     hooks = settings.setdefault("hooks", {})
     for event in HOOKS:
         name = f"brindle-{event}"
