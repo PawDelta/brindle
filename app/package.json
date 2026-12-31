@@ -24,8 +24,11 @@
   },
   "dependencies": {
     "@codemirror/commands": "6.11.1",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/language-data": "6.5.2",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.43.15",
+    "@lezer/highlight": "1.2.5",
     "@tauri-apps/api": "2.12.4",
     "@tauri-apps/plugin-dialog": "2.8.3",
     "@tauri-apps/plugin-notification": "2.7.0",
@@ -38,12 +41,16 @@
     "emojibase-data": "18.0.0",
     "loro-codemirror": "0.3.3",
     "loro-crdt": "1.17.1",
+    "lucide-react": "1.97.0",
     "mermaid": "12.3.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "twitter-text": "3.1.0"
   },
   "devDependencies": {
+    "@iconify-json/flag": "1.2.19",
+    "@iconify-json/fluent-emoji-flat": "1.2.6",
+    "@iconify-json/noto": "1.2.10",
     "@playwright/test": "1.63.0",
     "@tailwindcss/vite": "4.3.3",
     "@tauri-apps/cli": "2.12.3",

@@ -1545,8 +1545,9 @@ describe("App", () => {
     }],
     // The card is drawn on the body, outside the hidden page, so it has to go itself.
     ["the Library over a person's card, which leaves with its page", { screen: "chat", conv: "c_general" } as const, async () => {
+      const message = await screen.findByTestId("message-row");
       const name = await waitFor(() => {
-        const button = screen.getByRole("main").querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"][aria-expanded]');
+        const button = message.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"][aria-expanded]');
         expect(button).toBeTruthy();
         return button!;
       });

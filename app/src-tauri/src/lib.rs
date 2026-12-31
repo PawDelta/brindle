@@ -122,14 +122,17 @@ fn set_inbox_count(app: AppHandle, count: u32) -> Result<(), String> {
 
 /// Open a web page in the system browser (a brindle Pro sign-in, the
 /// pricing page): never in the webview, so the person's own browser session
-/// is used. Only http(s) URLs made of URL characters: anything else could
+/// is used. Only http(s) and explicitly opted-in mailto URLs made of URL characters: anything else could
 /// reach a local handler, and no shell ever sees the string (the URL comes
 /// from the daemon's sign-in flow, which is the person's own engine, but an
 /// argument stays an argument on every platform).
 #[tauri::command]
-fn open_url(url: String) -> Result<(), String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("refusing to open a non-HTTP address".into());
+fn open_url(url: String, allow_mailto: Option<bool>) -> Result<(), String> {
+    if !(url.starts_with("https://")
+        || url.starts_with("http://")
+        || (allow_mailto == Some(true) && url.starts_with("mailto:")))
+    {
+        return Err("refusing to open an unsupported address".into());
     }
     if !url
         .bytes()

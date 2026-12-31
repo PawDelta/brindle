@@ -1,6 +1,7 @@
 /* History of a kept doc: the right-hand panel a plan's History uses, one row per version with a
    picture of its page. Up and down step through the versions that can be opened. */
 
+import { dateTimeTitle, formatTime, useTimeFormat } from "../../lib/timeFormat";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { KeptVisualVersion } from "../../api/client";
 import type { KeptVisualsClient } from "../Session/Visuals/client";
@@ -110,6 +111,7 @@ export function KeptHistory({ client, id, versions, selected, currentRev, onSele
   onSelect(rev: number): void;
   onStep(dir: "up" | "down"): void;
 }) {
+  useTimeFormat();
   const scroll = useRef<HTMLDivElement>(null);
   const [load] = useState(() => queue(3));
   const step = useRef(onStep);
@@ -154,7 +156,7 @@ export function KeptHistory({ client, id, versions, selected, currentRev, onSele
               <span className="min-w-0 flex-1 pt-3 text-[13.5px] leading-[22px]">
                 <span className="flex justify-between gap-2">
                   <span className={saved ? "font-medium text-ink" : ""}>{date ? dayLabel(date) : "Date unknown"}</span>
-                  {date && <time className="shrink-0 text-[12.5px] text-ink-3" title={date.toLocaleString()}>{date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time>}
+                  {date && <time className="shrink-0 text-[12.5px] text-ink-3" title={dateTimeTitle(date)}>{formatTime(date, { hour: "numeric", minute: "2-digit" })}</time>}
                 </span>
                 <span className="block truncate">{under}</span>
               </span>

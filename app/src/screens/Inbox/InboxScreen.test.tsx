@@ -218,7 +218,8 @@ describe("inbox", () => {
     const { sync } = mount(daemon);
     const row = await opened("provider_switch_back");
     expect(within(row).getByTestId("provider-switch").dataset.variant).toBe("notice");
-    expect(row.textContent).toContain(`Switched 2 sessions to ${providerLabel("codex")} and ${providerLabel("antigravity")}, each to its own · Claude’s limit resets at 09:30`);
+    const reset = new Date("2000-01-01T09:30:00Z").toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", timeZone: "UTC" }).replace(/\s/g, "").toLowerCase();
+    expect(row.textContent).toContain(`Switched 2 sessions to ${providerLabel("codex")} and ${providerLabel("antigravity")}, each to its own · Claude’s limit resets at ${reset}`);
     const switched = within(row).getByTestId("provider-switch-sessions").textContent;
     expect(switched).toContain(`sup1 → ${providerLabel("codex")}`);
     expect(switched).toContain(`sup2 → ${providerLabel("antigravity")}`);
@@ -233,7 +234,7 @@ describe("inbox", () => {
 
   it.each([
     ["provider_switch", "claude → opencode · billed per token: opencode", "has no known reset"],
-    ["provider_switch", "claude → codex", "resets at 9:00am", new Date(2026, 10, 16, 9).getTime() / 1000],
+    ["provider_switch", "claude → codex", "resets at", new Date(2026, 10, 16, 9).getTime() / 1000],
     ["provider_switch_back", "opencode → claude", "has quota again"],
   ])("a %s offer's row (%s) says what it costs and why it is offered", async (kind, detail, why, limited_until?: number) => {
     const offer: InboxItemDTO = { kind, reason: "Switch provider or choose Not now", detail, limited_until,
@@ -241,7 +242,9 @@ agent_id: "sup1", workspace_id: "proj", root_id: "sup1", request_id: "sw1" };
     const { sync } = mount(new FakeDaemon({ sessions: [session], workspaces: [root, worker], inbox: [offer] }));
     await waitFor(() => expect(card(kind)).toBeTruthy());
     const summary = within(card(kind)).getByTestId("row-summary").textContent;
-    expect(summary).toContain(why);
+    const reset = limited_until === undefined ? "" : new Date(limited_until * 1000)
+      .toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }).replace(/\s/g, "").toLowerCase();
+    expect(summary).toContain(reset ? `${why} ${reset}` : why);
     expect(summary?.includes("billed per token")).toBe(detail.includes("billed per token"));
     expect(screen.getByTestId("inbox-waiting").contains(card(kind))).toBe(true);   // a live offer isn't filed as done
     sync.stop();

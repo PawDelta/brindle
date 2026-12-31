@@ -27,6 +27,7 @@
    live board; Send back sends the person's picks and threads back to the supervisor,
    who publishes a new revision. A write names the revision on screen: a newer one is a 409. */
 
+import { formatTime, useTimeFormat } from "../../../lib/timeFormat";
 import { Suspense, lazy, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type MouseEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { useTopEffect } from "../../../lib/inFront";
 import type { AccountInfo, DocRevisionComparison, DocScope, Job, LibraryPerson, Plan, PlanAnchor, PlanChange, PlanVersion, PlanVersionAction, SharedDesign, VisualDTO } from "../../../api/client";
@@ -643,6 +644,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   workItems: WorkItem[] | null;
   workItem: WorkItem | null;
 }) {
+  useTimeFormat();
   const client = author?.client;
   const workItem = work?.state?.epic ?? (receivedWorkItem && { ...receivedWorkItem, display: receivedWorkItem.key });
   // The live review: the app's live channel, or the host's review without the text (readerClient.ts).
@@ -2194,7 +2196,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const older = historical && historical.comparison.revision.rev !== plan.rev;
   const readerLead = <BackOwnsEscape.Provider value={!historyOpen}>{chrome?.lead}</BackOwnsEscape.Provider>;
   const versionControl = historyOpen ? <span className="truncate text-[12.5px] text-ink-2">
-    {older ? `As it was on ${new Date(historical.at * 1000).toLocaleString([], { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "Latest version"}
+    {older ? `As it was on ${formatTime(new Date(historical.at * 1000), { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "Latest version"}
   </span> : versionPicker;
   const historyActions = <>
     {!historyOpen && toolbarActions}
