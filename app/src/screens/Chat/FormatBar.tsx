@@ -1,5 +1,5 @@
-import { ALargeSmall, Bold, Italic, Link, List, ListOrdered, Underline } from "lucide-react";
-import { Fragment } from "react";
+import { ALargeSmall, Bold, Italic, Link, List, ListOrdered, Maximize2, Minimize2, Underline } from "lucide-react";
+import { Fragment, type KeyboardEvent } from "react";
 import { shortcut } from "../../lib/platform";
 import { linkLabel } from "../Knowledge/Markdown";
 
@@ -17,6 +17,17 @@ export const formatShortcut = (key: string) => BUTTONS.find((button) => "key" in
 const buttonClass = "inline-flex size-7 shrink-0 items-center justify-center rounded-[4px] text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink-2 disabled:opacity-[var(--dim)]";
 const glyph = { size: 17, strokeWidth: 1.75, "aria-hidden": true } as const;
 
+export function isNewline(e: KeyboardEvent, expanded: boolean) {
+  return e.shiftKey !== (expanded && !e.metaKey && !e.ctrlKey);
+}
+
+export function ExpandedKeys({ action }: { action: "send" | "save" }) {
+  return <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 text-[11px] text-ink-3 [&_kbd]:rounded [&_kbd]:border [&_kbd]:px-0.5">
+    <span className="whitespace-nowrap"><kbd>Enter</kbd> new line</span>
+    <span className="whitespace-nowrap"><kbd>Shift</kbd> <kbd>Enter</kbd> {action}</span>
+  </div>;
+}
+
 export function FormatToggle({ open, disabled, toggle }: { open: boolean; disabled: boolean; toggle(): void }) {
   return <button type="button" aria-label="Formatting" title="Formatting" aria-expanded={open} disabled={disabled}
     className={buttonClass + (open ? " bg-surface-2 text-ink" : "")} onMouseDown={(e) => e.preventDefault()} onClick={toggle}>
@@ -24,8 +35,17 @@ export function FormatToggle({ open, disabled, toggle }: { open: boolean; disabl
   </button>;
 }
 
+export function ExpandToggle({ open, disabled, toggle }: { open: boolean; disabled: boolean; toggle(): void }) {
+  const Icon = open ? Minimize2 : Maximize2;
+  const label = open ? "Collapse message" : "Expand message";
+  return <button type="button" aria-label={label} title={label} aria-expanded={open} disabled={disabled}
+    className={buttonClass} onMouseDown={(e) => e.preventDefault()} onClick={toggle}>
+    <Icon {...glyph} />
+  </button>;
+}
+
 export function FormatBar({ disabled, apply }: { disabled: boolean; apply(command: FormatCommand): void }) {
-  return <div role="toolbar" aria-label="Message formatting" className="flex shrink-0 items-center gap-0.5 px-1.5 pt-1.5">
+  return <div role="toolbar" aria-label="Message formatting" className="flex shrink-0 flex-wrap items-center gap-0.5 px-1.5 pt-1.5">
     {BUTTONS.map(({ command, label, Icon, ...options }) => <Fragment key={command}>
       {"divider" in options && <span aria-hidden className="mx-1 h-4 w-px bg-line" />}
       <button type="button" aria-label={label} title={"key" in options ? `${label} (${shortcut(`⌘${options.key.toUpperCase()}`)})` : label}

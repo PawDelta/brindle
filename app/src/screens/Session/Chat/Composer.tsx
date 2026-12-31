@@ -4,8 +4,8 @@
    Send: the draft goes to `onSend` as one text (what was typed, then each paste in full) with the files;
    on success what was sent leaves the draft, on failure the draft stays and the line says why.
    Attach: picked, pasted and dropped files are read here as bytes ({name, data_base64}), never a path, and
-   wait as chips for Send. A paste over 30 lines or 4096 UTF-8 bytes becomes a chip too.
-   Each draft (text, files, pasted-text chips) lives in a store keyed by `draftKey`, not in the component,
+   wait as chips for Send. In the normal box a paste over 30 lines or 4096 UTF-8 bytes becomes a chip too.
+   Each draft (including its expanded state) lives in a store keyed by `draftKey`, not in the component,
    so a box unmounted mid-draft comes back as it was. */
 
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
@@ -14,14 +14,15 @@ import type { AnalysisDoc } from "../../../api/client";
 import type { ChatAttachmentDTO } from "../../../api/schema";
 import { CloseIcon, FileIcon, PaperclipIcon, PlusIcon, TextLinesIcon } from "../../../components/icons";
 import { button, main } from "../../../components/ui";
+import { commandKey } from "../../../lib/platform";
 import { notKeyed } from "../../../lib/typedText";
 import { useDismiss } from "../../../media/useDismiss";
 import { typeInto } from "../../../media/typeInto";
 import type { ChatMention } from "../../../store/chat";
 import { isPlanDoc } from "../../Library/libraryStages";
 import { fitChatFile, isChatImage } from "../../Chat/chatFiles";
-import { continueList, editChatFormat, FormatBar, formatShortcut, FormatToggle, type ChatFormatEdit, type FormatCommand } from "../../Chat/FormatBar";
-import { commandKey } from "../../../lib/platform";
+import { byteCount, chatBudgetLabel, chatBytesLeft } from "../../Chat/chatText";
+import { continueList, editChatFormat, ExpandedKeys, ExpandToggle, FormatBar, formatShortcut, FormatToggle, isNewline, type ChatFormatEdit, type FormatCommand } from "../../Chat/FormatBar";
 import { chatPlainText } from "../../Knowledge/Markdown";
 import { useChatMentions, type MentionScope } from "../Visuals/Mentions";
 
@@ -84,8 +85,6 @@ export interface ChatBoxTyping {
 export const PASTE_LINES = 30;
 export const PASTE_BYTES = 4096;
 
-const utf8 = new TextEncoder();
-const byteCount = (text: string) => utf8.encode(text).length;
 /* Lines are the line breaks in the text, not where a long line wraps; a last line with no break after it counts too. */
 export function lineCount(text: string): number {
   const breaks = text.split("\n").length - 1;
@@ -119,8 +118,8 @@ export const removeClass = "inline-flex size-5 shrink-0 items-center justify-cen
    while another box for the same key is showing updates that one too. `token` is the request out for the
    key, if any: it outlives the component, so a remounted box can't send the same draft again. `reading`
    counts the adds whose files are still being read or shrunk: the draft waits for them. */
-interface Slot { text: string; files: Attached[]; pastes: Pasted[]; linked: AnalysisDoc | null; token: number | null; hasPaste: boolean; reading: number }
-const EMPTY: Slot = { text: "", files: [], pastes: [], linked: null, token: null, hasPaste: false, reading: 0 };
+interface Slot { text: string; files: Attached[]; pastes: Pasted[]; linked: AnalysisDoc | null; token: number | null; hasPaste: boolean; expanded: boolean; reading: number }
+const EMPTY: Slot = { text: "", files: [], pastes: [], linked: null, token: null, hasPaste: false, expanded: false, reading: 0 };
 const slots = new Map<string, Slot>();
 // A send can outlive its box. Keep its identity across remounts and busy transitions, until the draft changes.
 const identities = new Map<string, object>();
@@ -192,7 +191,8 @@ function mentionsIn(text: string, people?: MentionScope): ChatMention[] {
 const FORMAT_KEY = "brindle.chat.formatting";
 
 export function Composer({ value: text, onText, onSend, busy = false, disabled = false, placeholder, people, draftKey, addSlot, dropping = false, droppedFiles, onFilesConsumed, label, above, notice, actions, error: heldError, onError, typing, native = false, compact, testId = "composer", attach = true, autoFocus, teamChatFiles = false }: ComposerProps): ReactElement {
-  const { files, pastes, linked, token: pending, reading } = useSyncExternalStore(watch, () => slots.get(draftKey) ?? EMPTY);
+  const { files, pastes, linked, token: pending, expanded: draftExpanded, reading } = useSyncExternalStore(watch, () => slots.get(draftKey) ?? EMPTY);
+  const expanded = !!compact && draftExpanded;
   const setFiles = (next: Next<Attached[]>) => change(draftKey, (s) => ({ ...s, files: resolve(next, s.files) }));
   const setPastes = (next: Next<Pasted[]>) => change(draftKey, (s) => ({ ...s, pastes: resolve(next, s.pastes) }));
   const [ownError, setOwnError] = useState<string | null>(null);
@@ -247,7 +247,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
       editor.current?.setSelectionRange(...caret.current);
       caret.current = null;
     }
-  }, [text]);
+  }, [text, expanded]);
   useEffect(() => {
     const el = editor.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -262,18 +262,22 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     return () => watcher.disconnect();
   }, []);
 
-  const canSend = !disabled && !reading && (text.trim().length > 0 || files.length > 0 || pastes.length > 0);
+  const hasText = !!text.trim();
+  // What was typed, then every paste in full, in the order pasted.
+  const parts = [...(hasText ? [text] : []), ...pastes.map((p) => p.text)];
+  const compactBody = compact ? parts.join("\n") : undefined;
+  const remaining = compactBody === undefined ? Infinity : chatBytesLeft(compactBody);
+  const canSend = !disabled && !reading && remaining >= 0 && (parts.length > 0 || files.length > 0);
   // One request out per draft (held in the store, so a remounted box respects it), and each releases the
   // lock once, by its own token: a request that ends late can't unlock one sent after it.
   const submit = async () => {
     if ((slots.get(draftKey) ?? EMPTY).token !== null || !canSend) return;
     const token = ++nextRequest;
     const started = { key: draftKey, text, files, pastes, linked };
-    const typed = !!text.trim() && !slots.get(draftKey)?.hasPaste && !pastes.length && !files.length;
+    const typed = hasText && !slots.get(draftKey)?.hasPaste && !pastes.length && !files.length;
     const release = () => change(started.key, (s) => (s.token === token ? { ...s, token: null } : s));
     change(draftKey, (s) => ({ ...s, token }));
-    // What was typed, then every paste in full, in the order pasted.
-    const body = [...(text.trim() ? [text] : []), ...pastes.map((p) => p.text)].join("\n");
+    const body = compactBody ?? parts.join("\n");
     setError(null);
     try {
       const addressed = compact ? chatPlainText(body, true) : body;
@@ -287,6 +291,8 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
         pastes: s.pastes.filter((p) => !started.pastes.includes(p)),
         linked: s.linked === started.linked ? null : s.linked,
         token: s.token === token ? null : s.token,
+        expanded: (s.text !== started.text || s.files.some((f) => !started.files.includes(f))
+          || s.pastes.some((p) => !started.pastes.includes(p)) || s.linked !== started.linked) && s.expanded,
         reading: s.reading,
       }));
       if (still(started.key)) setPreview(null);
@@ -328,7 +334,10 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     const composing = e.nativeEvent.isComposing || e.keyCode === 229;
-    if (compact && !disabled && !composing && !e.altKey) {
+    if (composing || mentions.onKeyDown(e)) return;
+    const modified = e.metaKey || e.ctrlKey;
+    const newline = isNewline(e, expanded);
+    if (compact && !disabled && !e.altKey) {
       const el = e.currentTarget;
       const command = commandKey(e) && !e.shiftKey ? formatShortcut(e.key.toLowerCase()) : undefined;
       if (command) {
@@ -337,7 +346,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
         if (!e.repeat) applyFormat(command);
         return;
       }
-      if (e.key === "Enter" && e.shiftKey && !e.metaKey && !e.ctrlKey) {
+      if (e.key === "Enter" && newline && !modified) {
         const edit = continueList(el.value, el.selectionStart, el.selectionEnd);
         if (edit) {
           e.preventDefault();
@@ -346,8 +355,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
         }
       }
     }
-    if (mentions.onKeyDown(e)) return;
-    if (e.key !== "Enter" || e.shiftKey || composing) return;
+    if (e.key !== "Enter" || newline) return;
     e.preventDefault();
     void submit();
   };
@@ -406,7 +414,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     e.preventDefault();
     const lines = lineCount(pasted);
     const bytes = byteCount(pasted);
-    if (lines > PASTE_LINES || bytes > PASTE_BYTES) setPastes((now) => [...now, { id: ++nextChipId, text: pasted, lines, bytes }]);
+    if (!expanded && (lines > PASTE_LINES || bytes > PASTE_BYTES)) setPastes((now) => [...now, { id: ++nextChipId, text: pasted, lines, bytes }]);
     else {
       insert(pasted);
       markPasted();
@@ -452,12 +460,12 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
       style={{
         overflowY: "auto",
         resize: "none",
-        minHeight: native ? 24 : 22,
-        ...(compact ? { maxHeight: compactDraftHeight } : {}),
+        minHeight: expanded ? "min(170px, 48vh)" : native ? 24 : 22,
+        ...(compact ? { maxHeight: expanded ? "48vh" : compactDraftHeight } : {}),
         // The top line fades while there is more above it.
         ...(scrolled ? { maskImage: "linear-gradient(to bottom, transparent, #000 26px)", WebkitMaskImage: "linear-gradient(to bottom, transparent, #000 26px)" } : {}),
       }}
-      className={`block shrink bg-transparent text-ink outline-none ${dropping ? "placeholder:text-ink" : "placeholder:text-ink-3"} ${compact ? "min-w-0 flex-1" : "mt-3 w-full px-4"} ${native ? "text-[15px] leading-[24px]" : "text-sm leading-[22px]"}`}
+      className={`block shrink bg-transparent text-ink outline-none ${dropping ? "placeholder:text-ink" : "placeholder:text-ink-3"} ${expanded ? "order-first min-w-0 basis-full px-2 py-1" : compact ? "min-w-0 flex-1" : "mt-3 w-full px-4"} ${native ? "text-[15px] leading-[24px]" : "text-sm leading-[22px]"}`}
     />
   );
   const closeAdd = () => {
@@ -526,7 +534,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
       {mentions.list}
       <div
         data-testid="chat-composer"
-        style={{ maxHeight: "40vh" }}
+        style={{ maxHeight: expanded ? undefined : "40vh" }}
         className={`flex min-h-0 flex-col border bg-field transition-[border-color,box-shadow] duration-150 ${compact
           ? "rounded-[4px] border-line-strong focus-within:border-ink-2"
           // Files over the session: the box's edge says where they land, in place of its own focus edge: one firm line, no halo.
@@ -595,9 +603,9 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
             )}
           </div>
         )}
-        {compact && formatOpen && <FormatBar disabled={disabled} apply={applyFormat} />}
+        {compact && (formatOpen || expanded) && <FormatBar disabled={disabled} apply={applyFormat} />}
         {compact ? (
-          <div className={`flex min-h-10 shrink-0 items-center gap-1.5 py-[5px] pr-[5px] ${attach || addSlot ? "pl-[5px]" : "pl-3"}`}>
+          <div className={`flex min-h-10 shrink-0 items-center gap-1.5 py-[5px] pr-[5px] ${expanded ? "flex-wrap" : ""} ${attach || addSlot ? "pl-[5px]" : "pl-3"}`}>
             {(attach || addSlot) && (
               <div ref={add} className="relative shrink-0">
                 <button type="button" aria-label="Add to message" aria-expanded={addOpen} disabled={disabled}
@@ -613,8 +621,13 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
             )}
             {fileInput}
             {draft}
+            {expanded && <ExpandedKeys action="send" />}
             {actions}
-            <FormatToggle open={formatOpen} disabled={disabled} toggle={toggleFormat} />
+            <FormatToggle open={formatOpen || expanded} disabled={disabled || expanded} toggle={toggleFormat} />
+            <ExpandToggle open={expanded} disabled={disabled} toggle={() => {
+              change(draftKey, (s) => ({ ...s, expanded: !s.expanded }));
+              editor.current?.focus({ preventScroll: true });
+            }} />
             {send}
           </div>
         ) : (
@@ -631,6 +644,9 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
         )}
       </div>
       {compact && status && <div className="min-w-0 px-3 pt-1 text-[13px]">{status}</div>}
+      {remaining <= 1024 && <p role={remaining < 0 ? "alert" : undefined} className={`px-3 pt-1 text-xs ${remaining < 0 ? "text-fail" : "text-ink-3"}`}>
+        {chatBudgetLabel(remaining)}
+      </p>}
     </div>
   );
 }
