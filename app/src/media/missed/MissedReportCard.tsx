@@ -4,7 +4,7 @@ import { Sheet } from "../../components/Sheet";
 import { CloseIcon } from "../../components/icons";
 import { StoreContext } from "../../store/useStore";
 import { machine } from "../../lib/platform";
-import { formatTime } from "../../lib/timeFormat";
+import { formatTime, useTimeFormat } from "../../lib/timeFormat";
 import { AtIcon, RepliesIcon, TagIcon } from "../icons";
 import { LaunchNavIcon } from "../launch/icons";
 import { button, main } from "../parts";
@@ -28,6 +28,7 @@ type ReportClient = Pick<DaemonClient, "mediaMissed" | "dismissMediaMissed" | "d
 type Action = "draft" | "dismiss" | "interest";
 
 function Card({ report, client, onChanged }: { report: MissedReport; client: ReportClient; onChanged(action: Action): void }) {
+  useTimeFormat();
   const title = useId();
   const [sheet, setSheet] = useState<"hosting" | "research" | null>(null);
   const [busy, setBusy] = useState<Action | null>(null);

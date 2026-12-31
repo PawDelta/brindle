@@ -1,7 +1,10 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { setTimeFormat } from "../../lib/timeFormat";
 import { MissedReportCard } from "./MissedReportCard";
 import type { MissedReport } from "./types";
+
+afterEach(() => setTimeFormat("system"));
 
 it("lists the report events in engine order and drafts them through the client", async () => {
   const report: MissedReport = {
@@ -25,6 +28,12 @@ it("lists the report events in engine order and drafts them through the client",
   render(<MissedReportCard client={client} onDrafted={() => {}} />);
   const card = await screen.findByRole("article");
   expect(within(card).getAllByRole("listitem").map((row) => row.textContent)).toEqual(report.events.map((event) => event.line));
+  // An open report follows a change of time format made in another window.
+  const start = card.querySelector("time")!;
+  act(() => setTimeFormat("24-hour"));
+  const before = start.textContent;
+  act(() => setTimeFormat("12-hour"));
+  expect(start.textContent).not.toBe(before);
   fireEvent.click(within(card).getByRole("button", { name: "Draft them now" }));
   expect(await within(card).findByRole("status")).toBeTruthy();
   expect(client.draftMediaMissed).toHaveBeenCalledWith(report.id);

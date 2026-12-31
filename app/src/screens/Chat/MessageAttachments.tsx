@@ -42,7 +42,10 @@ const noted = (text: string | undefined, name: string | undefined) =>
 export function hasFileNamesAsBody({ text, files }: ChatPostDTO): boolean {
   if (!text || !files?.length || files.some((file) => !file.name)) return false;
   const names = files.map((file) => file.name).join("\n");
-  return text === names || (text.startsWith(`${names}\n\n(`) && MASKED_NOTE.exec(text)?.index === names.length + 1);
+  if (text === names) return true;
+  // A note that only counts the files marks none of their chips, so the text that says it stays.
+  const note = MASKED_NOTE.exec(text);
+  return text.startsWith(`${names}\n\n(`) && note?.index === names.length + 1 && !/^\d+ of the files$/.test(note[1]);
 }
 
 function ImagePreview({ file, type, name, client }: { file: string; type: string; name: string; client: DaemonClient }) {

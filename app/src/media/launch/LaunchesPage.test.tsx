@@ -1,12 +1,16 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { setTimeFormat } from "../../lib/timeFormat";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { ConnectedLaunches } from "./ConnectedViews";
 import { LaunchesView, type LaunchActions } from "./LaunchesPage";
 import { localInput, type MovePreview } from "./made";
 import { MOVE, READ_BACK, useFixtureMadeLaunches, WINTER } from "./madeFixtures";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setTimeFormat("system");
+});
 
 async function connected() {
   const daemon = new FakeDaemon();
@@ -67,7 +71,12 @@ it("moves a launch post to a new time on the same day", async () => {
       onSaved={(launch) => { saved = launch; fixture.saved(launch); }} start={{ open: WINTER.id }} />;
   }
   render(<Plan />);
-  fireEvent.click(screen.getByRole("button", { name: /Winter Blend is here/ }));
+  const row = screen.getByRole("button", { name: /Winter Blend is here/ });
+  act(() => setTimeFormat("24-hour"));
+  const before = row.textContent;
+  act(() => setTimeFormat("12-hour"));
+  expect(row.textContent).not.toBe(before);   // an open plan follows the time format
+  fireEvent.click(row);
   fireEvent.click(screen.getByRole("button", { name: "Move to time" }));
   const time = within(screen.getByRole("dialog", { name: "Move to time" })).getByRole("textbox");
   fireEvent.change(time, { target: { value: "14:37" } });

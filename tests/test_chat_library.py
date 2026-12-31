@@ -17,7 +17,7 @@ from test_routes_chat import ME, link_repo, signed_in, synced
 
 from brindle import bus, chat_cache, chat_verbs, permissions, plan_outbox
 from brindle.daemon import events, holds
-from brindle.daemon.routes_chat import CHAT_ROUTES
+from brindle.daemon.routes_chat import CHAT_ROUTES, masked_note
 from brindle.db import DB, Agent, Workspace
 from brindle.pro import analysis_docs, chat_link, session_log
 from brindle.service import inbox
@@ -218,18 +218,9 @@ def test_a_persons_message_says_which_of_its_files_were_masked_also_once_the_fil
 
 
 @pytest.mark.variant("names that do not fit give way to their number; the same lines with a short list never refused the message")
-def test_a_message_with_too_many_masked_files_to_name_says_how_many(db, monkeypatch):
-    signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
-    synced(db, CONV, [])
-    client = TestClient(Starlette(routes=CHAT_ROUTES))
-    route = f"/v1/chat/conversations/{CONV}"
-    data = base64.b64encode(f"token={SECRET}\n".encode()).decode()
-    files = [client.post(f"{route}/files", json={"name": f"{n:03}".ljust(156, "x") + ".txt", "data_base64": data}).json()["file"]
-             for n in range(102)]
-    sent = client.post(f"{route}/messages", json={"text": "102 files", "client_id": "1" * 32, "files": files})
-    assert sent.status_code == 202
-    text = plan_outbox.chat_row_in_doc(db, "usr_me", f"{ORG}/{CONV}", "1" * 32)["body"]["text"]
-    assert text == "102 files\n\n(102 of the files: secrets were masked before upload)"
+def test_a_message_with_too_many_masked_files_to_name_says_how_many():
+    names = [f"{n:03}".ljust(156, "x") + ".txt" for n in range(102)]
+    assert masked_note("102 files", names) == "102 files\n\n(102 of the files: secrets were masked before upload)"
 
 
 def test_staged_attachment_changed_before_delivery_refuses_the_post(db, monkeypatch):

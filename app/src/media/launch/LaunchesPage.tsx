@@ -1,7 +1,7 @@
 import { createContext, useContext, useId, useRef, useState, type ReactNode } from "react";
 import { PageHeader } from "../../components/PageHeader";
 import { ChevronRightIcon } from "../../components/icons";
-import { formatTime } from "../../lib/timeFormat";
+import { formatTime, useTimeFormat } from "../../lib/timeFormat";
 import { DateTimeFields } from "../composer/TimePicker";
 import { button, CARD, danger, EMPTY, LIST, main, PAGE_HEAD, PREVIEWED, quiet, ROW_PAD, rowTone, SectionHead, Status } from "../parts";
 import { EndLaunch, FIELD, LaunchForm, Marks } from "./LaunchForms";
@@ -305,6 +305,7 @@ function Launches({ launches, actions, onSaved, start, held }: {
   launches: MadeLaunch[]; actions: LaunchActions; onSaved(launch: MadeLaunch): void;
   start?: LaunchStart; held?: ReactNode;
 }) {
+  useTimeFormat();
   const [open, setOpen] = useState(start?.open);
   const [dialog, setDialog] = useState<Dialogs | undefined>(start?.dialog);
   const [told, setTold] = useState<TellReply | undefined>(start?.tell);
