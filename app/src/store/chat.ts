@@ -146,6 +146,15 @@ export interface ChatReaction {
   subs: string[];
 }
 
+export function withOwnReaction(reactions: ChatReaction[], emoji: string, sub: string, on: boolean): ChatReaction[] {
+  const reaction = reactions.find((item) => item.emoji === emoji);
+  if ((reaction?.me ?? false) === on) return reactions;
+  if (!reaction) return [...reactions, { emoji, count: 1, me: true, subs: [sub] }];
+  const count = reaction.count + (on ? 1 : -1);
+  const subs = on ? [...reaction.subs, sub] : reaction.subs.filter((person) => person !== sub);
+  return reactions.flatMap((item) => item !== reaction ? [item] : count > 0 ? [{ emoji, count, subs, me: on }] : []);
+}
+
 export interface ChatPostDTO {
   passed?: ChatPassed[];
   id?: string;
@@ -485,6 +494,8 @@ export type ChatAction =
   | { type: "chat_state_failed" }
   | { type: "chat_conv"; conv: string; row: ChatConvDTO | null }
   | { type: "chat_open"; conv: string; root?: number }
+  | { type: "chat_reaction"; conv: string; root?: number; opened: number; base: ChatPostDTO;
+      reactions: ChatReaction[]; emoji: string; sub: string; on: boolean }
   | { type: "chat_page"; conv: string; root?: number; page: ChatPageDTO; gen: number; asked: number; opened: number; changed?: boolean;
       /* The newest event the daemon had cached when it answered a read that reached the foot of the log (not
          an older page): events are not all rows, so this can be past the window's newest message. */
@@ -512,7 +523,7 @@ export const initialChat: ChatState = {
   features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, kept: {}, directory: {}, cards: {}, threadReads: {}, gen: 0, opened: 0, reread: 0, swept: 0, avatarRevision: 0, libraryDelivery: 0, delivery: 0, here: [],
 };
 
-const CHAT_ACTIONS = new Set(["chat_state", "chat_state_failed", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
+const CHAT_ACTIONS = new Set(["chat_state", "chat_state_failed", "chat_conv", "chat_open", "chat_page", "chat_reaction", "chat_hold", "chat_close", "chat_pending",
   "chat_read", "chat_me", "chat_directory", "chat_card"]);
 
 export function isChatAction(action: { type: string }): action is ChatAction {
@@ -907,6 +918,18 @@ function reduceAction(state: ChatState, action: ChatAction | { type: string }): 
       return action.root
         ? { ...state, threads: { ...state.threads, [threadKey(action.conv, action.root)]: next } }
         : { ...state, open: { ...state.open, [action.conv]: next } };
+    }
+    case "chat_reaction": {
+      const { conv, root, opened, base, emoji, sub, on } = action;
+      const w = chatWindow(state, conv, root);
+      const row = w?.messages.find((m) => m.seq === base.seq);
+      if (!w || w.opened !== opened || !row || row.deleted) return state;
+      // A page can arrive during the write. Preserve its edits and other people's reactions.
+      const reactions = row === base ? action.reactions : withOwnReaction(row.reactions ?? [], emoji, sub, on);
+      const next = { ...w, messages: w.messages.map((m) => m === row ? { ...m, reactions } : m) };
+      return root
+        ? { ...state, threads: { ...state.threads, [threadKey(conv, root)]: next } }
+        : { ...state, open: { ...state.open, [conv]: next } };
     }
     case "chat_hold": {
       const w = chatWindow(state, action.conv, action.root);
