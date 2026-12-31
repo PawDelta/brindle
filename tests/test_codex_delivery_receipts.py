@@ -353,3 +353,28 @@ def test_a_body_pasted_but_unrecorded_and_sent_by_hand_is_not_typed_again(db, pa
     _turn_ends(db, sent)
     agents.flush(db, "c1")
     assert pane.submitted == [sent] and not db.message_delivered(message)
+
+
+@pytest.mark.variant("Codex records the person's Return between two looks at its record: the later one decides")
+def test_a_send_recorded_between_two_looks_is_credited_once(db, pane, rollout, monkeypatch):  # noqa: F811
+    message = db.enqueue("c1", "next step", None)
+
+    def person_types():   # after the body: brindle withholds its Enter
+        pane.draft, pane.typed_at = pane.draft + "?", pane.typed_at + 100
+
+    pane.after["body"] = person_types
+    agents.flush(db, "c1")
+    sent = pane.draft
+    pane.submitted.append(sent)              # they press Return
+    _person_empties(pane)
+    real, looks = agents._recorded_input, []
+
+    def late(*args):
+        looks.append(real(*args))
+        if len(looks) == 1:
+            rollout(sent)                    # appended just after the first look
+        return looks[-1]
+
+    monkeypatch.setattr(agents, "_recorded_input", late)
+    agents.flush(db, "c1")
+    assert pane.submitted == [sent] and db.message_delivered(message)

@@ -320,3 +320,20 @@ def test_a_pane_change_during_the_last_capture_sends_no_enter(db, pane, monkeypa
     monkeypatch.setattr(tmux, "capture", moving)
     agents.flush(db, "c1")
     assert moved and pane.submitted == [] and not db.message_delivered(message)
+
+
+@pytest.mark.variant("the person types during the last capture before Enter: input is judged after it")
+def test_typing_during_the_last_capture_withholds_enter(db, pane, monkeypatch):
+    message = db.enqueue("c1", "next step", None)
+    capture, typed = pane.capture, []
+
+    def typing(*args, **kwargs):
+        screen = capture(*args, **kwargs)
+        if pane.draft == LEAD + "next step" and not typed:   # the look right before Enter
+            typed.append(True)
+            pane.draft, pane.typed_at = pane.draft + "?", pane.typed_at + 100
+        return screen
+
+    monkeypatch.setattr(tmux, "capture", typing)
+    agents.flush(db, "c1")
+    assert typed and pane.submitted == [] and not db.message_delivered(message)

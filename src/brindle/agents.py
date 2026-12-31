@@ -6243,6 +6243,16 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
 
     def _authorize(write):
         fresh = current()
+        if write and state["stage"] == "body" and (message_id is not None or confirm):
+            # Right before Enter, in either mode, and first, so the input and
+            # ownership checks below sample the pane after this capture: a
+            # dialog the CLI raised since the body went in (an approval
+            # mid-turn) would take the key. Judged outside the draft, which
+            # may quote an approval's words.
+            screen = tmux.capture(fresh.tmux_window, lines=200, escapes=True, server=server_of(fresh))
+            if _live_dialog(get_provider(fresh.provider), screen):
+                raise _PasteBlocked
+            fresh = current()   # the capture can itself block across a pane or sign-in change
         if message_id is not None and fresh.mode == "interactive":
             if not write:
                 baseline[0] = _pane_input(fresh)
@@ -6282,14 +6292,6 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
             # The pane or sign-in can change while the chat transaction waits for its locks.
             with dispatch():
                 current()
-        if write and state["stage"] == "body" and (message_id is not None or confirm):
-            # Last, right before Enter, in either mode: a dialog the CLI raised
-            # since the body went in (an approval mid-turn) would take the key.
-            # Judged outside the draft, which may quote an approval's words.
-            screen = tmux.capture(fresh.tmux_window, lines=200, escapes=True, server=server_of(fresh))
-            if _live_dialog(get_provider(fresh.provider), screen):
-                raise _PasteBlocked
-            current()   # the capture can itself block across a pane or sign-in change
 
     def record(**fields):
         # Merged into the mark as hooks left it (db.record_pane_delivery), and
@@ -6737,9 +6739,17 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
                 # alike: kept unresolved, neither retyped, offered nor counted.
                 # So is a Codex delivery whose Enter was pressed with no record
                 # that it went in, or whose body was typed with no telling.
+                # One reading of Codex's record decides it: the input can be
+                # appended after an earlier look missed it, and then it went in.
+                received = _recorded_input(db, agent, state) if provider.confirms_enter else None
+                if received:
+                    db.mark_delivered(row["id"])
+                    db.set_mark(agent.id, "pane-delivery", None)
+                    _claim_working(db, agent)
+                    _flush_messages(db, agent.id)
+                    return True
                 if (state.get("turn_started") or state.get("entered")
-                        or (provider.confirms_enter and (state["stage"] == "body" or state.get("body_writing"))
-                            and _recorded_input(db, agent, state) is None)):
+                        or (provider.confirms_enter and received is None)):
                     db.retain_unresolved(row["id"], agent.id)
                 else:
                     db.set_mark(agent.id, "pane-delivery", None)
