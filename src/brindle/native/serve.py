@@ -355,9 +355,9 @@ def local_servers(repo_root: str | None) -> list[Server]:
             continue
         try:
             ep = runner.endpoint_for(p)
+            if not is_local(ep.base_url):
+                continue
         except ValueError:
-            continue
-        if not is_local(ep.base_url):
             continue
         host = _host(ep.base_url)
         s = by_host.setdefault(host, Server(host))

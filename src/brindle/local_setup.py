@@ -461,6 +461,7 @@ def setup_runtime(
     import tarfile
 
     from brindle.native import runner
+    from brindle.service.errors import ServiceError
 
     report = {} if progress is None else {"progress": progress}
     if progress is not None:
@@ -485,6 +486,7 @@ def setup_runtime(
         return _fallback(preferred, f"No local runtime model fits this machine's {memory:.0f} GiB of memory", "no_model")
 
     model = spec.name
+    root = None if repo_root is None else str(repo_root)
     server = serve.Server(serve.llama_base_url(model).removesuffix("/v1"), models=[model])
     try:
         context, parallel = settings()
@@ -498,22 +500,48 @@ def setup_runtime(
     if authorize is not None:
         authorize()  # preserve early caller refusal before any downloads
     try:
-        serve._launch_policy(None if repo_root is None else str(repo_root), model, server.profiles, choice)
+        serve._launch_policy(root, model, server.profiles, choice)
     except serve.LaunchDenied as e:
         return _fallback(model, str(e), e.code)
     if choice.unverified:
         say("User-supplied GGUF model and adapter files are unverified.")
-    answered, served = runner.llama_status(replace(server.endpoint, model=choice.alias), serve.PROBE_SECONDS)
+    try:
+        answered, served = runner.llama_status(replace(server.endpoint, model=choice.alias), serve.PROBE_SECONDS)
+    except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError, spawn.Busy) as e:
+        return _fallback(model, "Could not check the running llama-server", "launch", e)
     if answered and not serve.llama_owned(server.host):
         return _fallback(model, "unowned llama-server on the reserved port; refusing to use it", "other_server")
-    if served is True:
+
+    def recheck() -> str | None:
+        if authorize is not None:
+            authorize()
         try:
-            if runtime.selection(model) != choice:
-                return _fallback(model, changed, "changed")
-        except (OSError, ValueError):
-            return _fallback(model, changed, "changed")
+            settings()
+            grant = serve._launch_policy(root, model, server.profiles, choice)
+            current = runtime.selection(model)
+        except serve.LaunchDenied as e:
+            raise _Withdrawn(str(e), e.code) from None
+        except (OSError, ValueError) as e:
+            raise _Withdrawn(str(e)) from None
+        if current != choice:
+            raise _Withdrawn(changed)
+        return grant
+
+    if served is True:
         if progress is not None:
-            progress(runtime.Progress("launch"))    # the last chance to stop, though nothing is left to do
+            progress(runtime.Progress("launch"))
+        try:
+            grant = recheck()
+            if grant is not None:
+                serve.require_model_verification(server.host, choice, grant)
+            elif not serve.llama_owned(server.host):
+                return _fallback(model, "unowned llama-server on the reserved port; refusing to use it", "other_server")
+        except (_Withdrawn, serve.LaunchDenied, ServiceError) as e:
+            return _fallback(model, str(e), e.code)
+        except (BlockingIOError, spawn.Busy):
+            return _fallback(model, "The local runtime is busy updating its server record", "launch")
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            return _fallback(model, "Could not verify the running llama-server", "launch", e)
         return _ready(model)
     if served is False:
         return _fallback(model, f"The running llama-server does not serve the selected configuration for {model}",
@@ -537,18 +565,6 @@ def setup_runtime(
                          "engine", e)
     except (ValueError, http.client.HTTPException, tarfile.TarError) as e:
         return _fallback(model, "Could not download or verify the pinned llama.cpp engine", "engine", e)
-    def recheck() -> None:      # the engine install and the lock take time
-        try:
-            serve._launch_policy(None if repo_root is None else str(repo_root), model, server.profiles, choice)
-            settings()
-            current = runtime.selection(model)
-        except (OSError, ValueError) as e:
-            raise _Withdrawn(str(e), getattr(e, "code", "changed")) from None
-        if current != choice:
-            raise _Withdrawn(changed)
-        if authorize is not None:
-            authorize()
-
     if choice.weights is None and not (
             downloaded := download_model(model, say=say, progress=progress, check=recheck)):
         return downloaded
@@ -559,7 +575,7 @@ def setup_runtime(
         with filelock.locked(serve.llama_setup_lock(), shared=True):
             context, parallel = settings()
             proc = serve.start_llama(server, context_tokens=context, parallel=parallel,
-                                     repo_root=None if repo_root is None else str(repo_root), expected=choice)
+                                     repo_root=root, expected=choice)
             if serve.wait_reachable(server, serve.WARM_TIMEOUT, proc=proc, expected=choice):
                 if runtime.selection(model) != choice:
                     return _fallback(model, changed, "changed")
