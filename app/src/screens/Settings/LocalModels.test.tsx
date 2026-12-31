@@ -519,14 +519,17 @@ it("shows the org block on runtime rows even when their servers are running", as
   });
 });
 
-it("lets a refused saved model give a task back but take no new one", async () => {
+it.each(["context", "added task"])("lets a newly refused model give tasks back with a draft %s", async (edit) => {
   const url = "http://127.0.0.1:11434/v1";
-  let profile = { base_url: url, model: "one", profile: "one", sizes: ["light", "medium"], context_tokens: null, refused: "Not allowed" };
+  let profile = { base_url: url, model: "one", profile: "one", sizes: ["light", "medium"], context_tokens: 4096, refused: null as string | null };
   const client = {
     routing: async () => ({ policy: { applies: true, allowed_providers: ["brindle-local", "ollama"] } }),
     localRuntime: async () => ({ refusal: null }), localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
     localServers: async () => ({ servers: [{ name: "Ollama", base_url: url, models: ["one"] }] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [profile] }), localSetupJob: async () => ({ job: null }),
-    saveLocalModel: async (body: { sizes: string[] }) => { profile = { ...profile, sizes: body.sizes }; return profile; },
+    saveLocalModel: async (body: { sizes: string[]; context_tokens: number }) => {
+      profile = { ...profile, sizes: body.sizes, context_tokens: body.context_tokens };
+      return profile;
+    },
   } as unknown as DaemonClient;
   render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo="/project" /></StoreContext.Provider>);
   await waitFor(() => {
@@ -534,7 +537,14 @@ it("lets a refused saved model give a task back but take no new one", async () =
     expect(document.querySelector('[data-kind="hosted-api"][data-state="blocked"]')).toBeTruthy();
   });
   fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
-  await screen.findByRole("checkbox", { name: "medium" });
+  if (edit === "context") {
+    fireEvent.change(await screen.findByRole("spinbutton"), { target: { value: "8192" } });
+  } else {
+    fireEvent.click(await screen.findByRole("checkbox", { name: "heavy" }));
+  }
+  profile = { ...profile, refused: "Not allowed" };
+  fireEvent.click(screen.getByRole("button", { name: "Look again" }));
+  await waitFor(() => expect(document.querySelector("[data-refused]")).toBeTruthy());
   expect(screen.queryByRole("checkbox", { name: "heavy" })).toBeNull();
   expect(screen.queryByRole("spinbutton")).toBeNull();
   expect(screen.queryByRole("button", { name: "Test tool calling" })).toBeNull();
@@ -542,4 +552,11 @@ it("lets a refused saved model give a task back but take no new one", async () =
   fireEvent.click(screen.getByLabelText("medium"));
   fireEvent.click(screen.getByRole("button", { name: "Apply task changes" }));
   await waitFor(() => expect(profile.sizes).toEqual(["light"]));
+  expect(profile.context_tokens).toBe(4096);
+  profile = { ...profile, refused: null };
+  fireEvent.click(screen.getByRole("button", { name: "Look again" }));
+  const context = await screen.findByRole<HTMLInputElement>("spinbutton");
+  expect(context.value).toBe(edit === "context" ? "8192" : "4096");
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "heavy" }).checked).toBe(edit === "added task");
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "medium" }).checked).toBe(false);
 });

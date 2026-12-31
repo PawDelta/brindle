@@ -339,14 +339,18 @@ function ExternalModel({ client, server, name, all, repo, busy, act, onTest }: {
     }
   }, [all, saved, context, sizes, busy]);
   // A refused model can only give tasks back: no new task and the context size as saved.
-  const givesBack = !!saved && sizes.length < saved.sizes.length && sizes.every((size) => saved.sizes.includes(size))
-    && context === (saved.context_tokens ? String(saved.context_tokens) : "");
+  const kept = saved?.sizes.filter((size) => sizes.includes(size)) ?? [];
+  const givesBack = !!saved && kept.length < saved.sizes.length;
   const save = () => act(async () => {
     const others = new Map<string, LocalSavedModelDTO>();
     TASKS.forEach((size, i) => seen.current[i].filter((m) => m.sizes.includes(size) && (m.base_url !== server.base_url || m.model !== name))
       .forEach((m) => others.set(m.profile, { ...m, sizes: [...(others.get(m.profile)?.sizes ?? []), size] })));
     const expected = [...others.values(), ...(base.current ? [base.current] : [])];
-    base.current = await client.saveLocalModel({ url: server.base_url, model: name, sizes, repo, confirmed: true, expected, ...(context ? { context_tokens: Number(context) } : {}) });
+    const contextTokens = saved?.refused ? saved.context_tokens : context ? Number(context) : undefined;
+    base.current = await client.saveLocalModel({
+      url: server.base_url, model: name, sizes: saved?.refused ? kept : sizes, repo, confirmed: true, expected,
+      ...(contextTokens == null ? {} : { context_tokens: contextTokens }),
+    });
   });
   return <div className="flex flex-col gap-1 border-t border-line py-s1"><div className="flex flex-wrap items-center gap-s1"><span className="text-sm">{name}</span>{saved?.refused && <Refusal reason={saved.refused} />}<span className="flex-1" />{!saved?.refused && <button className={quiet} disabled={busy} onClick={onTest}>Test tool calling</button>}{saved && <button className={quiet} disabled={busy} onClick={() => void act(() => client.forgetLocalModel(saved, repo))}>Remove</button>}</div>
     {saved?.refused ? saved.sizes.length > 0 && <div className="flex flex-wrap items-center gap-s1 text-xs text-ink-2">

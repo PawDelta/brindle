@@ -206,9 +206,18 @@ def try_tool_call(url: str, model: str, *, confirmed: bool = False, repo_root: s
     """Whether ``model`` calls a tool when asked to, through the client a worker
     uses. Without that it can't do a task."""
     base, _ = _server_url(url, confirmed)
-    access = team_policy.access(repo_root)
+    gate = RoutingPolicy.load(repo_root or "", user_library=True)
+    access = gate.access
     kind = team_policy.native_kind("openai", base, access.managed_endpoint)
-    if not access.allows_native(None, kind, model):
+    name, _ = _profile(base, model)
+    saved = _saved(name)
+    if saved is not None and (saved[0].base_url, saved[0].model) == (base, model):
+        if why := _saved_refusal(gate, name, saved[1]):
+            raise ServiceError("policy", why, 403)
+        profile = name
+    else:
+        profile = None
+    if not access.allows_native(profile, kind, model):
         raise ServiceError("policy", access.native_denial(kind, model), 403)
     endpoint = client.Endpoint(base, model, max_tokens=2048, retries=0, timeout=TOOL_TEST_SECONDS)
     ask = "Call the add_numbers tool with a=2 and b=3. Don't answer in text."

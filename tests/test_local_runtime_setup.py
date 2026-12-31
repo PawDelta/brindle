@@ -117,6 +117,41 @@ def test_picker_sets_up_the_runtime_before_saving_routing(db, repo, monkeypatch)
     assert any(serve.is_llama(s.host) for s in serve.local_servers(root))
 
 
+@pytest.mark.parametrize("path", [
+    "setup",
+    pytest.param("wait", marks=pytest.mark.variant("warmup must reject a still-answering failed server")),
+    pytest.param("request", marks=pytest.mark.variant("the client must withhold a prompt after verification fails")),
+])
+def test_setup_refuses_owned_server_with_failed_identity_check(repo, monkeypatch, path):
+    model = runtime.CUSTOM_MODEL
+    weights = repo / "own.gguf"
+    weights.write_bytes(b"weights")
+    set_user("local_runtime_model_path", str(weights))
+    host = serve.llama_base_url(model).removesuffix("/v1")
+    access = team_policy.Access(org_id="acme", allowed_providers=("brindle-local",), allowed_models=(model,))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+    monkeypatch.setattr(runtime, "supported", lambda: True)
+    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 64)
+    monkeypatch.setattr(runner, "llama_status", lambda *args: (True, True))
+    # The verifier has marked the record, but the server still answers while shutdown is blocked.
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
+    monkeypatch.setattr(serve, "_record_data", lambda **kw: {
+        host: {"pid": 4242, "birth": "born", "verification_failed": True},
+    })
+    server = serve.Server(host, models=[model])
+    if path == "request":
+        monkeypatch.setattr(client, "_opener", lambda **kw: SimpleNamespace(open=lambda req, **kw: io.BytesIO(b"{}")))
+        with pytest.raises(client.ClientError):
+            client.Client(server.endpoint)._post({})
+    elif path == "wait":
+        with pytest.raises(serve.LaunchDenied) as failure:
+            serve.wait_reachable(server)
+        assert failure.value.code == "policy"
+    else:
+        result = local_setup.setup_runtime(str(repo), model=model)
+        assert not result.ready and result.fallback and result.code == "policy"
+
+
 @pytest.mark.variant("the picker must recheck org policy at Popen after downloads finish")
 def test_picker_runtime_launch_rechecks_policy_after_download(repo, monkeypatch):
     root = str(repo)
