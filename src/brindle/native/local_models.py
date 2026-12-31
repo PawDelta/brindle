@@ -1005,6 +1005,8 @@ def start_identify(*, on_change: Callable[[SetupJob], None] | None = None,
     """Hash the person's own GGUF (their ``model_path`` setting) in the background,
     as :func:`start_download` runs, so its id can be sent to an org admin who
     allows it. The done job carries ``file_id``. Reading the file needs no grant."""
+    if not runtime.supported():
+        raise ServiceError("unsupported", "The local runtime requires macOS on Apple Silicon.", 409)
     if job := _under_way("identify", runtime.CUSTOM_MODEL):
         return job
     path = _settings().get(_SETTINGS["model_path"])

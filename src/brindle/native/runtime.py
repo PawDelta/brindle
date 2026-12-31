@@ -562,6 +562,7 @@ def register_model_file(path: Path, progress: OnProgress | None = None) -> str:
     """Hash the person's own GGUF at ``path`` and record its sha256 with the file's
     fingerprint, so :func:`model_file_id` can name it; returns that id. Reads the
     file only: no grant is needed to identify it."""
+    _require_platform()
     path = _resolved_file(path)
     if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError("Choose a regular model file")
@@ -598,6 +599,8 @@ def model_file_id(path: Path) -> str | None:
     its sha256, from :func:`register_model_file`'s record while the file's
     fingerprint still matches it; None otherwise (never a hash of the whole
     file on a policy check)."""
+    if not supported():
+        return None
     try:
         path = _resolved_file(path)
     except (OSError, ValueError, RuntimeError):

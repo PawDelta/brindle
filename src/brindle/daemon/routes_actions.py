@@ -2587,6 +2587,7 @@ def create_profile(db: DB, params: dict, body: Body) -> Any:
         raise ServiceError("conflict", f"an agent named {name!r} already exists", 409)
     rules = _profile_rules(body, repo) or []
     extends = None
+    base_url = None
     if provider is None and model is None:
         if effort is not None:
             raise ServiceError("invalid", "effort requires a provider or model")
@@ -2594,17 +2595,23 @@ def create_profile(db: DB, params: dict, body: Body) -> Any:
         provider = "claude"  # The parser's default when the file has only extends.
     else:
         provider = "claude" if provider is None else provider
-        _validate_profile_model(repo, name, provider, model, effort, base_url=_get(body, "base_url"))
+        base_url = (_get(body, "base_url") or None) if provider == "native" else None
+        if base_url is not None and not base_url.isprintable():
+            raise ServiceError("invalid", "Invalid model endpoint")
         instructions = instructions or "Describe the role here."
     text = profiles.profile_text(name, description, instructions, extends=extends, provider=provider,
                                  model=model, effort=effort, rules=rules)
+    if base_url is not None:
+        text = profiles.edit_profile_text(text, {"base_url": base_url}, None)
     try:    # what will load is what was validated, whatever the values held
         written = profiles._parse(text, name)
     except profiles.ProfileError as e:
         raise ServiceError("invalid", str(e)) from e
-    if (written.name, written.extends, written.provider, written.model, written.effort, written.rules) != (
-            name, extends, provider, model, effort, rules):
+    if (written.name, written.extends, written.provider, written.model, written.effort, written.rules,
+            written.base_url) != (name, extends, provider, model, effort, rules, base_url):
         raise ServiceError("invalid", "a value can't be written to the agent file as given")
+    if extends is None:
+        _validate_profile_model(repo, written)
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
         with open(target, "x", encoding="utf-8") as f:    # a second create of the name loses, not overwrites
@@ -2614,12 +2621,14 @@ def create_profile(db: DB, params: dict, body: Body) -> Any:
     return {"name": name, "path": str(target)}
 
 
-def _validate_profile_model(repo: str, name: str, provider: str, model: str | None, effort: str | None,
-                            *, base_url: str | None = None) -> None:
-    from brindle import config, providers
-    from brindle.pro.team_policy import model_refusal
+def _validate_profile_model(repo: str, profile) -> None:
+    from urllib.parse import urlsplit
+
+    from brindle import config, profiles, providers
+    from brindle.pro import managed_models, team_policy
     from brindle.service.routing import RoutingPolicy
 
+    name, provider, model, effort = profile.name, profile.provider, profile.model, profile.effort
     if provider not in providers.PROVIDERS:
         raise ServiceError("invalid", f"provider must be one of {', '.join(providers.PROVIDERS)}")
     if why := providers.unusable(provider):
@@ -2628,32 +2637,29 @@ def _validate_profile_model(repo: str, name: str, provider: str, model: str | No
         raise ServiceError("invalid", f"effort must be one of {', '.join(config.EFFORTS)}")
     if model is not None and not model.isprintable():
         raise ServiceError("invalid", "model must be one line of plain text")
-    access = RoutingPolicy.load(repo).access
+    routing = RoutingPolicy.load(repo)
+    access = routing.access
     if provider == "native":
-        from brindle.pro import team_policy
-
-        # A new profile may not have an endpoint yet. Admission always checks
-        # the actual endpoint once the profile is resolved for launch.
-        if base_url:
-            try:
-                kinds = (team_policy.native_kind(None, base_url, access.managed_endpoint),)
-            except ValueError:
-                raise ServiceError("invalid", "Invalid model endpoint") from None
-        else:
-            kinds = team_policy.NATIVE_KINDS
-        for kind in kinds:
-            file_id = team_policy.native_file_id(kind, model)
-            if access.allows_native(name, kind, model, file_id):
-                return
-        why = (access.native_denial(kind, model, file_id) if base_url else
-               access.error or f"org {access.org_id} doesn't allow this model and profile")
-        raise ServiceError("forbidden", why, 403)
+        try:
+            resolved = profiles.launch_profile((profile, False), repo)
+            why = routing.refusal(resolved)
+            effective = managed_models.apply_profile(routing.managed, resolved)
+            endpoint = urlsplit(effective.base_url or "")
+        except profiles.ProfileError as e:
+            raise ServiceError("invalid", str(e)) from e
+        except ValueError:
+            raise ServiceError("invalid", "Invalid model endpoint") from None
+        if why:
+            raise ServiceError("forbidden", why, 403)
+        if not effective.model or endpoint.scheme not in ("http", "https") or not endpoint.hostname:
+            raise ServiceError("invalid", "A native profile requires a model and an HTTP(S) endpoint")
+        return
     if access.org_id is not None or access.error:
         why = access.error or access.refusal(provider)
         if not why and not access.allows_run(provider, access.launch_model(provider, model)):
             got = access.route_model(provider, model) or "no declared model"
-            why = model_refusal(access.org_id, access.allowed_models, got,
-                                who=f"profile {name!r}")
+            why = team_policy.model_refusal(access.org_id, access.allowed_models, got,
+                                            who=f"profile {name!r}")
         if why:
             raise ServiceError("forbidden", why, 403)
 

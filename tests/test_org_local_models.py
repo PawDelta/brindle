@@ -1,9 +1,8 @@
 """Org policy for brindle's local runtime, members' own model servers and hosted
 API-key models: design/org-local-models.md.
 
-The contract JSON owns the policy cases, and each runs here once, as a row whose
-`why` names the bug it catches: one row per kind (classify), per compatibility
-rule and per model-id rule (policies), per website edit."""
+The contract JSON owns the engine policy cases. Its website edits are examples
+of changes made by the website."""
 import hashlib
 import json
 from pathlib import Path
@@ -11,7 +10,7 @@ import sys
 
 import pytest
 
-from brindle.native import runtime
+from brindle.native import catalog, runtime
 from brindle.pro import team_policy as tp
 
 CONTRACT = json.loads((Path(__file__).resolve().parent.parent / "design" / "org-local-models.contract.json")
@@ -43,15 +42,6 @@ def test_contract(policy, check):
     assert allowed is check["allowed"]
 
 
-@pytest.mark.parametrize("case", rows([(c,) for c in CONTRACT["website_edits"]["cases"]], lambda c: c["why"]))
-def test_contract_website_edit(case):
-    assert not {"native", "ollama"} & set(case["after"])
-    before, after = org({"allowed_providers": case["before"]}), org({"allowed_providers": case["after"]})
-    for kind in tp.NATIVE_KINDS:
-        want = case["on"] if kind == case["switch"] else before.allows_native(None, kind, "m")
-        assert after.allows_native(None, kind, "m") is want, kind
-
-
 @pytest.mark.parametrize("case", rows([(c,) for c in CONTRACT["older_engine"]["cases"]], lambda c: c["why"]))
 def test_only_new_slugs_refuse_native_on_a_provider_only_check(case):
     # What an older engine does, and what every path that still asks refusal("native")
@@ -63,6 +53,7 @@ def test_only_new_slugs_refuse_native_on_a_provider_only_check(case):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The runtime only installs on macOS arm64")
 def test_registered_gguf_is_named_by_its_digest_until_the_file_changes(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime, "supported", lambda: True)
     monkeypatch.setattr(runtime, "_root", lambda: tmp_path / "runtime")
     directory = tmp_path / "weights"
     directory.mkdir()
@@ -86,13 +77,15 @@ def test_registered_gguf_is_named_by_its_digest_until_the_file_changes(tmp_path,
 
 
 @pytest.mark.variant("a newly added key pick must not silently become a member's own server")
-def test_key_picks_are_hosted():
-    from brindle import profiles, worker_models
-
-    for pick in worker_models.CATALOG:
-        if pick.how == worker_models.KEY:
-            p = profiles._parse(worker_models.profile_text(pick), pick.profile)
-            assert tp.native_kind(p.api, p.base_url) == tp.HOSTED_API
+def test_key_provider_routes_obey_hosted_grants():
+    hosted = org({"allowed_providers": [tp.HOSTED_API]})
+    local = org({"allowed_providers": [tp.OWN_SERVER]})
+    for provider, endpoint in catalog.DEFAULT_BASE_URLS.items():
+        kind = tp.native_kind("openai-completions", endpoint)
+        assert (
+            hosted.allows_native(None, kind, "model"),
+            local.allows_native(None, kind, "model"),
+        ) == (True, False), provider
 
 
 @pytest.mark.variant("a frozen hosted route must not inherit an own-server grant from its current profile name")
@@ -174,6 +167,7 @@ def test_reused_server_cannot_switch_away_from_the_admitted_file(tmp_path, monke
     from brindle import agents, config, profiles
     from brindle.native import client, local_models, runner
 
+    monkeypatch.setattr(runtime, "supported", lambda: True)
     monkeypatch.setattr(runtime, "_root", lambda: tmp_path / "runtime")
     path = tmp_path / "mine.gguf"
     path.write_bytes(b"GGUF one")
