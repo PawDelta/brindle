@@ -164,6 +164,7 @@ it.each([
   ["see [draft]", "see [draft]"],
   ["two\nlines", "two lines"],
   ["1] first", "1] first"],
+  ["C:\\files\\", "C:\\files\\"],
 ])("links %j so that it shows as a link", (picked, shown) => {
   render(<Draft initial={picked} />);
   const box = screen.getByRole<HTMLTextAreaElement>("textbox");

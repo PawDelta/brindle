@@ -87,7 +87,7 @@ const WRAPS = {
   bold: { marks: ["**", "**"], applied: /\*\*([^\n]*?)\*\*(?!\*)|(?<!\w)(?!__\w+__\.\w)__([^\n]*?)__/g },
   italic: { marks: ["_", "_"], applied: /(?<!\*)\*([^*\n]*)\*(?!\*)|\b_([^_\n]*)_\b|(?<!\w)__(?!\w)/g },
   underline: { marks: ["<u>", "</u>"], applied: /<u>([^\n]*?)<\/u>/gi },
-  link: { marks: ["[", "](https://)"], applied: /\[((?:\\[[\]]|[^[\]\\\n]|\\(?![[\]])|\[[^[\]\n]*\])*)\]\((?:[^\s()]|\([^\s()]*\))+\)/g },
+  link: { marks: ["[", "](https://)"], applied: /\[((?:\\[[\]\\]|[^[\]\\\n]|\\(?![[\]\\])|\[[^[\]\n]*\])*)\]\((?:[^\s()]|\([^\s()]*\))+\)/g },
 };
 
 export function editChatFormat(text: string, from: number, to: number, command: FormatCommand): ChatFormatEdit {
@@ -164,8 +164,8 @@ function wrapSelection(text: string, from: number, to: number, command: keyof ty
   if (command === "link") {
     // A label is one line, and its square brackets come in pairs or after a \ (Markdown.tsx).
     const line = picked.replace(/\s*\n\s*/g, " ");
-    const paired = /^(?:[^[\]]|\[[^[\]]*\])*$/.test(line) && linkLabel(line) === line;
-    const label = (paired ? line : line.replace(/[[\]]/g, "\\$&")) || "link";
+    const paired = /^(?:[^[\]]|\[[^[\]]*\])*$/.test(line) && linkLabel(line) === line && !line.endsWith("\\");
+    const label = (paired ? line : line.replace(/[[\]\\]/g, "\\$&")) || "link";
     const address = from + label.length + 3;
     return { from, to, insert: open + label + close, selection: [address, address + "https://".length] };
   }

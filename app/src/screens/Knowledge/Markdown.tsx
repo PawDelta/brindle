@@ -15,13 +15,13 @@ export const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|!\[([^\]]*)\]\(([^)\s]*)[^)]*\)
 /* In chat ***both*** is bold around italic, `__init__.py` is a file's name, and a label may hold paired brackets, or any after a \\. */
 const CHAT_INLINE = new RegExp(INLINE.source.replace("__([\\s\\S]+?)__", String.raw`(?<!\w)(?!__\w+__\.\w)__([\s\S]+?)__`).replace(
   String.raw`\[([^\]]+)\]\(([^)\s]*)[^)]*\)`,
-  String.raw`\[((?:\\[[\]]|[^[\]\\\n]|\\(?![[\]])|\[[^[\]\n]*\])+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)`,
+  String.raw`\[((?:\\[[\]\\]|[^[\]\\\n]|\\(?![[\]\\])|\[[^[\]\n]*\])+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)`,
 )
   .replace(String.raw`\*\*([\s\S]+?)\*\*`, String.raw`\*\*([\s\S]+?)\*\*(?!\*)`)
   + String.raw`|<u>(?<underline>[\s\S]+?)</u>|(?<html><\/?[a-z][\w-]*(?:[ \t][^<>\n]*?)?[ \t]*\/?>)|(?<bare>(?<![\w@])(?:[a-z][a-z0-9+.-]*:\/\/|mailto:|www\.)[^\s<>"\x60]+)`, "gi");
 
-/* A link's label as it reads: a bracket with no pair is written \\[ or \\]. */
-export const linkLabel = (raw: string) => raw.replace(/\\([[\]])/g, "$1");
+/* A link's label as it reads: a \ comes before a bracket with no pair, and before another \. */
+export const linkLabel = (raw: string) => raw.replace(/\\([[\]\\])/g, "$1");
 
 function chatHref(address: string): string | undefined {
   if (!/^(?:https?:\/\/|www\.|mailto:)/i.test(address) || /[\s<>"\\\x00-\x1f\x7f]/.test(address)) return;
