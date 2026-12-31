@@ -2,12 +2,13 @@
 
 The approved look for emoji in Team chat: every standard emoji, in the logo's tan, coral, lavender and green.
 
-- `emoji.mjs`: 28 emoji drawn for brindle (48 x 48 SVG), keyed by their Unicode character. These win over any other source.
+- `original.json`: 46 emoji in the approved original style (faces, skull, objects, animals, food). These win over every other source.
+- `emoji.mjs`: the first 28 drawn for brindle (48 x 48 SVG), keyed by their Unicode character. They win over the outside sources.
 - `suite.mjs`: the prototype that finds art for the rest of the standard list and recolours it (`recolour`, in OKLCH: lightness is kept, hue and chroma move to the nearest palette colour). It needs the packages below beside it in `node_modules`; `node suite.mjs sheet` writes a sample page and prints coverage.
 
 | Source | Package | Used for | Licence |
 |---|---|---|---|
-| Drawn for brindle | none | the 28, number keys, © and ® | ours |
+| Drawn for brindle | none | `original.json`, the first 28, number keys, © and ® | original, drawn by AI; whether they can be reserved is uncertain |
 | Microsoft Fluent Emoji (flat) | `@iconify-json/fluent-emoji-flat` | most of the set, skin tones included | MIT |
 | Google Noto Emoji | `@iconify-json/noto` | newer emoji, families, couples, some skin tones | Apache 2.0 |
 | flag-icons | `@iconify-json/flag` | country flags, in their real colours | MIT |
@@ -27,3 +28,13 @@ Rules:
 - Fluent Emoji: `LICENSE` in microsoft/fluentui-emoji.
 - flag-icons: `LICENSE` in lipis/flag-icons.
 - Noto: the drawings are covered by `2D/svg/LICENSE` in googlefonts/noto-emoji (Apache 2.0; `svg/LICENSE` before September 2026). That repository's top-level `LICENSE` is the Open Font License and is for the fonts, which we don't use. `noto-emoji-svg-NOTICE.txt` is the notice, `noto-emoji-Apache-2.0.txt` the full licence.
+
+## The original style
+
+Chosen on 2026-12-30 over the recoloured art and a set of dog faces. Common emoji are drawn in it first; rarer ones keep the recoloured art until they are redrawn. Flags are not redrawn.
+
+- Flat shapes on a 48 x 48 grid, round line ends, no gradients. Faces are one gold ball with a darker lower edge.
+- Eyes always have one small light in them. Without it a face looks dead.
+- Each must read at 20px, in light and dark, as the standard emoji it stands for.
+- What was rejected, and why: stitched lips (horror), a curved lavender zip (looked like something in the mouth), coral-edged teeth with blush (clown), droopy uneven eyes (drunk), small outlined stars for eyes, a blank stare with a flat mouth, a tiny party hat.
+- Never trace or adapt another set's drawing.
