@@ -221,7 +221,7 @@ def test_slow_baseline_warning_mentions_the_load_average_when_it_is_high(db, rep
 def test_a_checks_next_run_is_sized_by_the_moving_average_of_its_last(db, repo, monkeypatch):
     ws = workspaces.adopt_root(db, str(repo))
     cmd, start = py("pass"), spawn.start
-    lines = (cmd, spawn.shell_line(cmd))     # as run_check starts it here, and on Windows
+    lines = (cmd, spawn.yielding(cmd))     # as run_check starts it
     pids, looked, mib = [], threading.Event(), 2**20
     left, admitted, live = [], [], []        # left: the MiB each look still to come sees
 

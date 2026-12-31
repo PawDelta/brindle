@@ -526,12 +526,13 @@ def test_a_script_changed_since_the_map_runs_the_tests_that_run_it(repo, monkeyp
     data = {"commit": sh("git rev-parse HEAD", repo), "tests": ["tests/test_driver.py"], "files": known}
     monkeypatch.setattr(coverage_map, "load", lambda *_: data)
     (repo / "scripts/build.py").write_text("X = 2\n")
-    sh('git commit -qam "main changed the script"', repo)
+    (repo / "package-lock.json").write_text("{}\n")     # an npm package since the map doesn't make it stale
+    sh('git add -A && git commit -qm "main changed the script"', repo)
     base = sh("git rev-parse HEAD", repo)
     (repo / "pkg/mod.py").write_text("def f():\n    return 2\n")
     ws = SimpleNamespace(path=str(repo), repo_root=str(repo))
 
-    run = check_scope.command(ws, PYTEST, check_scope.CheckScope(coverage=True), (base, ["pkg/mod.py"]))
+    run = check_scope.command(ws, PYTEST, check_scope.inferred(PYTEST, "coverage"), (base, ["pkg/mod.py"]))
     assert run == f"{PYTEST} {quoted(['tests/test_driver.py', 'tests/test_runs_build.py'])}"
 
 

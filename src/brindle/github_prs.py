@@ -22,8 +22,9 @@ import urllib.parse
 from collections.abc import Mapping
 
 from brindle import git, github_connect, spawn
-from brindle.inbox_github import _GITHUB_ORIGIN
 
+_GITHUB_ORIGIN = re.compile(r"(?:(?:https?|ssh|git)://(?:[^@/]+@)?(?:ssh\.)?github\.com(?::\d+)?/|(?:[^@/]+@)?github\.com:)"
+                            r"([^/]+/[^/]+?)(?:\.git)?/?", re.IGNORECASE)
 _PR_URL = re.compile(r"https?://([^/]+)/([^/]+/[^/]+)/pull/(\d+)/?")
 _COMMIT_API = re.compile(r"repos/([\w.-]+/[\w.-]+)/commits/([0-9A-Za-z]+)/(check-runs|status)")
 _TOKEN_ENV = ("GH_TOKEN", "GITHUB_TOKEN")

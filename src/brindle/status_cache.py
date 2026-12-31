@@ -42,8 +42,9 @@ import struct
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
-from stat import S_ISBLK, S_ISCHR
+from stat import S_ISBLK, S_ISCHR, S_ISDIR, S_ISREG
 from typing import NamedTuple
 
 from brindle import git, spawn
@@ -85,18 +86,30 @@ def clear() -> None:
     _config_keys.clear()
     _tracked_dirty.clear()
     _remotes.clear()
+    _git_pointer.cache_clear()
 
 
-def _worktree_gitdir(path: Path) -> Path:
+def git_file_stamp(stat: os.stat_result) -> tuple:
+    return (stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size, stat.st_ino)
+
+
+@lru_cache(maxsize=512)
+def _git_pointer(path: Path, stamp: tuple) -> str:
+    """Read a Git directory pointer once per file version."""
+    return path.read_text().strip()
+
+
+def _worktree_gitdir(path: Path, dotgit_stat: os.stat_result | None = None) -> Path:
     """The worktree's private gitdir: ``path/.git`` itself for a plain repo,
     or wherever its ``.git`` file points for a linked worktree. That pointer
     may be a relative path (git writes one, for example, when the worktree
     was created with a relative ``-C``), resolved against the worktree's own
     directory rather than the process's cwd."""
     dotgit = path / ".git"
-    if dotgit.is_dir():
+    stat = dotgit.stat() if dotgit_stat is None else dotgit_stat
+    if S_ISDIR(stat.st_mode):
         return dotgit
-    text = dotgit.read_text()
+    text = _git_pointer(dotgit, git_file_stamp(stat))
     raw = Path(text.split(":", 1)[1].strip())
     return raw if raw.is_absolute() else (path / raw).resolve()
 
@@ -106,9 +119,13 @@ def _common_gitdir(worktree_gitdir: Path) -> Path:
     gitdir points back to, read from its ``commondir`` file. Avoids a
     ``git rev-parse --git-common-dir`` subprocess."""
     commondir_file = worktree_gitdir / "commondir"
-    if not commondir_file.is_file():
+    try:
+        stat = commondir_file.stat()
+    except (FileNotFoundError, NotADirectoryError):
         return worktree_gitdir
-    rel = commondir_file.read_text().strip()
+    if not S_ISREG(stat.st_mode):
+        return worktree_gitdir
+    rel = _git_pointer(commondir_file, git_file_stamp(stat))
     return (worktree_gitdir / rel).resolve()
 
 

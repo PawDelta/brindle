@@ -990,7 +990,6 @@ ROUTE_ID = "us.anthropic.claude-opus-x-v1:0"     # the Bedrock id the org's rout
     pytest.param("eu.anthropic.claude-opus-x-v1:0", False, marks=pytest.mark.variant("GET refuses another region's pin")),
 ], ids=["pinned-id", "alias", "other-region"])
 def test_routing_policy_marks_what_the_org_refuses_and_locks(seeded, monkeypatch, allowed, heavy_ok):
-    from brindle import providers
     from brindle.pro import managed_models, team_policy
 
     setup = team_policy.AgentSetup(claude=team_policy.ClaudeSetup(
@@ -1000,7 +999,6 @@ def test_routing_policy_marks_what_the_org_refuses_and_locks(seeded, monkeypatch
                              deny_personal_keys=True, agent_setup=setup)
     monkeypatch.setattr(team_policy, "access", lambda repo: acc)
     monkeypatch.setattr(managed_models, "current", lambda repo: None)
-    monkeypatch.setattr(providers, "claude_org_managed", lambda: False)
     (Path(seeded["repo"]) / ".brindle" / "agents").mkdir(parents=True, exist_ok=True)
     (Path(seeded["repo"]) / ".brindle" / "agents" / "mine.md").write_text("---\nname: mine\nextends: developer\n---\n")
     # A profile built on one whose frontmatter never closes: shown with its lint error, its role unknown.

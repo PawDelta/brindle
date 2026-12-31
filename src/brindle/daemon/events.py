@@ -23,6 +23,7 @@ from weakref import WeakValueDictionary
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from brindle import airgap, bus, paths, sweep_timing
+from brindle.status_cache import git_file_stamp
 
 log = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ def _stamp(path: Path) -> tuple | None:
         s = path.stat()
     except (FileNotFoundError, NotADirectoryError):
         return None
-    return (s.st_ctime_ns, s.st_mtime_ns, s.st_size, s.st_ino)
+    return git_file_stamp(s)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -100,18 +101,20 @@ def _checkout_marker(path: str, base: str | None,
 
     try:
         checkout = Path(path)
-        dotgit = _stamp(checkout / ".git")
-        private = status_cache._worktree_gitdir(checkout)
+        dotgit = (checkout / ".git").stat()
+        private = status_cache._worktree_gitdir(checkout, dotgit)
         head = private / "HEAD"
         head_stamp = _stamp(head)
-        target = _symbolic_target(head, head_stamp) if head_stamp is not None else None
+        if head_stamp is None:
+            return None
+        target = _symbolic_target(head, head_stamp)
         # A detached worktree's HEAD is entirely private.
         common = status_cache._common_gitdir(private) if target is not None or upstream is not None else private
         head_refs = _ref_stamps(private, common, (target,)) if target is not None else ()
         if any(stamp is None for _, stamp in head_refs):
             # A packed branch has no file of its own to stamp: keep the commit it names.
             head_refs += (status_cache._resolve(private, common, f"ref: {target}"),)
-        local = (private, dotgit, head_stamp, _stamp(private / "logs" / "HEAD"), head_refs)
+        local = (private, git_file_stamp(dotgit), head_stamp, _stamp(private / "logs" / "HEAD"), head_refs)
         shared = None
         if upstream is not None:
             base_refs = (f"refs/heads/{base}", f"refs/remotes/origin/{base}") if base else ()
@@ -135,6 +138,9 @@ class _GitObservation:
 class _SessionChanges:
     def __init__(self) -> None:
         self.lock = Lock()
+        self.live_lock = Lock()
+        self.live_due = 0.0
+        self.live = None
         self.signatures: dict[str, tuple] = {}
         self.git_due = 0.0
         self.git: dict[str, tuple[str, dict]] = {}
@@ -195,14 +201,13 @@ def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
     changed = []
     roots = {}
     candidates = {}
-    with_done_agents = set()
-    for agent in db.list_agents():
-        if agent.parent_id is None:
-            roots.setdefault(agent.workspace_id, []).append(agent.id)
-        if agent.status == "done":
-            with_done_agents.add(agent.workspace_id)
-        else:
-            candidates.setdefault(agent.workspace_id, []).append(agent)
+    for workspace_id, agent_id in db.conn.execute(
+            "SELECT workspace_id, id FROM agents WHERE parent_id IS NULL ORDER BY created_at, rowid"):
+        roots.setdefault(workspace_id, []).append(agent_id)
+    with_done_agents = {workspace_id for (workspace_id,) in db.conn.execute(
+        "SELECT DISTINCT workspace_id FROM agents WHERE status = 'done'")}
+    for agent in db.list_live_agents():
+        candidates.setdefault(agent.workspace_id, []).append(agent)
     observed = {}
     all_workspaces = db.find_workspaces()
     if workspace_ids is None:
@@ -374,32 +379,54 @@ class Feed:
         out = self.events() + self.agent_events()
         if now >= self._live_due:
             self._live_due = now + LIVENESS_SECONDS
-            out += self._liveness()
+            out += self._liveness(now)
         out += self._git_sweep(now)
         out += self._status()
         return out
 
-    @sweep_timing.timed("event_liveness")
-    def _liveness(self) -> list[dict]:
-        from brindle import agents, debuglog, tmux
+    def _read_liveness(self):
+        from brindle import debuglog, tmux
 
         try:
             panes = self._panes() if self._panes else tmux.shared_panes()
         except tmux.PanesUnknown:
             # Keep the last published state, but don't infer idleness from stale panes.
-            self._last_panes = None
             log.warning("brindle: skipping liveness update for an unknown pane listing", exc_info=True)
-            return []
-        self._last_panes = panes
-        alive = {a.id: agents.is_alive(a, panes) for a in self.db.list_agents()
-                 if a.status != "done"
-                 and (self.repo_root is None or self._repo_of(a.workspace_id) == self.repo_root)}
-        was, self._alive = self._alive, alive
+            return None
+        live = self.db.list_live_agents()
+        repos = {ws_id: root for ws_id, root in self.db.conn.execute("SELECT id, repo_root FROM workspaces")}
+        entries = [(repos.get(a.workspace_id), a) for a in live]
         try:
             recording = debuglog.enabled()
         except (OSError, ValueError):
             # Unreadable settings stop recording and leave the event feed connected.
             recording = False
+        return panes, entries, recording
+
+    @sweep_timing.timed("event_liveness")
+    def _liveness(self, now: float) -> list[dict]:
+        from brindle import agents
+
+        shared = self._changes
+        if self._panes is None:
+            with shared.live_lock:
+                if now >= shared.live_due:
+                    shared.live = self._read_liveness()
+                    shared.live_due = now + LIVENESS_SECONDS
+                snapshot = shared.live
+                self._live_due = shared.live_due
+        else:
+            # An explicitly supplied pane source belongs to this feed.
+            snapshot = self._read_liveness()
+        if snapshot is None:
+            self._last_panes = None
+            return []
+        self._last_panes, entries, recording = snapshot
+        # Asked per feed: an agent on another tmux server has that server asked, and one that
+        # hangs must hold up only the feeds that show its repo.
+        alive = {a.id: agents.is_alive(a, self._last_panes) for repo, a in entries
+                 if self.repo_root is None or self.repo_root == repo}
+        was, self._alive = self._alive, alive
         recording_changed = self._debug_enabled != recording
         self._debug_enabled = recording
         if was is None:
@@ -409,10 +436,6 @@ class Feed:
         if changed or gone or recording_changed:
             return [{"type": "liveness", "agents": changed, "gone": gone, "debug_enabled": recording}]
         return []
-
-    def _repo_of(self, workspace_id: str) -> str | None:
-        ws = self.db.get_workspace(workspace_id)
-        return ws.repo_root if ws else None
 
     def _git_sweep(self, now: float) -> list[dict]:
         shared = self._changes
