@@ -151,6 +151,7 @@ it("updates untouched assignments after another model takes a task", async () =>
   const url = "http://127.0.0.1:11434/v1";
   let profiles = [{ base_url: url, model: "one", profile: "one", sizes: [] as string[], context_tokens: null }, { base_url: url, model: "two", profile: "two", sizes: [] as string[], context_tokens: null }];
   const client = {
+    routing: async () => ({}),
     localRuntime: async () => ({ refusal: null }), localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
     localServers: async () => ({ servers: [{ name: "Ollama", base_url: url, models: ["one", "two"] }] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: profiles }), localSetupJob: async () => ({ job: null }),
     saveLocalModel: async (body: { model: string; sizes: string[] }) => { profiles = profiles.map((p) => ({ ...p, sizes: p.model === body.model ? [...body.sizes].sort() : p.sizes.filter((s) => !body.sizes.includes(s)) })); return profiles.find((p) => p.model === body.model); },
@@ -177,6 +178,7 @@ it("downloads, starts and assigns a model through the runtime panel", async () =
   let lastJob: { id: string; kind: string; model: string; phase: string; state: string } | null = null;
   const model = () => ({ name: "example", size: 1024, min_memory_gb: 1, fits: true, installed, on_disk: installed ? 1024 : 0, in_use: false, sizes: ["light"], assigned, running, agents: 0, memory: 0 });
   const client = {
+    routing: async () => ({}),
     localRuntime: async () => ({ offer: { id: "offer", model: "example", custom: false, size: 1024 }, refusal: null, engine: installed, installed, size: 1024, running, memory: 1024, removable: installed, routing: {}, overrides: {}, job: null }),
     localRuntimeModels: async () => ({ models: [model()] }),
     localRuntimeSettings: async () => ({}), localServers: async () => ({ servers: [] }),
@@ -190,20 +192,18 @@ it("downloads, starts and assigns a model through the runtime panel", async () =
   render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo="/project" /></StoreContext.Provider>);
   fireEvent.click(await screen.findByRole("button", { name: "Set up" }));
   const item = () => within(document.querySelector('[data-model="example"]') as HTMLElement);
-  fireEvent.click(item().getByRole("button", { name: "Download" }));
-  fireEvent.click(item().getByRole("button", { name: "Confirm download" }));
-  await waitFor(() => expect(item().getByRole("button", { name: "Start" })).toBeTruthy());
-  fireEvent.click(item().getByRole("button", { name: "Start" }));
-  await waitFor(() => expect(item().getByRole("button", { name: "Stop" })).toBeTruthy());
+  fireEvent.click(await item().findByRole("button", { name: "Download" }));
+  // Flush the action's reads and the offer effect before using the next control.
+  await act(async () => { fireEvent.click(item().getByRole("button", { name: "Confirm download" })); });
+  await act(async () => { fireEvent.click(item().getByRole("button", { name: "Start" })); });
+  expect(item().getByRole("button", { name: "Stop" })).toBeTruthy();
   expect(item().queryByRole("status")).toBeNull();
   const light = () => item().getByLabelText("light") as HTMLInputElement;
-  await waitFor(() => expect(light().disabled).toBe(false));
-  fireEvent.click(light());
-  await waitFor(() => expect(light().checked).toBe(true));
+  await act(async () => { fireEvent.click(light()); });
+  expect(light().checked).toBe(true);
   expect(assigned).toEqual(["light"]);
-  await waitFor(() => expect(light().disabled).toBe(false));
-  fireEvent.click(light());
-  await waitFor(() => expect(assigned).toEqual([]));
+  await act(async () => { fireEvent.click(light()); });
+  expect(assigned).toEqual([]);
 });
 
 it("keeps newer job progress when the initial job read returns late", async () => {
@@ -270,6 +270,7 @@ it("does not overwrite another window's model assignment with an older draft", a
   let sizes = ["light"];
   const profile = () => ({ base_url: url, model: "example", profile: "local-example", sizes: [...sizes], context_tokens: null });
   const client = {
+    routing: async () => ({}),
     localRuntime: async () => ({ refusal: null, engine: false, installed: false, running: false, removable: false, memory: null, routing: {}, overrides: {}, job: null }),
     localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
     localServers: async () => ({ servers: [{ name: "Ollama", base_url: url, models: ["example"] }] }),
@@ -440,6 +441,7 @@ it("starts an own model file even before the engine is installed", async () => {
 });
 
 it("chooses and identifies an own file when policy allows only its digest", async () => {
+  const digest = `gguf-${"abdcef01".repeat(8)}`;
   let path: string | null = null;
   let fileId: string | null = null;
   let running = false;
@@ -452,7 +454,7 @@ it("chooses and identifies an own file when policy allows only its digest", asyn
     localRuntimeSettings: async () => ({ model_path: path }),
     saveLocalRuntimeSettings: async (value: { model_path: string }) => { path = value.model_path; return value; },
     localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
-    startLocalIdentify: async () => { fileId = "gguf-abc"; return { id: "identify", kind: "identify", model: "custom-gguf", phase: "verify", state: "done", file_id: fileId }; },
+    startLocalIdentify: async () => { fileId = digest; return { id: "identify", kind: "identify", model: "custom-gguf", phase: "verify", state: "done", file_id: fileId }; },
     startLocalSetup: async () => { running = true; return { state: "done" }; },
   } as unknown as DaemonClient;
   render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
@@ -464,10 +466,11 @@ it("chooses and identifies an own file when policy allows only its digest", asyn
   expect(item.queryByRole("checkbox", { name: "light" })).toBeNull();
   expect(item.queryByRole("button", { name: "Copy" })).toBeNull();
   fireEvent.click(identify);
-  await waitFor(() => expect(document.querySelector('[data-file-id="gguf-abc"]')).toBeTruthy());
+  await item.findByRole("button", { name: "Copy" });
+  expect(item.queryByText(digest)).toBeNull();
   expect(item.queryByRole("button", { name: "Identify file" })).toBeNull();
   fireEvent.click(item.getByRole("button", { name: "Copy" }));
-  await waitFor(() => expect(writeText).toHaveBeenCalledWith("gguf-abc"));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(digest));
   fireEvent.click(await item.findByRole("button", { name: "Start" }));
   await waitFor(() => expect((item.getByRole("checkbox", { name: "light" }) as HTMLInputElement).disabled).toBe(false));
 });
@@ -498,22 +501,42 @@ it.each([
   await waitFor(() => expect(path).toBeNull());
 });
 
+it("shows the org block on runtime rows even when their servers are running", async () => {
+  const client = {
+    routing: async () => ({ policy: { applies: true, allowed_providers: ["hosted-api"] } }),
+    localRuntime: async () => ({ refusal: null, running: true }),
+    localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
+    localServers: async () => ({ servers: [{ name: "Ollama", base_url: "http://127.0.0.1:11434/v1", models: [] }] }),
+    savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo="/project" /></StoreContext.Provider>);
+  await waitFor(() => {
+    expect(screen.getByText("Ollama").querySelector('[data-state="blocked"]')).toBeTruthy();
+    expect(screen.getByText("brindle local", { exact: true }).querySelector('[data-state="blocked"]')).toBeTruthy();
+  });
+});
+
 it("lets a refused saved model give a task back but take no new one", async () => {
   const url = "http://127.0.0.1:11434/v1";
   let profile = { base_url: url, model: "one", profile: "one", sizes: ["light", "medium"], context_tokens: null, refused: "Not allowed" };
   const client = {
+    routing: async () => ({ policy: { applies: true, allowed_providers: ["brindle-local", "ollama"] } }),
     localRuntime: async () => ({ refusal: null }), localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
     localServers: async () => ({ servers: [{ name: "Ollama", base_url: url, models: ["one"] }] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [profile] }), localSetupJob: async () => ({ job: null }),
     saveLocalModel: async (body: { sizes: string[] }) => { profile = { ...profile, sizes: body.sizes }; return profile; },
   } as unknown as DaemonClient;
-  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo="/project" /></StoreContext.Provider>);
+  await waitFor(() => {
+    expect(document.querySelector('[data-kind="local-server"][data-state="allowed"]')).toBeTruthy();
+    expect(document.querySelector('[data-kind="hosted-api"][data-state="blocked"]')).toBeTruthy();
+  });
   fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
-  const use = await screen.findByRole("button", { name: "Use" }) as HTMLButtonElement;
-  expect((screen.getByLabelText("heavy") as HTMLInputElement).disabled).toBe(true);
+  await screen.findByRole("checkbox", { name: "medium" });
+  expect(screen.queryByRole("checkbox", { name: "heavy" })).toBeNull();
+  expect(screen.queryByRole("spinbutton")).toBeNull();
   expect(screen.queryByRole("button", { name: "Test tool calling" })).toBeNull();
-  expect(use.disabled).toBe(true);    // nothing given back yet
+  expect(screen.queryByRole("button", { name: /Use|Apply task changes/ })).toBeNull();
   fireEvent.click(screen.getByLabelText("medium"));
-  expect(use.disabled).toBe(false);
-  fireEvent.click(use);
+  fireEvent.click(screen.getByRole("button", { name: "Apply task changes" }));
   await waitFor(() => expect(profile.sizes).toEqual(["light"]));
 });
