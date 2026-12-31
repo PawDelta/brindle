@@ -7,7 +7,6 @@
    fenced code, tables and rules are understood; anything else is a paragraph. */
 
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { openExternal } from "../../api/open";
 import { mono } from "../../components/ui";
 
 /* `code`, ![alt](src), [text](href), **strong**, *em* or _em_, in that order of precedence. */
@@ -57,24 +56,24 @@ const PARTIAL_INLINE = new RegExp(`${INLINE.source}|${OPEN_INLINE.source}`, "g")
 
 /* `codeClass`: how `code` looks, for a view with its own (the drawn session view's 13px code beside 15px prose). */
 export function inline(text: string, key = "i", codeClass = `${mono} rounded bg-surface-2 px-1`, partial = false,
-  renderText: (text: string, key: string) => ReactNode = (text) => text, chatFormatting = false, inLink = false): ReactNode[] {
+  renderText: (text: string, key: string) => ReactNode = (text) => text, openChatLink?: (href: string) => void, inLink = false): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   let n = 0;
-  for (const m of text.matchAll(chatFormatting ? CHAT_INLINE : partial ? PARTIAL_INLINE : INLINE)) {
+  for (const m of text.matchAll(openChatLink ? CHAT_INLINE : partial ? PARTIAL_INLINE : INLINE)) {
     if (m.index > last) out.push(renderText(text.slice(last, m.index), `${key}.text${n}`));
     const k = `${key}.${n++}`;
     const code = m[2] ?? m.groups?.code;
     const strong = m[7] ?? m[8] ?? m.groups?.strong;
-    const nested = (value: string, streaming = false, linked = inLink) => inline(value, k, codeClass, streaming, renderText, chatFormatting, linked);
+    const nested = (value: string, streaming = false, linked = inLink) => inline(value, k, codeClass, streaming, renderText, openChatLink, linked);
     const bare = m.groups?.bare;
     const address = bare ? bareAddress(bare) : m[6];
-    const href = chatFormatting && !inLink && address && (!bare || !/^mailto:/i.test(bare)) ? chatHref(address) : undefined;
+    const href = openChatLink && !inLink && address && (!bare || !/^mailto:/i.test(bare)) ? chatHref(address) : undefined;
     const link = (href: string, children: ReactNode) => (
       <a key={k} className="underline decoration-line-strong" href={href} title={href}
         onClick={(event) => {
           event.preventDefault();
-          void openExternal(href, href.startsWith("mailto:") ? { allowMailto: true } : undefined).catch(() => {});
+          openChatLink?.(href);
         }}>{children}</a>
     );
     if (code !== undefined) {
@@ -95,7 +94,7 @@ export function inline(text: string, key = "i", codeClass = `${mono} rounded bg-
       out.push(<u key={k}>{nested(m.groups.underline)}</u>);
     } else if (href) {
       out.push(link(href, nested(m[5], false, true)));
-    } else if (m[6] !== undefined && chatFormatting) {
+    } else if (m[6] !== undefined && openChatLink) {
       out.push(nested(m[5], false, true));
     } else if (m[6] !== undefined) {
       out.push(

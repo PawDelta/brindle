@@ -8,12 +8,12 @@ import { BULLET, FENCE, HEADING, NUMBERED, RULE, inline } from "../../Knowledge/
 /* Inline code sits with 15px prose at 13px, on a 4px radius. */
 export const code = "rounded-[4px] bg-[color-mix(in_srgb,var(--surface-2)_80%,transparent)] px-1 py-px font-mono text-[13px] text-ink";
 
-export function Prose({ text, tail, renderText, compact = false, chatFormatting = false }: {
+export function Prose({ text, tail, renderText, compact = false, openChatLink }: {
   text: string;
   tail?: ReactNode;
   renderText?(text: string, key: string): ReactNode;
   compact?: boolean;
-  chatFormatting?: boolean;
+  openChatLink?(href: string): void;
 }) {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   let end = lines.length;
@@ -22,10 +22,10 @@ export function Prose({ text, tail, renderText, compact = false, chatFormatting 
   let i = 0;
   const key = () => `b${blocks.length}`;
   const span = (text: string, key: string, atEnd: boolean) => inline(text, key, code, !!tail && atEnd,
-    chatFormatting ? (plain, k) => plain.split("\n").map((line, i) => (
+    openChatLink ? (plain, k) => plain.split("\n").map((line, i) => (
       <Fragment key={`${k}.${i}`}>{i > 0 && <br />}{renderText ? renderText(line, `${k}.${i}`) : line}</Fragment>
-    )) : renderText, chatFormatting);
-  const separator = chatFormatting ? "\n" : " ";
+    )) : renderText, openChatLink);
+  const separator = openChatLink ? "\n" : " ";
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) {

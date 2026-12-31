@@ -3,13 +3,13 @@ import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { chatPlainText } from "../Knowledge/Markdown";
 import { Composer } from "../Session/Chat/Composer";
-import { Prose } from "../Session/Native/Prose";
+import { ChatProse } from "./ChatProse";
 
 afterEach(() => localStorage.clear());
 vi.mock("../../api/open", () => ({ openExternal: vi.fn(async () => {}) }));
 
 it("renders chat formatting, preserves line breaks and keeps unsafe addresses inert", () => {
-  const { container } = render(<Prose compact chatFormatting
+  const { container } = render(<ChatProse
     text={"__bold__ <u>@ana</u> [site](https://example.com/page) [unsafe](javascript:alert(1)) [email](mailto:ana@example.com) <img src=x>\nwww.example.org/@ana\n- item"}
     renderText={(text, key) => text === "@ana" ? <span key={key} data-mention>{text}</span> : text} />);
   expect(container.querySelector("strong")?.textContent).toBe("bold");
