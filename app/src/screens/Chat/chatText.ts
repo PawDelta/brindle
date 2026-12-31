@@ -10,11 +10,11 @@ const AT_NAMES = /\b(?:https?:\/\/|www\.)[^\s<>]+|(?<![\p{L}\p{N}_@])@([\p{L}\p{
    showing a message both use it, so that whoever is notified is also shown as mentioned. */
 export function* namesIn(text: string, known: (name: string) => boolean): Generator<{ name: string; from: number; to: number }> {
   for (const match of text.matchAll(AT_NAMES)) {
-    let name = match[1]?.toLowerCase();
-    if (!name) continue;
+    let typed = match[1] ?? "";
     // A final period can belong to a name.
-    while (name.endsWith(".") && !known(name)) name = name.slice(0, -1);
-    if (known(name)) yield { name, from: match.index, to: match.index + 1 + name.length };
+    while (typed.endsWith(".") && !known(typed.toLowerCase())) typed = typed.slice(0, -1);
+    const name = typed.toLowerCase();
+    if (name && known(name)) yield { name, from: match.index, to: match.index + 1 + typed.length };
   }
 }
 
