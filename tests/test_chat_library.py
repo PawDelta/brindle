@@ -217,6 +217,7 @@ def test_a_persons_message_says_which_of_its_files_were_masked_also_once_the_fil
     assert "env.txt" in sent["text"] and "notes.txt" not in sent["text"]
 
 
+@pytest.mark.variant("names that do not fit give way to their number; the same lines with a short list never refused the message")
 def test_a_message_with_too_many_masked_files_to_name_says_how_many(db, monkeypatch):
     signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
     synced(db, CONV, [])

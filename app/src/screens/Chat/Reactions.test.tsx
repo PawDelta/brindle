@@ -41,7 +41,7 @@ async function setup({ features = ["reactions"], archived = false, deleted = fal
     const message = useAppState((s) => chatWindow(s.chat, conv, root)?.messages[0]);
     return message && <MessageRow message={message} me={me.sub} client={client} navigate={vi.fn()} thread={root !== undefined} />;
   }
-  render(<StoreContext.Provider value={store}><ChatPeopleProvider client={client} conv={conv}>
+  const { unmount } = render(<StoreContext.Provider value={store}><ChatPeopleProvider client={client} conv={conv}>
     <ChatReactions client={client} conv={conv}><Row /></ChatReactions>
   </ChatPeopleProvider></StoreContext.Provider>);
   const reopen = () => {
@@ -50,7 +50,7 @@ async function setup({ features = ["reactions"], archived = false, deleted = fal
     const { gen, opened } = store.getState().chat;
     store.dispatch({ type: "chat_page", conv, root, gen, opened, asked: 0, page: { messages: [post] } });
   };
-  return { client, read, show, post, reopen, stale: () => chatWindow(store.getState().chat, conv, root)!.stale };
+  return { client, read, show, post, reopen, unmount, stale: () => chatWindow(store.getState().chat, conv, root)!.stale };
 }
 
 const group = () => screen.getByRole("group", { name: "Reactions" });
@@ -132,6 +132,29 @@ it("keeps an undo made after its thread was closed and opened again during the w
   expect((await read()).reactions).toEqual([thumbs]);
 });
 
+it.each(["leaving the channel", "a lost reply"])("sends an undo clicked during the write despite %s", async (event) => {
+  const { client, read, unmount } = await setup();
+  const react = client.chatReact.bind(client);
+  let finish!: () => void;
+  vi.spyOn(client, "chatReact").mockImplementationOnce((...args) => new Promise((resolve, reject) => {
+    // The server has the reaction either way.
+    finish = () => { void react(...args).then(event === "a lost reply" ? () => reject(new Error("lost")) : resolve); };
+  }));
+  fireEvent.click(quick());
+  fireEvent.click(chip("👍"));
+  if (event === "leaving the channel") unmount();
+  await act(async () => { finish(); });
+  await act(async () => {});
+  expect((await read()).reactions).toEqual([thumbs]);
+});
+
+it("shows an archived channel's reactions without letting them change", async () => {
+  await setup({ archived: true });
+  expect((chip("👍") as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "React with Thumbs up" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add reaction" })).toBeNull();
+});
+
 it("reads the message again when a page arrived during the write: it may hold a later removal by another device", async () => {
   const { client, post, show, stale } = await setup();
   const react = client.chatReact.bind(client);
@@ -145,7 +168,7 @@ it("reads the message again when a page arrived during the write: it may hold a 
   expect(stale()).toBe(true);
 });
 
-it.each([{ features: [] }, { archived: true }, { deleted: true }])("hides reaction controls with %o", async (flags) => {
+it.each([{ features: [] }, { deleted: true }])("hides reaction controls with %o", async (flags) => {
   await setup(flags);
   expect(screen.queryByRole("button", { name: "React with Thumbs up" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Add reaction" })).toBeNull();
