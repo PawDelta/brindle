@@ -253,6 +253,59 @@ def test_daemon_tool_test_checks_the_saved_profile(repo, monkeypatch):
             for kind, fields in events] == [("job.done", True), ("job.failed", "policy"), ("job.failed", "policy")]
 
 
+def test_daemon_tool_test_refuses_unsaved_model_outside_gateway(repo, monkeypatch):
+    from brindle.daemon import routes_actions
+    from test_daemon_actions import _send
+
+    managed = managed_models.Managed("org", team_policy.ProviderConfig(
+        "openai-compatible", endpoint="https://gateway.example/v1"), False)
+    access = team_policy.Access(org_id="org", managed=managed, allowed_providers=("ollama",))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+    monkeypatch.setattr(routes_actions, "_spawn", lambda work: work())
+    calls = []
+
+    def complete(self, *args):
+        calls.append(self.endpoint)
+        return client.Reply(text="5", tool_calls=[], stop_reason="stop")
+
+    monkeypatch.setattr(client.Client, "complete", complete)
+
+    status, out = _send("POST", "/v1/local-models/servers/tool-test",
+                        {"url": SERVER, "model": "unsaved", "repo": str(repo)})
+    assert (status, calls) == (403, [])
+    assert out["error"]["code"] == "policy"
+
+
+def test_managed_gateway_blocks_server_offers(asked, monkeypatch):
+    managed = managed_models.Managed("org", team_policy.ProviderConfig(
+        "openai-compatible", endpoint="https://gateway.example/v1"), False)
+    access = team_policy.Access(org_id="org", managed=managed, allowed_providers=("ollama",))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+
+    server = local_models.check_server(SERVER)
+    assert (server.blocked_by_org, server.models) == (True, ())
+
+
+@pytest.mark.parametrize("error, reachable", [
+    (urllib.error.HTTPError, True),
+    pytest.param(urllib.error.URLError, False, marks=pytest.mark.variant(
+        "transport errors may embed a credential-bearing URL in their reason")),
+])
+def test_probe_hides_query_credentials(monkeypatch, error, reachable):
+    profile = profiles.Profile(name="legacy", description="", provider="native", prompt="",
+                               base_url=SERVER + "/v1?api-key=secret-value", model="a")
+
+    def fail(request, **kwargs):
+        if reachable:
+            raise error(request.full_url, 403, "denied", {}, io.BytesIO())
+        raise error(request.full_url)
+
+    monkeypatch.setattr("urllib.request.urlopen", fail)
+    ok, detail = runner.probe(runner.endpoint_for(profile))
+    assert ok is reachable
+    assert "secret-value" not in detail
+
+
 def test_another_server_is_kept_until_it_and_its_models_are_removed(asked, repo, monkeypatch):
     kept = local_models.save_server("127.0.0.1:9000")
     assert kept.models == ("a", "b")

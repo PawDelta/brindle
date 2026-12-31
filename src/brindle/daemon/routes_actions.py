@@ -2622,7 +2622,7 @@ def create_profile(db: DB, params: dict, body: Body) -> Any:
 
 
 def _validate_profile_model(repo: str, profile) -> None:
-    from urllib.parse import urlsplit
+    from urllib.parse import parse_qsl, urlsplit
 
     from brindle import config, profiles, providers
     from brindle.pro import managed_models, team_policy
@@ -2644,7 +2644,9 @@ def _validate_profile_model(repo: str, profile) -> None:
             persisted = urlsplit(profile.base_url or "")
             # Accessing port validates its syntax and range.
             if profile.base_url and (persisted.scheme not in ("http", "https") or not persisted.hostname
-                                     or persisted.port == 0 or "@" in persisted.netloc):
+                                     or persisted.port == 0 or "@" in persisted.netloc or "#" in profile.base_url
+                                     or any(key != "api-version" for key, _ in
+                                            parse_qsl(persisted.query, keep_blank_values=True))):
                 raise ValueError
             resolved = profiles.launch_profile((profile, False), repo)
             effective = managed_models.apply_profile(routing.managed, resolved)

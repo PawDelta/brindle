@@ -44,7 +44,7 @@ from brindle import (
     spawn, tmux, worker_models,
 )
 from brindle.native import client, manage, route, runtime, serve
-from brindle.pro import team_policy
+from brindle.pro import managed_models, team_policy
 from brindle.service.errors import ServiceError
 from brindle.service.routing import RoutingPolicy
 
@@ -125,9 +125,19 @@ def _look(name: str, base_url: str) -> LocalServer:
     return LocalServer(name, base_url, problem=found.explanation, code=_PROBLEMS.get(found.code, "unknown"))
 
 
+def _server_refusal(access: team_policy.Access, base_url: str, model: str | None = None) -> str | None:
+    if access.managed is None:
+        return None
+    asked = profiles.Profile(name="local model", description="", provider="native", prompt="",
+                             api="openai", base_url=base_url, model=model)
+    return managed_models.refusal(access.managed, asked)
+
+
 def offered_server(server: LocalServer, access: team_policy.Access) -> LocalServer:
     """Filter the Settings choices without changing discovery for inventory reporting."""
     kind = team_policy.native_kind("openai", server.base_url, access.managed_endpoint)
+    if _server_refusal(access, server.base_url):
+        return replace(server, models=(), blocked_by_org=True)
     return replace(server, models=tuple(m for m in server.models if access.allows_native(None, kind, m)),
                    blocked_by_org=not team_policy.kind_allowed(access.allowed_providers, kind))
 
@@ -202,6 +212,15 @@ _ADD = client.ToolSpec("add_numbers", "Add two whole numbers and return the sum.
     "type": "object", "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}}, "required": ["a", "b"]})
 
 
+def preflight_tool_call(url: str, model: str, *, confirmed: bool, repo_root: str | None) -> None:
+    """Reject a managed endpoint mismatch before scheduling a tool test."""
+    access = team_policy.access(repo_root or "")
+    if access.managed is not None:
+        base, _ = _server_url(url, confirmed)
+        if why := _server_refusal(access, base, model):
+            raise ServiceError("policy", why, 403)
+
+
 def try_tool_call(url: str, model: str, *, confirmed: bool = False, repo_root: str | None = None) -> ToolTest:
     """Whether ``model`` calls a tool when asked to, through the client a worker
     uses. Without that it can't do a task."""
@@ -217,6 +236,8 @@ def try_tool_call(url: str, model: str, *, confirmed: bool = False, repo_root: s
         profile = name
     else:
         profile = None
+        if why := _server_refusal(access, base, model):
+            raise ServiceError("policy", why, 403)
     if not access.allows_native(profile, kind, model):
         raise ServiceError("policy", access.native_denial(kind, model), 403)
     endpoint = client.Endpoint(base, model, max_tokens=2048, retries=0, timeout=TOOL_TEST_SECONDS)

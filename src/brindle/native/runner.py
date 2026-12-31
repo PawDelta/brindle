@@ -40,7 +40,7 @@ from brindle.native.permissions import Permissions
 from brindle.native.tools import Tool, Toolbox, ToolResult, chat_tools, core_tools
 from brindle.profiles import Profile, load_profile, subscription_token_problem
 from brindle.providers import DELIVERY_NOTE
-from brindle.redact import mask
+from brindle.redact import endpoint_address, mask
 
 DEFAULT_CONTEXT_TOKENS = 32_000
 _log = logging.getLogger(__name__)
@@ -251,9 +251,9 @@ def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] |
             body = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         e.close()
-        return True, None, f"reachable (HTTP {e.code} from {url}; couldn't list models)"
-    except (urllib.error.URLError, TimeoutError, OSError, CredentialError, ValueError) as e:
-        return False, None, f"not reachable: {getattr(e, 'reason', e)}"
+        return True, None, f"reachable (HTTP {e.code} from {endpoint_address(url)}; couldn't list models)"
+    except (urllib.error.URLError, TimeoutError, OSError, CredentialError, ValueError):
+        return False, None, f"not reachable: {endpoint_address(base)}"
     try:
         data = json.loads(body)
         items = data.get("data") if isinstance(data, dict) else data

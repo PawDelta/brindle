@@ -15,6 +15,10 @@ from test_daemon_actions import _send
         "userinfo must be rejected even when a managed endpoint would replace the persisted endpoint")),
     pytest.param("user:secret@localhost:11434/v1", marks=pytest.mark.variant(
         "a scheme-less address can hide credentials outside the parsed authority")),
+    pytest.param("https://gateway.example/v1?api-key=secret", id="query-key", marks=pytest.mark.variant(
+        "a query credential may not be persisted even when the managed route replaces it")),
+    pytest.param("https://gateway.example/v1#secret", id="fragment", marks=pytest.mark.variant(
+        "a fragment may carry a credential independently of the query")),
 ])
 def test_native_profile_create_rejects_invalid_persisted_endpoint(repo, monkeypatch, endpoint):
     managed = managed_models.Managed("acme", team_policy.ProviderConfig(
@@ -29,12 +33,17 @@ def test_native_profile_create_rejects_invalid_persisted_endpoint(repo, monkeypa
     status, out = _send("POST", "/v1/profiles", body)
     assert status == 400
     assert endpoint not in str(out)
+    assert "secret" not in str(out)
     assert not (config.user_profiles_dir() / "my-server.md").exists()
 
 
 @pytest.mark.variant("an allowed explicit endpoint must survive serialization and resolve at launch")
-def test_native_profile_create_preserves_the_authorized_endpoint(repo, monkeypatch):
-    endpoint = "http://localhost:11434/v1"
+@pytest.mark.parametrize("endpoint", [
+    "http://localhost:11434/v1",
+    pytest.param("https://azure.example/openai?api-version=2024-10-21", id="api-version", marks=pytest.mark.variant(
+        "Azure API version selection must survive creation")),
+])
+def test_native_profile_create_preserves_the_authorized_endpoint(repo, monkeypatch, endpoint):
     access = team_policy.Access(org_id="acme", allowed_providers=("native",))
     monkeypatch.setattr(team_policy, "access", lambda repo: access)
     monkeypatch.setattr(providers, "unusable", lambda provider: None)
