@@ -675,9 +675,9 @@ def native_down(repo_root: str | None, profile=None) -> bool:
         servers = serve.local_servers(repo_root)
         return bool(servers) and not any(serve.reachable(s) for s in servers)
     base = profile.base_url or ""
-    if not (serve.is_llama(base) or serve.is_local(base)):
-        return False    # hosted: nothing here to probe
     try:
+        if not serve.is_local(base, strict=True):
+            return False    # hosted: nothing here to probe
         # Only the address is needed; a key may be stored rather than in this process's environment.
         endpoint = runner.endpoint_for(replace(profile, api_key_env=None))
     except ValueError:

@@ -101,6 +101,13 @@ def test_llama_server_lifecycle(tmp_path, monkeypatch, db):
     assert serve.started_servers() == {}
 
 
+def test_client_rejects_malformed_endpoint_before_sending(monkeypatch):
+    endpoint = client.Endpoint("http://localhost:bad/v1", "model")
+    monkeypatch.setattr(Client, "_post", lambda *args, **kw: pytest.fail("sent to a malformed endpoint"))
+    with pytest.raises(client.ClientError):
+        Client(endpoint).complete(None, [], [])
+
+
 def test_llama_admits_two_models_without_spending_loaded_weights_as_cache(repo, monkeypatch, db):
     small, large = runtime.SMALL_MODEL, runtime.PREFERRED_MODEL
     servers = [serve.Server(serve.llama_base_url(name).removesuffix("/v1"), models=[name])

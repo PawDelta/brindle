@@ -1,0 +1,179 @@
+{
+  "about": "design/org-local-models.md. The cases here are the only copy: tests/test_org_local_models.py runs each once. `classify`: the kind the engine gives a native profile (team_policy.native_kind). `policies`: lists the website stores (null: any) and, for each check, whether the engine lets that profile run that model of that kind (Access.allows_native). `website_edits`: how the website rewrites a stored list when an admin flips one switch. Every row's `why` is the bug it would catch.",
+  "kinds": ["brindle-local", "local-server", "hosted-api"],
+  "classify": [
+    {"api": "azure", "base_url": "https://example.openai.azure.com", "kind": "hosted-api", "why": "Azure OpenAI resource hosts are hosted"},
+    {"api": "azure", "base_url": "https://example.cognitiveservices.azure.com", "kind": "hosted-api", "why": "Azure Cognitive Services resource hosts are hosted"},
+    {"api": "openai", "base_url": "https://example.services.ai.azure.com", "kind": "hosted-api", "why": "Foundry model endpoints are hosted regardless of API mode"},
+    {"api": "azure", "base_url": "http://192.168.1.20:8080/v1", "kind": "local-server", "why": "the Azure API mode cannot turn a LAN server into a hosted API"},
+    {"api": "azure", "base_url": "https://evilopenai.azure.com", "kind": "local-server", "why": "Azure suffix matching needs a label boundary"},
+    {"api": "openai", "base_url": "https://x.openai.azure.com.attacker.example", "kind": "local-server", "why": "an Azure domain embedded in another host is not hosted"},
+    {"api": "openai", "base_url": "https://openrouter.ai./api/v1", "kind": "hosted-api", "why": "a trailing DNS root dot cannot bypass an exact hosted host match"},
+    {"api": "azure", "base_url": "https://x.openai.azure.com./", "kind": "hosted-api", "why": "a trailing DNS root dot cannot bypass a hosted suffix match"},
+    {"api": "openai", "base_url": "http://127.0.0.1:11535/v1", "kind": "brindle-local", "why": "the preferred model's reserved port is brindle's runtime"},
+    {"api": "openai", "base_url": "http://localhost:11538/v1", "kind": "brindle-local", "why": "the custom model's port, by the localhost alias: not an IP-only match"},
+    {"api": "openai", "base_url": "http://127.0.0.1:11535/v1?x=1", "kind": "local-server", "why": "not serve.is_llama: a reserved port is not enough"},
+    {"api": "openai", "base_url": "http://127.0.0.1:11434/v1", "kind": "local-server", "why": "an ordinary loopback server (Ollama) is the member's own, not brindle's"},
+    {"api": "openai", "base_url": "http://192.168.1.20:8080/v1", "kind": "local-server", "why": "another machine by address is an own server, not hosted"},
+    {"api": "openai", "base_url": "http://gpu-box.lan:8000/v1", "kind": "local-server", "why": "an unknown host name is an own server: hosted needs a known host"},
+    {"api": "openai", "base_url": "https://openrouter.ai/api/v1", "kind": "hosted-api", "why": "a known hosted host, OpenAI API"},
+    {"api": "anthropic", "base_url": "https://api.anthropic.com", "kind": "hosted-api", "why": "a known hosted host, Anthropic API"},
+    {"api": "openai", "base_url": null, "kind": "hosted-api", "why": "no base_url means the API's own host"},
+    {"api": "openai", "base_url": "https://gw.corp.example/v1/", "managed_endpoint": "https://gw.corp.example/v1", "kind": "hosted-api", "why": "the org's managed endpoint is hosted, though its host isn't on the hosted list"},
+    {"api": "bedrock", "base_url": "http://127.0.0.1:11535/v1", "kind": "hosted-api", "why": "a cloud API wins over a reserved-port URL"},
+    {"api": "vertex", "base_url": "http://192.168.1.20:8080", "kind": "hosted-api", "why": "a cloud API wins over a URL that would be an own server"}
+  ],
+  "policies": [
+    {
+      "name": "no org list",
+      "allowed_providers": null, "allowed_models": null,
+      "checks": [
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": true, "why": "null providers allow brindle's runtime"},
+        {"kind": "local-server", "model": "qwen3-coder:30b", "allowed": true, "why": "null providers allow own servers"},
+        {"kind": "hosted-api", "model": "z-ai/glm-4.6", "allowed": true, "why": "null providers allow hosted APIs"}
+      ]
+    },
+    {
+      "name": "legacy native",
+      "allowed_providers": ["claude", "native"], "allowed_models": null,
+      "checks": [
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": true, "why": "stored native still covers brindle's runtime"},
+        {"kind": "local-server", "model": "qwen3-coder:30b", "allowed": true, "why": "stored native still covers own servers"},
+        {"kind": "hosted-api", "model": "z-ai/glm-4.6", "allowed": true, "why": "stored native still covers hosted APIs, as today"}
+      ]
+    },
+    {
+      "name": "legacy ollama",
+      "allowed_providers": ["claude", "ollama"], "allowed_models": null,
+      "checks": [
+        {"kind": "local-server", "model": "llama3.3:70b", "allowed": true, "why": "stored ollama covers own servers"},
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": false, "why": "stored ollama never covers brindle's runtime"},
+        {"kind": "hosted-api", "model": "z-ai/glm-4.6", "allowed": false, "why": "stored ollama never covers hosted APIs"}
+      ]
+    },
+    {
+      "name": "no native slug",
+      "allowed_providers": ["claude", "codex"], "allowed_models": null,
+      "checks": [
+        {"kind": "hosted-api", "model": "z-ai/glm-4.6", "allowed": false, "why": "hosted refused without native, as today"},
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": false, "why": "a nonempty list of CLIs alone refuses brindle's runtime"},
+        {"kind": "local-server", "model": "qwen3-coder:30b", "allowed": false, "why": "a nonempty list of CLIs alone refuses own servers"}
+      ]
+    },
+    {
+      "name": "runtime and hosted, no own servers",
+      "allowed_providers": ["claude", "brindle-local", "hosted-api"], "allowed_models": null,
+      "checks": [
+        {"kind": "brindle-local", "model": "qwen3.5-4b", "allowed": true, "why": "the brindle-local slug allows brindle's runtime"},
+        {"kind": "local-server", "model": "qwen3-coder:30b", "allowed": false, "why": "the runtime switch never allows own servers"},
+        {"kind": "hosted-api", "model": "moonshotai/kimi-k2", "allowed": true, "why": "the hosted-api slug allows hosted APIs without native"}
+      ]
+    },
+    {
+      "name": "runtime only",
+      "allowed_providers": ["brindle-local"], "allowed_models": null,
+      "checks": [
+        {"kind": "hosted-api", "model": "z-ai/glm-4.6", "allowed": false, "why": "the runtime switch never allows hosted APIs"}
+      ]
+    },
+    {
+      "name": "own servers only",
+      "allowed_providers": ["local-server"], "allowed_models": null,
+      "checks": [
+        {"kind": "local-server", "model": "qwen3-coder:30b", "allowed": true, "why": "the local-server slug allows own servers"},
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": false, "why": "the own-server switch never allows brindle's runtime"},
+        {"kind": "hosted-api", "model": "z-ai/glm-4.6", "allowed": false, "why": "the own-server switch never allows hosted APIs"}
+      ]
+    },
+    {
+      "name": "empty list",
+      "allowed_providers": [], "allowed_models": null,
+      "checks": [
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": false, "why": "empty is not null, for brindle's runtime"},
+        {"kind": "local-server", "model": "qwen3-coder:30b", "allowed": false, "why": "empty is not null, for own servers"},
+        {"kind": "hosted-api", "model": "z-ai/glm-4.6", "allowed": false, "why": "empty is not null, for hosted APIs"}
+      ]
+    },
+    {
+      "name": "catalog models by name",
+      "allowed_providers": ["brindle-local"], "allowed_models": ["qwen3.8-27b", "qwen3.5-4b"],
+      "checks": [
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": true, "why": "a listed catalog model runs"},
+        {"kind": "brindle-local", "model": "qwen4-35b", "allowed": false, "why": "an unlisted catalog model is refused"},
+        {"kind": "brindle-local", "model": "custom-gguf", "file_id": "gguf-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "allowed": false, "why": "an identified own file is not itself a grant"}
+      ]
+    },
+    {
+      "name": "any own GGUF",
+      "allowed_providers": ["brindle-local"], "allowed_models": ["custom-gguf"],
+      "checks": [
+        {"kind": "brindle-local", "model": "custom-gguf", "file_id": "gguf-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "allowed": true, "why": "custom-gguf allows an identified file"},
+        {"kind": "brindle-local", "model": "custom-gguf", "file_id": null, "allowed": true, "why": "custom-gguf allows a file not yet identified"},
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": false, "why": "custom-gguf doesn't spill onto catalog models"}
+      ]
+    },
+    {
+      "name": "one own GGUF by its id",
+      "allowed_providers": ["brindle-local"], "allowed_models": ["gguf-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+      "checks": [
+        {"kind": "brindle-local", "model": "custom-gguf", "file_id": "gguf-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "allowed": true, "why": "the listed file runs, though custom-gguf isn't listed"},
+        {"kind": "brindle-local", "model": "custom-gguf", "file_id": "gguf-0000000000000000000000000000000000000000000000000000000000000000", "allowed": false, "why": "another file's id is refused: not any digest"},
+        {"kind": "brindle-local", "model": "custom-gguf", "file_id": null, "allowed": false, "why": "a file not yet identified is unknown, never a match"}
+      ]
+    },
+    {
+      "name": "own-server models by reported name",
+      "allowed_providers": ["local-server"], "allowed_models": ["qwen3-coder:30b", "qwen/qwen3-coder-30b"],
+      "checks": [
+        {"kind": "local-server", "model": "qwen3-coder:30b", "allowed": true, "why": "a listed tagged name runs"},
+        {"kind": "local-server", "model": "qwen/qwen3-coder-30b", "allowed": true, "why": "a slash name (LM Studio) is a name too"},
+        {"kind": "local-server", "model": "qwen3-coder:latest", "allowed": false, "why": "no tag defaulting across names"},
+        {"kind": "local-server", "model": null, "allowed": false, "why": "no model under a finite list is refused"}
+      ]
+    },
+    {
+      "name": "names across kinds",
+      "allowed_providers": ["brindle-local", "local-server"], "allowed_models": ["qwen3.8-27b", "gguf-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+      "checks": [
+        {"kind": "local-server", "model": "gguf-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "allowed": false, "why": "a gguf- grant is only ever an own-file grant, never a server's model name"},
+        {"kind": "local-server", "model": "qwen3.8-27b", "allowed": true, "why": "names aren't scoped by kind: the switch is the gate"}
+      ]
+    },
+    {
+      "name": "hosted models list",
+      "allowed_providers": ["native"], "allowed_models": ["z-ai/glm-4.6"],
+      "checks": [
+        {"kind": "hosted-api", "model": "z-ai/glm-4.6", "allowed": true, "why": "a listed hosted model runs, as today"},
+        {"kind": "hosted-api", "model": "moonshotai/kimi-k2", "allowed": false, "why": "an unlisted hosted model is refused, as today"},
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": false, "why": "native doesn't skip the model list for local kinds"}
+      ]
+    },
+    {
+      "name": "profiles still narrow",
+      "allowed_providers": ["native"], "allowed_models": null, "allowed_profiles": ["dev.qwen3.8-27b"],
+      "checks": [
+        {"profile": "dev.qwen3.8-27b", "kind": "brindle-local", "model": "qwen3.8-27b", "allowed": true, "why": "a listed profile runs"},
+        {"profile": "dev.qwen3.5-4b", "kind": "brindle-local", "model": "qwen3.5-4b", "allowed": false, "why": "an unlisted profile is refused though its kind and model pass"},
+        {"profile": null, "kind": "brindle-local", "model": "qwen3.8-27b", "allowed": false, "why": "no profile under a profile list is refused"}
+      ]
+    }
+  ],
+  "website_edits": {
+    "about": "When an admin flips one switch, the website first expands both legacy aliases (native -> all three slugs, ollama -> local-server), then applies the switch, and stores no legacy alias again. `after` must decide the switched kind as `on` says and every other kind as `before` did.",
+    "cases": [
+      {"before": ["claude", "native"], "switch": "local-server", "on": false, "after": ["claude", "brindle-local", "hosted-api"], "why": "turning own servers off on a native list keeps the other two"},
+      {"before": ["claude", "ollama"], "switch": "local-server", "on": false, "after": ["claude"], "why": "turning own servers off removes the ollama alias too, or it would still grant them"},
+      {"before": ["claude", "ollama"], "switch": "brindle-local", "on": true, "after": ["claude", "brindle-local", "local-server"], "why": "an edit elsewhere rewrites ollama as local-server"},
+      {"before": ["native", "ollama"], "switch": "brindle-local", "on": false, "after": ["local-server", "hosted-api"], "why": "both aliases expand before the switch applies"}
+    ]
+  },
+  "older_engine": {
+    "about": "An engine without this design reads only provider `native`. Given a list with only the new slugs it refuses every native model, local and hosted: deny by default. The new engine's provider-only check (Access.refusal('native')) must keep doing the same.",
+    "cases": [
+      {"allowed_providers": ["claude", "brindle-local"], "native_allowed": false, "why": "brindle-local isn't read as native"},
+      {"allowed_providers": ["local-server"], "native_allowed": false, "why": "local-server isn't read as native"},
+      {"allowed_providers": ["hosted-api"], "native_allowed": false, "why": "hosted-api isn't read as native"},
+      {"allowed_providers": ["native"], "native_allowed": true, "why": "native is still native"}
+    ]
+  }
+}

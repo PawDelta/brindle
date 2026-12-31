@@ -33,6 +33,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from brindle.model_catalog import CLAUDE_FLOATING_ALIASES
@@ -40,6 +41,9 @@ from brindle.policy import AssignInfo, Decision, MergeInfo, PolicyPlugin, allow,
 
 from brindle.pro._files import private_dir, read_private, write_private
 from brindle.pro.status import clean
+
+if TYPE_CHECKING:
+    from brindle.pro.managed_models import Managed
 
 log = logging.getLogger(__name__)
 
@@ -1290,11 +1294,17 @@ class ProPolicy(PolicyPlugin):
         if why:
             return deny(f"org {p.org_id}: {why}")
         who = f"profile {info.profile!r}" if info.profile else "this delegation"
-        if p.allowed_providers is not None and info.provider not in p.allowed_providers:
+        library = None if info.user_library else self.repo_root
+        if info.provider == "native":
+            acc = Access(p.org_id, p.allowed_providers, p.allowed_models, p.allowed_profiles, repo_root=library)
+            if not acc.allows_native(info.profile, info.kind, info.model, info.file_id):
+                return deny(acc.native_denial(info.kind, info.model, info.file_id, store=self._store,
+                                              client=self._client))
+        elif p.allowed_providers is not None and info.provider not in p.allowed_providers:
             got = f"provider {info.provider!r}" if info.provider else "an undeclared provider"
             return deny(f"{who} uses {got}; org {p.org_id} allows only "
                         f"{', '.join(p.allowed_providers) or 'no providers'}")
-        if p.allowed_models is not None:
+        if info.provider != "native" and p.allowed_models is not None:
             route = claude_route(p.org_id, p.agent_setup, info.provider)
             pin = pinned_model(route, info.model)
             if not model_allowed(p.allowed_models, info.model, pin):
@@ -1306,7 +1316,8 @@ class ProPolicy(PolicyPlugin):
                     fix = f"add {pin!r} to the org's allowed models"
                 return deny(model_refusal(p.org_id, p.allowed_models, got, who=who, fix=fix,
                                           store=self._store, client=self._client))
-        if p.allowed_profiles is not None and not _listed(info.profile, p.allowed_profiles, self.repo_root):
+        if (info.provider != "native" and p.allowed_profiles is not None
+                and not _listed(info.profile, p.allowed_profiles, library)):
             got = who if info.profile else "a delegation with no profile"
             return deny(f"{got} is not allowed; org {p.org_id} allows only "
                         f"{', '.join(p.allowed_profiles) or 'no profiles'} for you")
@@ -1331,6 +1342,104 @@ CLI_NAMES = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Google A
 # What can lead a session, by name: the CLIs, and brindle's own loop, which
 # has no CLI to install or sign in to (so it isn't one of CLI_NAMES's rows).
 PROVIDER_NAMES = {**CLI_NAMES, "native": "brindle's own loop"}
+
+# The three kinds of model brindle's own loop (provider ``native``) runs, each
+# its own slug in ``allowed_providers`` (design/org-local-models.md). A stored
+# ``native`` still allows all three; a stored ``ollama`` allows OWN_SERVER.
+LOCAL_RUNTIME = "brindle-local"     # brindle's llama-server on its reserved ports
+OWN_SERVER = "local-server"         # the person's own server: Ollama, LM Studio, llama.cpp, another machine
+HOSTED_API = "hosted-api"           # a hosted API with a key or a cloud sign-in
+NATIVE_KINDS = (LOCAL_RUNTIME, OWN_SERVER, HOSTED_API)
+KIND_NAMES = {LOCAL_RUNTIME: "brindle's local runtime", OWN_SERVER: "members' own model servers",
+              HOSTED_API: "hosted APIs"}
+
+
+def native_kind(api: str | None, base_url: str | None, managed_endpoint: str | None = None) -> str:
+    """Which of NATIVE_KINDS a native profile with ``api`` and ``base_url`` is, as
+    launched (after managed_models.apply_profile). ``managed_endpoint``: the
+    endpoint the org's managed routing gives native profiles, which is hosted.
+    An invalid endpoint has kind "unknown"."""
+    from brindle.native import catalog, cloud, serve
+    from brindle.worker_models import OPENROUTER_URL
+
+    if not base_url:
+        return HOSTED_API
+    try:
+        host = serve.endpoint_hostname(base_url)
+    except ValueError:
+        return "unknown"
+    if managed_endpoint and base_url.rstrip("/") == managed_endpoint.rstrip("/"):
+        return HOSTED_API
+    if (api or "").lower() in cloud.CLOUD_APIS:
+        return HOSTED_API
+    if serve.is_llama(base_url):
+        return LOCAL_RUNTIME
+    host = host.removesuffix(".")
+    if host in {urlsplit(url).hostname for url in (*catalog.DEFAULT_BASE_URLS.values(), OPENROUTER_URL)}:
+        return HOSTED_API
+    # Foundry is hosted, but its inference URLs aren't all Azure OpenAI routes.
+    if not host.startswith(".") and host.endswith(catalog.AZURE_HOST_SUFFIXES):
+        return HOSTED_API
+    return OWN_SERVER
+
+
+def _managed_endpoint(m: Managed | None) -> str | None:
+    if m is None:
+        return None
+    if m.setup is not None:
+        return m.codex.base_url if m.codex else None
+    return m.config.endpoint if m.config else None
+
+
+def effective_native(profile, m: Managed | None):
+    """The profile and kind from one managed routing snapshot."""
+    from brindle.pro import managed_models
+
+    effective = managed_models.apply_profile(m, profile)
+    return effective, native_kind(effective.api, effective.base_url, _managed_endpoint(m))
+
+
+def profile_kind(profile, repo_root: str | None) -> str:
+    from brindle.pro import managed_models
+
+    return effective_native(profile, managed_models.current(repo_root))[1]
+
+
+def native_file_id(kind: str, model: str | None) -> str | None:
+    from brindle.native import runtime
+
+    if kind == LOCAL_RUNTIME and model == runtime.CUSTOM_MODEL:
+        try:
+            return runtime.selection(model).file_id
+        except (ValueError, OSError):
+            return None
+    return None
+
+
+def kind_allowed(allowed_providers: tuple[str, ...] | None, kind: str) -> bool:
+    """A legacy native grant covers all known kinds, ollama only own servers."""
+    return kind in NATIVE_KINDS and (
+        allowed_providers is None or kind in allowed_providers or "native" in allowed_providers
+        or (kind == OWN_SERVER and "ollama" in allowed_providers))
+
+
+def local_model_allowed(allowed_models: tuple[str, ...] | None, kind: str, model: str | None,
+                        file_id: str | None = None) -> bool:
+    """Whether ``allowed_models`` (None: any) lets ``model`` of ``kind`` run;
+    ``file_id``: the person's own GGUF's id when ``model`` is the custom one."""
+    from brindle.native import runtime
+
+    if kind not in NATIVE_KINDS:
+        return False
+    if allowed_models is None:
+        return True
+    if not model or re.fullmatch(r"gguf-[0-9a-f]{64}", model):
+        return False
+    if kind == HOSTED_API:
+        return model_allowed(allowed_models, model)
+    return model in allowed_models or (
+        kind == LOCAL_RUNTIME and model == runtime.CUSTOM_MODEL
+        and bool(re.fullmatch(r"gguf-[0-9a-f]{64}", file_id or "")) and file_id in allowed_models)
 
 
 def model_refusal(org_id: str, allowed_models: tuple[str, ...] | None, got: str, *,
@@ -1472,6 +1581,11 @@ class Access:
     routing_goal: object | None = None                  # brindle.routing_goal.OrgGoal, or None
     require_definition_review: bool = False
     policy_version: int = 0
+    managed: Managed | None = field(default=None, repr=False)
+
+    @property
+    def managed_endpoint(self) -> str | None:
+        return _managed_endpoint(self.managed)
 
     def pinned(self, provider: str | None, model: str | None) -> str | None:
         """The route id the org's Claude route pins ``model`` (an alias) to, or None."""
@@ -1516,8 +1630,57 @@ class Access:
         """Whether a worker on ``profile`` (which runs ``provider``'s ``model``,
         as ``policy._profile_fields`` resolves them) may start: check_assign's
         provider, model and profile tests."""
+        if provider == "native":
+            from brindle.profiles import ProfileError, load_profile
+
+            try:
+                p = load_profile(profile, self.repo_root)
+            except (KeyError, ProfileError):
+                return False
+            return p.provider == provider and self.allows_native_profile(p, model)
         return (bool(provider) and self.allows(provider) and self.allows_run(provider, model)
                 and (self.allowed_profiles is None or _listed(profile, self.allowed_profiles, self.repo_root)))
+
+    def allows_native(self, profile: str | None, kind: str, model: str | None,
+                      file_id: str | None = None) -> bool:
+        """Whether a native worker on ``profile`` running ``model`` of ``kind`` (one of
+        NATIVE_KINDS) may start: the kind, model and profile tests every native path
+        asks (design/org-local-models.md). ``profile`` None passes only when the org
+        lists no profiles."""
+        return (not self.error and kind_allowed(self.allowed_providers, kind)
+                and local_model_allowed(self.allowed_models, kind, model, file_id)
+                and (self.allowed_profiles is None or
+                     bool(profile and _listed(profile, self.allowed_profiles, self.repo_root))))
+
+    def allows_native_profile(self, profile, model: str | None) -> bool:
+        from brindle.pro import managed_models
+
+        if self.managed and managed_models.refusal(self.managed, profile):
+            return False
+        if model != profile.model:
+            profile = replace(profile, model=model)
+        effective, kind = effective_native(profile, self.managed)
+        return self.allows_native(profile.name, kind, effective.model, native_file_id(kind, effective.model))
+
+    def native_digest_grant(self, kind: str, model: str | None, file_id: str | None) -> str | None:
+        """The file id an already-authorized native admission depended on."""
+        return file_id if not local_model_allowed(self.allowed_models, kind, model) else None
+
+    def native_denial(self, kind: str, model: str | None, file_id: str | None = None, **kwargs) -> str:
+        if self.error:
+            return self.error
+        if kind == "unknown":
+            return "Invalid model endpoint"
+        if not kind_allowed(self.allowed_providers, kind):
+            return f"org {self.org_id} doesn't allow {KIND_NAMES.get(kind, 'this model source')}"
+        if not local_model_allowed(self.allowed_models, kind, model, file_id):
+            return model_refusal(self.org_id, self.allowed_models, model or "no declared model",
+                                 who="this profile", **kwargs)
+        return ("Your organization's policy allows only the profiles "
+                f"{', '.join(self.allowed_profiles or ()) or '(none)'}")
+
+    def offers_native(self) -> bool:
+        return not self.error and any(kind_allowed(self.allowed_providers, k) for k in NATIVE_KINDS)
 
     def clis(self) -> list[str]:
         """The CLIs to offer: every supervisor CLI when nothing narrows the
@@ -1553,6 +1716,7 @@ def access(repo_root: str | None) -> Access:
     return Access(org_id=p.org_id, allowed_providers=p.allowed_providers,
                   allowed_models=p.allowed_models, allowed_profiles=p.allowed_profiles,
                   deny_personal_keys=deny_keys, unrouted=unrouted, agent_setup=p.agent_setup,
+                  managed=m,
                   routing_goal=p.routing_goal, repo_root=repo_root,
                   require_definition_review=p.require_definition_review, policy_version=p.version)
 

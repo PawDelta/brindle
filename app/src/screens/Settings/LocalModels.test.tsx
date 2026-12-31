@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { DaemonError, type DaemonClient } from "../../api/client";
+import { DaemonClient, DaemonError } from "../../api/client";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { LocalModels } from "./LocalModels";
@@ -97,7 +97,7 @@ it("allows an own file when no built-in model fits", async () => {
   let started = false;
   const client = {
     localRuntime: async () => ({ refusal: path ? null : { code: "no_model", reason: "No model fits" }, offer: path ? { id: "own", model: "custom-gguf" } : null }),
-    localRuntimeModels: async () => ({ models: path ? [{ name: "custom-gguf", installed: false, on_disk: 1, running: started, sizes: ["light"] }] : [] }), localRuntimeSettings: async () => ({ model_path: path }),
+    localRuntimeModels: async () => ({ models: path ? [{ name: "custom-gguf", path: path, installed: false, on_disk: 1, running: started, sizes: ["light"] }] : [] }), localRuntimeSettings: async () => ({ model_path: path }),
     localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
     saveLocalRuntimeSettings: async (value: { model_path: string }) => { path = value.model_path; return value; },
     startLocalSetup: async () => { started = true; return { state: "done" }; },
@@ -151,6 +151,7 @@ it("updates untouched assignments after another model takes a task", async () =>
   const url = "http://127.0.0.1:11434/v1";
   let profiles = [{ base_url: url, model: "one", profile: "one", sizes: [] as string[], context_tokens: null }, { base_url: url, model: "two", profile: "two", sizes: [] as string[], context_tokens: null }];
   const client = {
+    routing: async () => ({}),
     localRuntime: async () => ({ refusal: null }), localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
     localServers: async () => ({ servers: [{ name: "Ollama", base_url: url, models: ["one", "two"] }] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: profiles }), localSetupJob: async () => ({ job: null }),
     saveLocalModel: async (body: { model: string; sizes: string[] }) => { profiles = profiles.map((p) => ({ ...p, sizes: p.model === body.model ? [...body.sizes].sort() : p.sizes.filter((s) => !body.sizes.includes(s)) })); return profiles.find((p) => p.model === body.model); },
@@ -177,6 +178,7 @@ it("downloads, starts and assigns a model through the runtime panel", async () =
   let lastJob: { id: string; kind: string; model: string; phase: string; state: string } | null = null;
   const model = () => ({ name: "example", size: 1024, min_memory_gb: 1, fits: true, installed, on_disk: installed ? 1024 : 0, in_use: false, sizes: ["light"], assigned, running, agents: 0, memory: 0 });
   const client = {
+    routing: async () => ({}),
     localRuntime: async () => ({ offer: { id: "offer", model: "example", custom: false, size: 1024 }, refusal: null, engine: installed, installed, size: 1024, running, memory: 1024, removable: installed, routing: {}, overrides: {}, job: null }),
     localRuntimeModels: async () => ({ models: [model()] }),
     localRuntimeSettings: async () => ({}), localServers: async () => ({ servers: [] }),
@@ -190,20 +192,18 @@ it("downloads, starts and assigns a model through the runtime panel", async () =
   render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo="/project" /></StoreContext.Provider>);
   fireEvent.click(await screen.findByRole("button", { name: "Set up" }));
   const item = () => within(document.querySelector('[data-model="example"]') as HTMLElement);
-  fireEvent.click(item().getByRole("button", { name: "Download" }));
-  fireEvent.click(item().getByRole("button", { name: "Confirm download" }));
-  await waitFor(() => expect(item().getByRole("button", { name: "Start" })).toBeTruthy());
-  fireEvent.click(item().getByRole("button", { name: "Start" }));
-  await waitFor(() => expect(item().getByRole("button", { name: "Stop" })).toBeTruthy());
+  fireEvent.click(await item().findByRole("button", { name: "Download" }));
+  // Flush the action's reads and the offer effect before using the next control.
+  await act(async () => { fireEvent.click(item().getByRole("button", { name: "Confirm download" })); });
+  await act(async () => { fireEvent.click(item().getByRole("button", { name: "Start" })); });
+  expect(item().getByRole("button", { name: "Stop" })).toBeTruthy();
   expect(item().queryByRole("status")).toBeNull();
   const light = () => item().getByLabelText("light") as HTMLInputElement;
-  await waitFor(() => expect(light().disabled).toBe(false));
-  fireEvent.click(light());
-  await waitFor(() => expect(light().checked).toBe(true));
+  await act(async () => { fireEvent.click(light()); });
+  expect(light().checked).toBe(true);
   expect(assigned).toEqual(["light"]);
-  await waitFor(() => expect(light().disabled).toBe(false));
-  fireEvent.click(light());
-  await waitFor(() => expect(assigned).toEqual([]));
+  await act(async () => { fireEvent.click(light()); });
+  expect(assigned).toEqual([]);
 });
 
 it("keeps newer job progress when the initial job read returns late", async () => {
@@ -227,22 +227,41 @@ it("keeps newer job progress when the initial job read returns late", async () =
 
 it("asks before connecting a remote server and shows its models after it is kept", async () => {
   const url = "https://models.example/v1";
+  const repo = "/project with spaces";
   let kept = false;
   const server = { name: "models.example", base_url: url, models: ["remote-model"] };
-  const client = {
-    localRuntime: async () => ({ refusal: null, engine: false, installed: false, running: false, removable: false, memory: null, routing: {}, overrides: {}, job: null }),
-    localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
-    localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: kept ? [server] : [] }),
-    savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
-    checkLocalServer: async (_url: string, confirmed: boolean) => { if (!confirmed) throw new DaemonError("confirm_server", "Confirm", 409); return server; },
-    saveLocalServer: async () => { kept = true; return server; },
-  } as unknown as DaemonClient;
-  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo="/project" /></StoreContext.Provider>);
+  const client = new DaemonClient({
+    baseUrl: "http://localhost:8080", token: "test",
+    fetch: async (input, init) => {
+      const request = new URL(String(input));
+      const path = request.pathname.replace("/v1/local-models", "");
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        if (body.repo !== repo) return Response.json({ error: { code: "policy" } }, { status: 403 });
+        if (!body.confirmed) return Response.json({ error: { code: "confirm_server" } }, { status: 409 });
+        if (path === "/saved-servers") kept = true;
+        return Response.json(server);
+      }
+      const results: Record<string, object> = {
+        "/runtime": { refusal: null }, "/runtime/job": { job: null },
+        "/runtime/models": { models: [] }, "/runtime/settings": {}, "/saved": { models: [] },
+        "/servers": { servers: [{ name: "Ollama", base_url: "http://127.0.0.1:11434/v1", models: [] }] },
+        "/saved-servers": { servers: kept ? [server] : [] },
+      };
+      if (path !== "/runtime/job" && request.searchParams.get("repo") !== repo) {
+        return Response.json({ error: { code: "policy" } }, { status: 403 });
+      }
+      return Response.json(results[path]);
+    },
+  });
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo={repo} /></StoreContext.Provider>);
+  expect(await screen.findByText("Ollama")).toBeTruthy();
   fireEvent.click(await screen.findByRole("button", { name: "Add another server" }));
   fireEvent.change(screen.getByLabelText("Server address"), { target: { value: url } });
   fireEvent.click(screen.getByRole("button", { name: "Connect" }));
   fireEvent.click(await screen.findByRole("button", { name: "Use this server" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Remove server" }).then((remove) =>
+    within(remove.parentElement!).getByRole("button", { name: "Manage" })));
   expect(await screen.findByText("remote-model")).toBeTruthy();
 });
 
@@ -251,6 +270,7 @@ it("does not overwrite another window's model assignment with an older draft", a
   let sizes = ["light"];
   const profile = () => ({ base_url: url, model: "example", profile: "local-example", sizes: [...sizes], context_tokens: null });
   const client = {
+    routing: async () => ({}),
     localRuntime: async () => ({ refusal: null, engine: false, installed: false, running: false, removable: false, memory: null, routing: {}, overrides: {}, job: null }),
     localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
     localServers: async () => ({ servers: [{ name: "Ollama", base_url: url, models: ["example"] }] }),
@@ -406,7 +426,7 @@ it("starts an own model file even before the engine is installed", async () => {
   let started = false;
   const client = {
     localRuntime: async () => ({ offer: { id: "offer", model: "custom-gguf", custom: true, size: 1024 }, refusal: null, engine: false, installed: false, running: started, removable: false, memory: null, routing: {}, overrides: {}, job: null }),
-    localRuntimeModels: async () => ({ models: [{ name: "custom-gguf", size: 1024, min_memory_gb: 1, fits: true, installed: false, on_disk: 1024, in_use: false, sizes: ["light"], assigned: [], running: started }] }),
+    localRuntimeModels: async () => ({ models: [{ name: "custom-gguf", path: "/models/own.gguf", size: 1024, min_memory_gb: 1, fits: true, installed: false, on_disk: 1024, in_use: false, sizes: ["light"], assigned: [], running: started }] }),
     localRuntimeSettings: async () => ({ model_path: "/models/own.gguf" }),
     localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
     startLocalSetup: async () => { started = true; return { id: "setup", kind: "setup", model: "custom-gguf", phase: "done", state: "done" }; },
@@ -418,4 +438,152 @@ it("starts an own model file even before the engine is installed", async () => {
   expect(item.queryByRole("button", { name: "Download" })).toBeNull();
   fireEvent.click(item.getByRole("button", { name: "Start" }));
   await waitFor(() => expect(item.getByRole("button", { name: "Stop" })).toBeTruthy());
+});
+
+it("shows the path and file ID from the same models response", async () => {
+  const client = {
+    localRuntime: async () => ({ refusal: null, engine: true }),
+    localRuntimeModels: async () => ({ models: [{ name: "custom-gguf", sizes: [], path: "/models/b.gguf", file_id: "gguf-b" }] }),
+    localRuntimeSettings: async () => ({ model_path: "/models/a.gguf" }),
+    localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+  const copy = await screen.findByRole("button", { name: "Copy" });
+  const item = within(document.querySelector('[data-model="custom-gguf"]') as HTMLElement);
+  expect(copy.closest("[data-file-id]")?.getAttribute("data-file-id")).toBe("gguf-b");
+  expect(item.queryByText("/models/a.gguf")).toBeNull();
+  expect(item.getByText("/models/b.gguf")).toBeTruthy();
+});
+
+it("chooses and identifies an own file when policy allows only its digest", async () => {
+  const digest = `gguf-${"abdcef01".repeat(8)}`;
+  let path: string | null = null;
+  let fileId: string | null = null;
+  let running = false;
+  const refusal = { code: "policy", reason: "Not allowed" };
+  const writeText = vi.fn(async () => undefined);
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  const client = {
+    localRuntime: async () => ({ offer: fileId ? { id: "offer", model: "custom-gguf", custom: true, size: 1024 } : null, refusal: fileId ? null : refusal, engine: false, running: false, routing: {}, job: null }),
+    localRuntimeModels: async () => ({ models: path ? [{ name: "custom-gguf", path: path, size: 1024, min_memory_gb: 0, fits: true, installed: false, on_disk: 1024, in_use: false, sizes: ["light"], assigned: [], running, file_id: fileId, refused: fileId ? null : refusal.reason }] : [] }),
+    localRuntimeSettings: async () => ({ model_path: path }),
+    saveLocalRuntimeSettings: async (value: { model_path: string }) => { path = value.model_path; return value; },
+    localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
+    startLocalIdentify: async (expectedPath: string) => {
+      if (expectedPath !== path) throw new Error("The model file selection changed");
+      fileId = digest;
+      return { id: "identify", kind: "identify", model: "custom-gguf", phase: "verify", state: "done", file_id: fileId };
+    },
+    startLocalSetup: async () => { running = true; return { state: "done" }; },
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Set up" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Choose file…" }));
+  const identify = await screen.findByRole("button", { name: "Identify file" });
+  const item = within(identify.closest('[data-model="custom-gguf"]') as HTMLElement);
+  expect(item.queryByRole("button", { name: "Start" })).toBeNull();
+  expect(item.queryByRole("checkbox", { name: "light" })).toBeNull();
+  expect(item.queryByRole("button", { name: "Copy" })).toBeNull();
+  path = "/models/other.gguf";
+  fireEvent.click(identify);
+  expect((await screen.findByRole("button", { name: "Look again" })).closest('[role="alert"]')).not.toBeNull();
+  await item.findByText("/models/other.gguf");
+  expect(item.queryByRole("button", { name: "Copy" })).toBeNull();
+  await waitFor(() => expect((item.getByRole("button", { name: "Identify file" }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(item.getByRole("button", { name: "Identify file" }));
+  await item.findByRole("button", { name: "Copy" });
+  expect(item.queryByText(digest)).toBeNull();
+  expect(item.queryByRole("button", { name: "Identify file" })).toBeNull();
+  fireEvent.click(item.getByRole("button", { name: "Copy" }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(digest));
+  fireEvent.click(await item.findByRole("button", { name: "Start" }));
+  await waitFor(() => expect((item.getByRole("checkbox", { name: "light" }) as HTMLInputElement).disabled).toBe(false));
+});
+
+// The whole runtime refused by policy, or its settings broken (which leaves them configurable) while the file is refused.
+it.each([
+  { refusal: "policy", problem: null, storedPath: "/models/own.gguf" },
+  { refusal: "settings", problem: "Invalid adapter", storedPath: "/models/own.gguf" },
+  { refusal: "settings", problem: "Invalid model path", storedPath: 42 },
+])("keeps Remove enabled on a refused own file, without Start or Choose file ($refusal, $storedPath)", async ({ refusal, problem, storedPath }) => {
+  let path: string | number | null = storedPath;
+  const client = {
+    localRuntime: async () => ({ offer: null, refusal: { code: refusal, reason: "Not allowed" }, engine: true, installed: true, running: false, routing: {}, job: null }),
+    localRuntimeModels: async () => ({ models: [{ name: "custom-gguf", path: typeof path === "string" ? path : null, size: 1024, min_memory_gb: 0, fits: true, installed: true, on_disk: 1024, in_use: false, sizes: ["light"], assigned: [], running: false, refused: "Your organization doesn't allow this model file." }] }),
+    localRuntimeSettings: async () => ({ model_path: path, problem }),
+    localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
+    saveLocalRuntimeSettings: async (value: { model_path: string | null }) => { path = value.model_path; return value; },
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+  const row = await waitFor(() => document.querySelector('[data-model="custom-gguf"]') as HTMLElement);
+  const item = within(row);
+  expect(row.querySelector("[data-refused]")).toBeTruthy();
+  expect(item.queryByRole("button", { name: "Start" })).toBeNull();
+  expect(item.queryByRole("button", { name: "Choose file…" })).toBeNull();   // the policy hides choosing, not removing
+  const remove = item.getByRole("button", { name: "Remove" }) as HTMLButtonElement;
+  expect(remove.disabled).toBe(false);
+  fireEvent.click(remove);
+  await waitFor(() => expect(path).toBeNull());
+});
+
+it("shows the org block on runtime rows even when their servers are running", async () => {
+  const client = {
+    routing: async () => ({ policy: { applies: true, allowed_providers: ["hosted-api"] } }),
+    localRuntime: async () => ({ refusal: null, running: true }),
+    localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
+    localServers: async () => ({ servers: [{ name: "Ollama", base_url: "http://127.0.0.1:11434/v1", models: [], blocked_by_org: true }] }),
+    savedLocalServers: async () => ({ servers: [{ name: "server", base_url: "https://server.example/v1", models: [], blocked_by_org: true }] }),
+    savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo="/project" /></StoreContext.Provider>);
+  await waitFor(() => {
+    expect(screen.getByText("Ollama").querySelector('[data-state="blocked"]')).toBeTruthy();
+    const savedRowTitle = screen.getAllByText("Another server").find((title) => title.querySelector("[data-state]"));
+    expect(savedRowTitle?.querySelector('[data-state="blocked"]')).toBeTruthy();
+    expect(screen.getByText("brindle local", { exact: true }).querySelector('[data-state="blocked"]')).toBeTruthy();
+  });
+});
+
+it.each(["context", "added task"])("lets a newly refused model give tasks back with a draft %s", async (edit) => {
+  const url = "http://127.0.0.1:11434/v1";
+  let profile = { base_url: url, model: "one", profile: "one", sizes: ["light", "medium"], context_tokens: 4096, refused: null as string | null };
+  const client = {
+    routing: async () => ({ policy: { applies: true, allowed_providers: ["brindle-local", "ollama"] } }),
+    localRuntime: async () => ({ refusal: null }), localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
+    localServers: async () => ({ servers: [{ name: "Ollama", base_url: url, models: ["one"] }] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [profile] }), localSetupJob: async () => ({ job: null }),
+    saveLocalModel: async (body: { sizes: string[]; context_tokens: number }) => {
+      profile = { ...profile, sizes: body.sizes, context_tokens: body.context_tokens };
+      return profile;
+    },
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo="/project" /></StoreContext.Provider>);
+  await waitFor(() => {
+    expect(document.querySelector('[data-kind="local-server"][data-state="allowed"]')).toBeTruthy();
+    expect(document.querySelector('[data-kind="hosted-api"][data-state="blocked"]')).toBeTruthy();
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+  if (edit === "context") {
+    fireEvent.change(await screen.findByRole("spinbutton"), { target: { value: "8192" } });
+  } else {
+    fireEvent.click(await screen.findByRole("checkbox", { name: "heavy" }));
+  }
+  profile = { ...profile, refused: "Not allowed" };
+  fireEvent.click(screen.getByRole("button", { name: "Look again" }));
+  await waitFor(() => expect(document.querySelector("[data-refused]")).toBeTruthy());
+  expect(screen.queryByRole("checkbox", { name: "heavy" })).toBeNull();
+  expect(screen.queryByRole("spinbutton")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Test tool calling" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Use|Apply task changes/ })).toBeNull();
+  fireEvent.click(screen.getByLabelText("medium"));
+  fireEvent.click(screen.getByRole("button", { name: "Apply task changes" }));
+  await waitFor(() => expect(profile.sizes).toEqual(["light"]));
+  expect(profile.context_tokens).toBe(4096);
+  profile = { ...profile, refused: null };
+  fireEvent.click(screen.getByRole("button", { name: "Look again" }));
+  const context = await screen.findByRole<HTMLInputElement>("spinbutton");
+  expect(context.value).toBe(edit === "context" ? "8192" : "4096");
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "heavy" }).checked).toBe(edit === "added task");
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "medium" }).checked).toBe(false);
 });

@@ -34,10 +34,25 @@ import re
 import sys
 import threading
 from typing import Any
+from urllib.parse import urlsplit
 
 from brindle import secrets
 
 REDACTED = "[redacted]"
+
+
+def endpoint_address(base_url: str) -> str:
+    """Display an endpoint without credentials or other URL parameters."""
+    try:
+        url = urlsplit(base_url)
+        host, _ = url.hostname, url.port
+        # Unescaped delimiters in user info can move the @ outside the authority.
+        if url.scheme in ("http", "https") and host and not any(
+                "@" in part for part in (url.path, url.query, url.fragment)):
+            return url._replace(netloc=url.netloc.rpartition("@")[2], query="", fragment="").geturl()
+    except ValueError:
+        pass
+    return "an invalid model endpoint"
 
 _KEY_HOLD = 16 * 1024   # a private key block is held (and masked to its END) this far at most
 # A line end in text, or written as an escape (a key in JSON).

@@ -40,7 +40,7 @@ from brindle.native.permissions import Permissions
 from brindle.native.tools import Tool, Toolbox, ToolResult, chat_tools, core_tools
 from brindle.profiles import Profile, load_profile, subscription_token_problem
 from brindle.providers import DELIVERY_NOTE
-from brindle.redact import mask
+from brindle.redact import endpoint_address, mask
 
 DEFAULT_CONTEXT_TOKENS = 32_000
 _log = logging.getLogger(__name__)
@@ -228,9 +228,11 @@ def llama_status(endpoint: Endpoint, timeout: float) -> tuple[bool, bool | None]
 
 
 def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] | None, str]:
+    import http.client
     import json
     import urllib.error
     import urllib.request
+    from urllib.parse import parse_qsl, unquote, urlsplit
 
     from brindle.native import serve
 
@@ -241,6 +243,7 @@ def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] |
         headers["Authorization"] = f"Bearer {endpoint.api_key}"
         headers["x-api-key"] = endpoint.api_key
     try:
+        serve.endpoint_hostname(url)
         if serve.is_llama(base):
             response = serve.llama_get("/v1/models", timeout, base_url=base)
         else:
@@ -250,9 +253,22 @@ def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] |
             body = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         e.close()
-        return True, None, f"reachable (HTTP {e.code} from {url}; couldn't list models)"
-    except (urllib.error.URLError, TimeoutError, OSError, CredentialError) as e:
-        return False, None, f"not reachable: {getattr(e, 'reason', e)}"
+        return True, None, f"reachable (HTTP {e.code} from {endpoint_address(url)}; couldn't list models)"
+    except (urllib.error.URLError, TimeoutError, OSError, CredentialError, ValueError, http.client.InvalidURL) as e:
+        address = endpoint_address(base)
+        reason = str(getattr(e, "reason", e)).replace(url, endpoint_address(url))
+        if base:
+            reason = reason.replace(base, address)
+        try:
+            parts = urlsplit(base)
+        except ValueError:
+            return False, None, f"not reachable: {address}"
+        private = (parts.username, parts.password, parts.query, parts.fragment,
+                   *(value for _, value in parse_qsl(parts.query, keep_blank_values=True)))
+        decoded = unquote(reason)
+        if any(part and (part in reason or unquote(part) in decoded) for part in private):
+            reason = address
+        return False, None, f"not reachable: {reason or address}"
     try:
         data = json.loads(body)
         items = data.get("data") if isinstance(data, dict) else data
@@ -283,12 +299,22 @@ def refusal_fallback(endpoint: Endpoint, repo_root: str | None = None) -> Endpoi
     otherwise: a repo that points developer-local at a hosted endpoint
     doesn't get refusals sent there."""
     from brindle import airgap
+    from brindle.pro import team_policy
 
     try:
         local = load_profile(LOCAL_PROFILE, repo_root)
     except Exception:
         return None
     if local.provider != "native" or not (local.local or airgap.is_local_url(local.base_url)):
+        return None
+    from brindle.service.routing import RoutingPolicy
+
+    gate = RoutingPolicy.load(repo_root or "")
+    if gate.refusal(local, loaded_profile=True):
+        return None
+    requested_url = (local.base_url or "").rstrip("/")
+    local, _ = team_policy.effective_native(local, gate.managed)
+    if (local.base_url or "").rstrip("/") != requested_url and not airgap.is_local_url(local.base_url):
         return None
     from brindle.local_setup import memory_problem
 
@@ -297,6 +323,10 @@ def refusal_fallback(endpoint: Endpoint, repo_root: str | None = None) -> Endpoi
     if not served(local):
         return None
     fallback = endpoint_for(local)
+    try:
+        fallback.file_id = agents._check_launch_model(repo_root or "", local.provider, fallback.model, local)
+    except agents.AgentError:
+        return None
     same = (fallback.base_url.rstrip("/"), fallback.model) == (endpoint.base_url.rstrip("/"), endpoint.model)
     return None if same else fallback
 
@@ -316,10 +346,13 @@ def ollama_kind(endpoint: Endpoint, timeout: float) -> bool | None:
     import urllib.error
     import urllib.request
 
+    from brindle.native import serve
+
     host = _host(endpoint)
-    if host.endswith(":11434"):
-        return True
     try:
+        serve.endpoint_hostname(host)
+        if host.endswith(":11434"):
+            return True
         with urllib.request.urlopen(host + "/api/version", timeout=timeout) as resp:
             body = json.loads(resp.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as e:
@@ -552,9 +585,14 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
 
     try:
         profile = agents._profile_for(db, agent, ws)
-        agents._check_launch_model(ws.repo_root, agent.provider, profile.model,
-                                   profile if agent.mode in agents.REPORTING_MODES else None)
+        # Refuse before resolving credentials. If resolution changes the route
+        # (for example, a reserved port), authorize what the client will use.
+        file_id = agents._check_launch_model(ws.repo_root, agent.provider, profile.model, profile)
         endpoint = endpoint_for(profile)
+        if (endpoint.api, endpoint.base_url, endpoint.model) != (profile.api, profile.base_url, profile.model):
+            effective = dataclasses.replace(profile, api=endpoint.api, base_url=endpoint.base_url, model=endpoint.model)
+            file_id = agents._check_launch_model(ws.repo_root, agent.provider, endpoint.model, effective)
+        endpoint.file_id = file_id
         context_tokens = profile.context_tokens or DEFAULT_CONTEXT_TOKENS
         llama = serve.is_llama(endpoint.base_url)
         if llama:
