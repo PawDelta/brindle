@@ -126,15 +126,23 @@ it("fetches near the viewport, expands in place, and copies the complete source"
 
 it("leaves oversized and binary source files downloadable without previewing them", async () => {
   const reads: string[] = [];
-  await act(async () => {
-    files([
-      { file: "large", name: "large.py", size: 256 * 1024 + 1 },
-      { file: "binary", name: "binary.py", size: 3 },
-    ], async (file) => {
-      reads.push(file);
-      return new Blob([new Uint8Array([65, 0, 66])]);
-    });
+  const binary = new Blob([new Uint8Array([65, 0, 66])]);
+  const readBytes = binary.arrayBuffer.bind(binary);
+  let finished!: () => void;
+  const decoded = new Promise<void>((resolve) => { finished = resolve; });
+  vi.spyOn(binary, "arrayBuffer").mockImplementation(async () => {
+    const bytes = await readBytes();
+    finished();
+    return bytes;
   });
+  files([
+    { file: "large", name: "large.py", size: 256 * 1024 + 1 },
+    { file: "binary", name: "binary.py", size: 3 },
+  ], async (file) => {
+    reads.push(file);
+    return binary;
+  });
+  await act(async () => { await decoded; });
   expect(reads).toEqual(["binary"]);
   expect(screen.getAllByTestId("chat-file")).toHaveLength(2);
   expect(screen.queryByTestId("chat-code-card")).toBeNull();
