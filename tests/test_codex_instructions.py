@@ -13,7 +13,7 @@ from brindle.providers import Codex, LaunchContext
 
 
 @pytest.mark.parametrize("windows, resume, layers", [
-    (False, None, True),
+    pytest.param(False, None, True, marks=pytest.mark.variant("a new chat: they were in its first message, which compaction can drop")),
     pytest.param(False, "s1", True, marks=pytest.mark.variant("a resumed chat must get them too, before the subcommand")),
     pytest.param(True, "s1", True, marks=pytest.mark.variant("Windows can't carry a supervisor's on its command line")),
     pytest.param(True, None, False, marks=pytest.mark.variant("an older Codex would refuse the config file's flag")),
@@ -55,7 +55,8 @@ def test_codex_supervisor_instructions_are_permanent(tmp_path, monkeypatch, wind
     assert standing.startswith("Answer in French.") and prompt.strip() in standing
 
 
-@pytest.mark.parametrize("trusted", [True, pytest.param(False, marks=pytest.mark.variant(
+@pytest.mark.parametrize("trusted", [pytest.param(True, marks=pytest.mark.variant(
+    "a trusted project's own must still win over the person's")), pytest.param(False, marks=pytest.mark.variant(
     "Codex ignores an untrusted project's settings, so brindle must not pass them on"))])
 def test_codex_project_instructions_need_the_persons_trust(tmp_path, monkeypatch, trusted):
     home, project = tmp_path / "home", tmp_path / "project"
