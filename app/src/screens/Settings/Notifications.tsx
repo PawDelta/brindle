@@ -6,6 +6,7 @@
    holds notifications and sounds (the Inbox number and the sidebar's marks still update) and raises what
    arrived when it ends. */
 
+import { formatTime, useTimeFormat } from "../../lib/timeFormat";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { DaemonError, type DaemonClient } from "../../api/client";
 import { h2, quiet } from "../../components/ui";
@@ -13,6 +14,7 @@ import { chatConvs, type ChatFollowedThread, type ChatMeDTO, type ChatState } fr
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { useConvTitle } from "../Chat/sidebarPeople";
+import { chatPlainText } from "../Knowledge/Markdown";
 
 export interface NotificationsProps {
   client: DaemonClient;
@@ -40,7 +42,7 @@ export function pauseChoices(now = Date.now()): { id: string; label: string; unt
   ];
 }
 
-const clock = (at: number) => new Date(at * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+const clock = (at: number) => formatTime(new Date(at * 1000), { weekday: "short", hour: "numeric", minute: "2-digit" });
 
 function Part({ id, title, blurb, children }: { id: string; title: string; blurb?: string; children: ReactNode }) {
   return (
@@ -65,6 +67,7 @@ export function Notifications({ client }: NotificationsProps): ReactElement {
 }
 
 function AccountNotifications({ client, chat, account }: NotificationsProps & { chat: ChatState; account: ChatAccount }): ReactElement {
+  useTimeFormat();
   const store = useStore();
   const titleOf = useConvTitle();
   const { me } = chat;
@@ -203,7 +206,7 @@ function AccountNotifications({ client, chat, account }: NotificationsProps & { 
           <ul className="grid gap-0.5 py-1">
             {threads.map((t) => (
               <li key={t.key} className="flex items-center gap-2 text-sm" data-key={t.key}>
-                <span className="min-w-0 flex-1 truncate text-ink">{t.where}: {t.excerpt}</span>
+                <span className="min-w-0 flex-1 truncate text-ink">{t.where}: {chatPlainText(t.excerpt ?? "")}</span>
                 <button type="button" className={quiet} disabled={busy !== null} onClick={() => unfollow(t.key, t.conv, t.root)}>Unfollow</button>
               </li>
             ))}

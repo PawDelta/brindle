@@ -1,3 +1,4 @@
+import { dateTimeTitle, formatTime, useTimeFormat } from "../../../lib/timeFormat";
 import { createPortal } from "react-dom";
 import { createContext, Fragment, useContext, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { DocHistoryEntry, DocRevisionComparison } from "../../../api/client";
@@ -20,8 +21,7 @@ export interface HistoryEvent {
   releasedAt?: number;
   brindle?: boolean;
   what: string;
-  /* When, as the reader shows it ("Today 14:31"), and what else to say under it. */
-  when: string;
+  observed?: boolean;
   at: number;
   detail?: string;
   /* A revision's number: picking it shows what it changed in the doc. */
@@ -45,12 +45,14 @@ export interface WorkItem {
 function Timeline({ events, latest, selected, onSelect, saving }: {
   events: HistoryEvent[]; latest: number; selected: number | null; onSelect(rev: number): void; saving: boolean;
 }) {
+  useTimeFormat();
   const today = new Date();
   const yesterday = new Date(today);
   yesterday.setDate(today.getDate() - 1);
   return <ol className="m-0 list-none p-2" data-testid="doc-history" data-state={events.length ? "ready" : "empty"}>
     {events.map((e) => {
       const date = new Date(e.at * 1000);
+      const title = `${e.observed ? "Observed " : ""}${dateTimeTitle(date)}`;
       const rev = e.rev;
       const active = rev === selected;
       const day = date.toDateString() === today.toDateString() ? "Today"
@@ -65,15 +67,15 @@ function Timeline({ events, latest, selected, onSelect, saving }: {
           <span className="min-w-0 flex-1 truncate" title={[e.lead, e.who, e.what, e.detail].filter(Boolean).join(" ")}>
             {e.kind === "freeze" && e.brindle ? "Sent for approval" : <>{e.lead}<b className="font-normal">{e.lead && e.who === "You" ? "you" : e.who}</b>{e.what && " " + e.what}</>}{e.detail && " · " + e.detail}
           </span>
-          <time className="text-xs text-ink-3" title={e.when}>{day}</time>
+          <time className="text-xs text-ink-3" title={title}>{day}</time>
         </div> : <button type="button" disabled={saving} aria-pressed={active} onClick={() => onSelect(rev)}
           className="grid w-full cursor-pointer grid-cols-[20px_minmax(0,1fr)] gap-x-2.5 gap-y-1 rounded bg-transparent px-3 py-2.5 text-left text-ink-2 hover:bg-surface-2 aria-pressed:bg-here aria-pressed:text-ink">
           <span className="grid place-items-center"><Avatar small who={e.brindle ? "supervisor" : e.who === "You" ? "person" : e.who} /></span>
           <span className="flex items-baseline gap-1.5">
             <span className="shrink-0 font-medium text-ink">{day}</span>
             <span className="truncate text-ink-2">· {e.who}</span>
-            <time className="ml-auto shrink-0 text-xs text-ink-3" title={e.when}>
-              {rev === latest ? "Latest · " : e.discarded ? "Discarded · " : ""}{date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+            <time className="ml-auto shrink-0 text-xs text-ink-3" title={title}>
+              {rev === latest ? "Latest · " : e.discarded ? "Discarded · " : ""}{formatTime(date, { hour: "numeric", minute: "2-digit" })}
             </time>
           </span>
           <span className="col-start-2 grid grid-cols-[62px_minmax(0,1fr)] leading-5">
@@ -129,7 +131,7 @@ export function historyEvents(entries: DocHistoryEntry[], choiceOf?: (decision: 
       : e.kind === "sign_off" ? "approved"
       : e.kind === "pick" ? `picked ${(e.decision && e.option && choiceOf?.(e.decision, e.option)) || "an option"}${e.after_approval ? " after approving" : ""}`
       : "requested changes",
-    at: e.at, when: `${e.observed ? "Observed " : ""}${new Date(e.at * 1000).toLocaleString()}`, detail: e.changed?.join(", "),
+    at: e.at, observed: e.observed, detail: e.changed?.join(", "),
     rev: e.kind === "revision" ? e.rev ?? undefined : undefined, discarded: e.discarded,
   }));
 }

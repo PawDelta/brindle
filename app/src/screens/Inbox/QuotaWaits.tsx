@@ -5,6 +5,7 @@
    its reset (0: not known), once the session has an offer or notice of its
    own, or while it works. */
 
+import { formatTime, useTimeFormat } from "../../lib/timeFormat";
 import { useEffect, useState } from "react";
 import { PROVIDER_SWITCH_KINDS } from "../../components/ProviderSwitch/ProviderSwitch";
 import { notice } from "../../components/ui";
@@ -12,6 +13,7 @@ import { useSessions } from "../../store/sessions";
 import { useAppState } from "../../store/useStore";
 
 export function QuotaWaits({ session, sessionName }: { session: string | null; sessionName(root: string): string | null }) {
+  useTimeFormat();
   const inbox = useAppState((s) => s.inbox);
   const { sessions } = useSessions();
   const [, setPassed] = useState(0);
@@ -34,7 +36,7 @@ export function QuotaWaits({ session, sessionName }: { session: string | null; s
     <aside key={w.root} className={notice} aria-label={`${w.name} is waiting for quota`} data-testid="quota-wait" data-session={w.root} data-state="waiting">
       <span className="font-medium">{w.name}</span>: {w.stays ? "This session works on a request accepted in Team chat, so it stays on its provider and waits for the reset."
         : "No eligible subscription has quota available. Waiting for a reset or another connection."} {w.reset === 0 ? "The reset time isn't known."
-        : `Resets ${new Date(w.reset * 1000).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.`}
+        : `Resets ${formatTime(new Date(w.reset * 1000), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.`}
     </aside>
   ));
 }
