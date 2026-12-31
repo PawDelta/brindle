@@ -6667,10 +6667,12 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
             if received or (received is None and (
                     state.get("entered") or state.get("input") is not None or _pane_input(agent) is not None)):
                 return False  # the person may have sent and recalled this draft
-        # Resuming after the lead pastes at the cursor: only with the cursor still
-        # right behind it and, where the input was saved, no key pressed since.
-        resumable = led and _partial_composer(agent, state, "lead") and _draft_is_whole(agent, state) and (
-            state.get("input") is None or _untouched(agent, state))
+        # Resuming after the lead pastes at the cursor: in Codex, whose composer
+        # brindle can place the cursor in (_draft_is_whole), only with it still
+        # right behind the lead and, where the input was saved, no key pressed since.
+        resumable = led and _partial_composer(agent, state, "lead") and (
+            agent.provider != "codex"
+            or (_draft_is_whole(agent, state) and (state.get("input") is None or _untouched(agent, state))))
         if stage == "lead" and not resumable:
             if wrote and provider.confirms_enter and _taken_in(
                     db, agent, state, lambda: state.get("entered") and _untouched(agent, state)):

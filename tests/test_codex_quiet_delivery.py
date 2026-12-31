@@ -1,5 +1,7 @@
 import time
 
+import pytest
+
 from brindle import agents, quota, tmux, workspaces
 from brindle.db import Agent
 
@@ -60,6 +62,7 @@ def test_codex_arrival_and_turn_end_share_one_notice(db, repo, monkeypatch):
     assert [m.id for m in db.read_held("boss")] == [lost]
 
 
+@pytest.mark.variant("the unread reminder spent for its interval: the goal nudge must still wake the session")
 def test_a_goal_session_left_with_unread_mail_is_still_woken(db, repo, monkeypatch):
     from brindle import autopilot
 
