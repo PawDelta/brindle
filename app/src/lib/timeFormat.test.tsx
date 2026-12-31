@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { DaemonClient } from "../api/client";
 import { TimeFormatChoices } from "../components/TimeFormatChoices";
+import { holdLine, whenLabel, type MadePost } from "../media/launch/made";
+import { clockTime } from "../media/launch/model";
 import { MessageList } from "../screens/Chat/MessageList";
 import { MessageRow } from "../screens/Chat/MessageRow";
 import type { ChatPostDTO } from "../store/chat";
@@ -47,4 +49,18 @@ test("changing the time format updates mounted chat clocks and their hover title
   localStorage.setItem(TIME_FORMAT_KEY, "24-hour");
   act(() => window.dispatchEvent(new StorageEvent("storage", { key: TIME_FORMAT_KEY, storageArea: localStorage })));
   expect(shown()).toEqual(["00:30", "12:30"]);
+});
+
+test("Encore's launch times follow the time format", () => {
+  const toLocaleString = Date.prototype.toLocaleString;
+  vi.spyOn(Date.prototype, "toLocaleString").mockImplementation(function (this: Date, _locales, options) {
+    return toLocaleString.call(this, "en-US", options);
+  });
+  const at = "2026-06-05T21:05:00";
+  const shown = () => [whenLabel({ at } as MadePost, "2026-06-05T09:00:00"), holdLine({ hold: "time", holdUntil: at, pageUrl: null }),
+    clockTime(new Date(at).getTime())];
+  setTimeFormat("12-hour");
+  expect(shown()).toEqual(["9:05 PM", "Fri 5 Jun, 9:05 PM", "9:05 PM"]);
+  setTimeFormat("24-hour");
+  expect(shown()).toEqual(["21:05", "Fri 5 Jun, 21:05", "21:05"]);
 });

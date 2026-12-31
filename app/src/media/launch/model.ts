@@ -1,3 +1,4 @@
+import { formatTime } from "../../lib/timeFormat";
 import type { Platform, PostKind } from "../types";
 
 /* What the Launches and Results views show. */
@@ -78,11 +79,8 @@ export function releaseLaunch(data: LaunchData): LaunchData {
 const MINUTE = 60_000;
 const CHECK_EVERY = 10;
 
-/* A time as "10:04", on the local clock. */
-export function clockTime(ms: number): string {
-  const d = new Date(ms);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-}
+/* A time on the local clock, in the person's time format. */
+export const clockTime = (ms: number) => formatTime(new Date(ms));
 
 /* Whole minutes until the engine looks again, counted up from `now` (0 once it is due). */
 export function untilNextCheck(release: Pick<Release, "nextCheckAt">, now: number): number {
