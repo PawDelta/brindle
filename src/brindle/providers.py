@@ -3529,7 +3529,8 @@ class Codex(Provider):
     APPROVAL = re.compile(r"Would you like to (?:run the following command|make the following edits"
                           r"|grant these permissions|send input to (?:the existing )?terminal)")
     ANSI_SGR = re.compile(r"\x1b\[([0-9;]*)m")
-    INPUT_LINE = re.compile(r"^[ \t]*›(.*)$")
+    # Codex draws the prompt at column zero and indents draft continuations.
+    INPUT_LINE = re.compile(r"^›(.*)$")
     MENU_CHOICE = re.compile(r"^[ \t]*›[ \t]*\d+[.)][ \t]")
     FOOTER = re.compile(r"^[ \t]*(?:(?:← for agents · )?\? for shortcuts|\d+% context left)")
     MODEL_PATH = re.compile(r"^[ \t]*[^·\n]+ · (?:~/|/|[A-Za-z]:[\\/])")
@@ -3582,14 +3583,13 @@ class Codex(Provider):
         return start, end
 
     def _dialog_rows(self, screen: str) -> list[str]:
-        """The plain rows of ``screen`` a live dialog can be in. A returned
-        chat composer and its footer supersede old approval dialogs in the
-        transcript above them. A selected numbered menu choice is still an
-        approval, even if a shortcuts footer is visible below it."""
+        """Rows where a live dialog can appear. An open composer can quote
+        an approval, and old dialogs can appear in its transcript. A selected
+        numbered menu choice is still an approval even with a shortcuts footer."""
         rows = self.ANSI_SGR.sub("", screen).splitlines()
         start, end = self._composer_bounds(rows, screen.splitlines())
         composer = start >= 0 and end < len(rows) and not self.MENU_CHOICE.match(rows[start])
-        return rows[start:] if composer else rows
+        return rows[end:] if composer else rows
 
     def paste_blocked(self, screen: str, interactive: bool) -> str | None:
         # Approval choices also use ›. Never paste into those menus, even

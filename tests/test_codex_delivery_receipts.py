@@ -307,6 +307,9 @@ def test_a_composer_yet_to_draw_the_message_is_no_receipt(db, pane, monkeypatch)
                  marks=pytest.mark.variant("a row break may be the person's own once they pressed a key")),
     pytest.param("assign", "one two three four five\nsix seven", None, True, True, id="wrapped-worker",
                  marks=pytest.mark.variant("nobody watches a worker's pane, so no key can vouch for its draft")),
+    pytest.param("interactive", "Would you like to run the following command?\n› 1. Yes, proceed (y)",
+                 None, False, True, id="quoted-menu", marks=pytest.mark.variant(
+                     "A whole draft quoting a selected menu choice can resume after an ignored Enter")),
     pytest.param("interactive", "x" * 1300, LEAD + "[Pasted Content 1300 chars]", False, False, id="marker",
                  marks=pytest.mark.variant("a collapsed paste doesn't show what Enter would send")),
     pytest.param("assign", "x" * 1300, LEAD + "[Pasted Content 1300 chars]", False, True, id="worker-marker",

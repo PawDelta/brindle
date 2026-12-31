@@ -6331,7 +6331,7 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
             # mid-turn) would take the key. Judged outside the draft, which
             # may quote an approval's words.
             screen = tmux.capture(fresh.tmux_window, lines=200, escapes=True, server=server_of(fresh))
-            if _codex_live_dialog(provider, screen):
+            if provider.paste_blocked(screen, False) == "approval":
                 raise _PasteBlocked
             fresh = current()   # the capture can itself block across a pane or sign-in change
         if message_id is not None and fresh.mode == "interactive":
@@ -6461,21 +6461,6 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
 
 # The redraw grace preserves the claim until Codex has had time to take Enter.
 ENTER_TAKEN_WITHIN = 2.0
-
-
-def _codex_live_dialog(provider, screen: str) -> bool:
-    """Whether Codex shows an approval waiting for a key, its
-    composer's draft left out: text the person or brindle typed can quote one."""
-    from brindle import prompt_answer
-
-    plain, styled = prompt_answer.plain(screen).splitlines(), screen.splitlines()
-    start, end = provider._draft_bounds(screen, plain)
-    if (len(plain) == len(styled) and 0 <= start < end <= len(styled)
-            and not provider.MENU_CHOICE.match(plain[start])):
-        # Preserve the nonempty prompt that identifies a plain detached status line.
-        rows = [*styled[:start], "› x", *([""] * (end - start - 1)), *styled[end:]]
-        screen = "\n".join(rows) + ("\n" if screen.endswith("\n") else "")
-    return provider.paste_blocked(screen, False) == "approval"
 
 
 def _typed_text(state: dict) -> str:

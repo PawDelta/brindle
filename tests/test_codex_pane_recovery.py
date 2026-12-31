@@ -329,9 +329,12 @@ def test_an_approval_raised_before_enter_takes_no_key(db, pane, monkeypatch, whe
     assert pane.submitted == [] and pane.dialog and not db.message_delivered(message)
 
 
-@pytest.mark.variant("a message that quotes an approval's words is no live menu: its Enter goes in")
-def test_a_message_quoting_an_approval_is_delivered(db, pane):
-    body = "Would you like to run the following command?\n1. Yes, proceed (y)\nPress enter to confirm or esc to cancel"
+@pytest.mark.parametrize("choice", [
+    pytest.param("1.", marks=pytest.mark.variant("Approval language inside a draft must allow Enter")),
+    pytest.param("› 1.", marks=pytest.mark.variant("An indented choice in a quoted approval is not a prompt")),
+])
+def test_a_message_quoting_an_approval_is_delivered(db, pane, choice):
+    body = f"Would you like to run the following command?\n{choice} Yes, proceed (y)\nPress enter to confirm or esc to cancel"
     message = db.enqueue("c1", body, None)
     assert agents.flush(db, "c1") is True
     assert pane.submitted == [LEAD + body] and db.message_delivered(message)
