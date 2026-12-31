@@ -183,6 +183,7 @@ def test_direct_setup_protects_the_recorded_server_while_it_loads(db, repo, monk
     monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
     monkeypatch.setattr(serve, "_is_llama_server", lambda pid: True)
     monkeypatch.setattr(serve, "_stop_group", lambda *args: True)
+    monkeypatch.setattr("brindle.procs.alive", lambda pid: False)   # the fake pid may belong to a real process
     host = serve.llama_base_url().removesuffix("/v1")
 
     def start(server, **kw):

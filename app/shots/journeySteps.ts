@@ -259,6 +259,7 @@ export const JOURNEYS: Journey[] = [
       await page.attr(id("quota"), "data-state", "saving");
       await page.press("← Sessions");
       await page.attr(SWITCH, "data-state", "on");
+      await page.click(id("session-usage"));   // the switches live in the usage meter's menu
       await page.click(SWITCH);
       await page.attr(SWITCH, "data-state", "off");
 
@@ -358,6 +359,7 @@ export const JOURNEYS: Journey[] = [
       await page.text(tip("codex"), /75%/);
 
       await page.click(usage);
+      await page.click(id("usage-details"));
       await page.count(id("usage"), 1);
       await page.press("Agents", '[role="tablist"][aria-label="Settings"]');
       await page.attr(provider("claude"), "data-state", "shortfall");

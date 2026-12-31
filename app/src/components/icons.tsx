@@ -185,6 +185,13 @@ export const CheckIcon = (p: Props) => (
   </Icon>
 );
 
+/* A leaf: saving capacity is on. */
+export const LeafIcon = (p: Props) => (
+  <Icon {...p}>
+    <path d="M20 4C10 4 4.5 8.5 4.5 15c0 1.9.6 3.6 1.5 5M20 4c0 10-4.5 15.5-11.5 15.5-1.6 0-3-.4-4.2-1M20 4 7.5 16.5" />
+  </Icon>
+);
+
 /* Add more. */
 export const PlusIcon = (p: Props) => (
   <Icon {...p}>
