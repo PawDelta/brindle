@@ -28,16 +28,23 @@ runtime and members' own model servers independently.
 
 ## Trust model
 
-These controls are enforced by an unmodified brindle on the member's own
-machine, as every org control is. They stop honest use from drifting outside
-policy, not a member who edits local files or brindle itself. In particular, a
-per-file grant (`gguf-<sha256>`) trusts the member's private identity record
-and re-checks the file's size, modification time and inode before launch. It
-doesn't re-hash the bytes at each start or launch from a fixed snapshot, so a
-member who deliberately swaps the file between that check and the load, or
-rewrites the record, isn't stopped. The person chose this over re-hashing at
-every start (about 10 s for a 17 GB model) on 31 Dec 2026. Reviews should treat
-deliberate local tampering as out of scope unless this section changes.
+An unmodified brindle enforces these controls on the member's own machine.
+To keep launches fast, a per-file grant (`gguf-<sha256>`) uses the member's
+private identity record and checks the file's fingerprint before launch.
+On 31 Dec 2026 the person chose fast launches over hashing at every start
+(about 10 seconds for a 17 GB model). While the daemon is running, it hashes
+the file's bytes at background priority on its first watch pass after a
+launch or reuse that depends on a per-file grant, every three hours
+after that, and when a watch pass sees a change in size, modification time,
+inode, or other fingerprint fields. This can catch a swapped file or a
+hand-edited identity record after launch. If the bytes fail to match the
+granted digest or cannot be read, brindle corrects or clears the identity and
+stops the server. Settings uses the resulting identity when showing policy
+refusals. Catalog models and files admitted under a catch-all grant are outside
+this check. There is a window before the first check completes, and a file
+swap reversed before a check can escape detection. Deliberate local tampering
+that defeats the check, such as stripping the recorded grant from a server
+record, remains out of scope, as does a modified brindle.
 
 ## Goals
 

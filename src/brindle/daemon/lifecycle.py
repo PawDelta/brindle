@@ -1563,6 +1563,7 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     from brindle.daemon.session_review import ReadinessWatch
     from brindle.jobs import JOB_MONITOR_INTERVAL
     from brindle.media.missed import HEARTBEAT_EVERY
+    from brindle.native.serve import ModelVerification
     from brindle.provider_updates import DAY as PROVIDER_POLICY_EVERY
 
     # Compared with the install this process started on, not as it is now: a
@@ -1593,6 +1594,8 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     kept_folders = getattr(getattr(activity, "state", None), "kept_folders", None)
     inviting: asyncio.Task | None = None
     updating: asyncio.Task | None = None
+    verification = ModelVerification(clock)
+    verifying: asyncio.Task | None = None
     while not server.should_exit:
         due = clock() + WATCH_INTERVAL      # the wait's deadline, before any maintenance below
         await wait(WATCH_INTERVAL)
@@ -1608,6 +1611,8 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
             sweep_timing.run("daemon_health", monitor.tick, activity, due)
         except Exception:  # noqa: BLE001 - health logging must never stop the watch
             log.debug("brindle: couldn't record the daemon's health", exc_info=True)
+        if verifying is None or verifying.done():
+            verifying = asyncio.create_task(asyncio.to_thread(_model_verification_sweep, verification))
         recovery = getattr(getattr(activity, "state", None), "recovery", None)
         if recovery is None or recovery.sweeps_open(clock()):
             with spawn.waits_for_room():                # background work: it waits for room
@@ -1726,6 +1731,16 @@ def _release_link_sweep() -> None:
             release_link.tick()
     except Exception as exc:
         log.warning("Media release link pass failed (%s)", type(exc).__name__)
+
+
+@sweep_timing.timed("model_verification")
+def _model_verification_sweep(verification) -> None:
+    try:
+        verification.sweep()
+    except BlockingIOError:
+        pass  # The server or its setup lock is busy.
+    except Exception as exc:  # noqa: BLE001 - a sweep must never stop the watch
+        log.warning("Local model verification pass failed (%s)", type(exc).__name__)
 
 
 @sweep_timing.timed("jobs")

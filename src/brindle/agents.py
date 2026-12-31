@@ -2969,7 +2969,7 @@ def _check_launch_model(repo_root: str, provider: str, model: str | None, worker
         file_id = team_policy.native_file_id(kind, model)
         if not access.allows_native(worker.name, kind, model, file_id):
             raise AgentError(access.native_denial(kind, model, file_id))
-        return file_id if access.allowed_models is not None and model not in access.allowed_models else None
+        return access.native_digest_grant(kind, model, file_id)
     org = team_policy.ProPolicy(repo_root).policy()
     if isinstance(org, Decision):
         if not org.allowed:

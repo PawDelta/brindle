@@ -1652,6 +1652,10 @@ class Access:
         effective, kind = effective_native(profile, self.managed)
         return self.allows_native(profile.name, kind, effective.model, native_file_id(kind, effective.model))
 
+    def native_digest_grant(self, kind: str, model: str | None, file_id: str | None) -> str | None:
+        """The file id an already-authorized native admission depended on."""
+        return file_id if not local_model_allowed(self.allowed_models, kind, model) else None
+
     def native_denial(self, kind: str, model: str | None, file_id: str | None = None, **kwargs) -> str:
         if self.error:
             return self.error
