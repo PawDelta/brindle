@@ -399,7 +399,7 @@ describe("visuals", () => {
         await act(async () => undefined);
         expect(bytes.join("")).toBe("hello\r\x03more");
       } else if (how === "deadline") {
-        await act(async () => vi.advanceTimersByTime(300));
+        await act(async () => vi.advanceTimersByTime(1501));
         expect(bytes.join("")).toBe("hello\r");
       } else {
         view.write("Don't make a visual\r");

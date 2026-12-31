@@ -3,7 +3,6 @@ import type { PtyViewOpener } from "../../../api/ptyView";
 import { logDebug } from "../../../api/debug";
 
 const RECORD_WINDOW = 1500;
-const VISUAL_INPUT_RECORD_WINDOW = 250;
 
 /* Several characters in one write are a paste the terminal didn't bracket: keys arrive one at a time. */
 const isBurst = (data: string) => data.length > 4 && !data.startsWith("\x1b");
@@ -28,10 +27,10 @@ type Recorder = (messages: Submission[], at: { submittedAt: number; expiresAt: n
 /* Observe the person's submitted input, never the terminal's output or agent deliveries.
    The native and WSL PTYs share this opener. Unknown editor operations (history,
    completion, etc.) are not treated as chat submissions or guessed consent.
-   An Enter that submits something `matters` waits for `recorder` up to `recordWindow` milliseconds. */
+   An Enter that submits something `matters` waits for `recorder` (at most RECORD_WINDOW). */
 function observed(open: PtyViewOpener, enabled: () => boolean, recorder: () => Recorder,
                   matters: (message: Omit<Submission, "sequence">) => boolean,
-                  modelInput: (text: string) => boolean, recordWindow: number): PtyViewOpener {
+                  modelInput: (text: string) => boolean): PtyViewOpener {
   return (at, size, handlers) => {
     const view = open(at, size, handlers);
     const record = recorder();
@@ -111,7 +110,7 @@ function observed(open: PtyViewOpener, enabled: () => boolean, recorder: () => R
           .map(message => ({ ...message, sequence: ++sequence }));
         if (!messages.length) { view.write(data); return; }
         const controller = new AbortController();
-        const expiresAt = submittedAt + recordWindow / 1000;
+        const expiresAt = submittedAt + RECORD_WINDOW / 1000;
         let ended = false;
         let alarm: ReturnType<typeof setTimeout>;
         const release = () => {
@@ -123,7 +122,7 @@ function observed(open: PtyViewOpener, enabled: () => boolean, recorder: () => R
           if (!closed) view.write(data);
         };
         held = { release };
-        alarm = setTimeout(release, recordWindow);
+        alarm = setTimeout(release, RECORD_WINDOW);
         void record(messages, { submittedAt, expiresAt, signal: controller.signal }).finally(release);
       },
       close() { closed = true; held?.release(); view.close(); },
@@ -183,7 +182,7 @@ export function withVisualInput(client: Pick<DaemonClient, "visualInput" | "begi
         }
       } catch { if (observer === used) observer = null; }
     };
-  }, message => message.known, modelInput, VISUAL_INPUT_RECORD_WINDOW);
+  }, message => message.known, modelInput);
 }
 
 /* Claude and OpenCode report a prompt through their hook, which can't say what was typed rather than
@@ -202,5 +201,5 @@ export function withTypedWords(client: Pick<DaemonClient, "visualTypedWords">, a
       // Not vouched for: the Enter still goes through. Why, never the words, to the debug log while it's on.
       logDebug("visuals", "warning", "typed words not vouched for", { agent, why: error instanceof Error ? error.message : String(error) });
     }
-  }, () => true, modelInput, RECORD_WINDOW);
+  }, () => true, modelInput);
 }
