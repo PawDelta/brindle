@@ -176,6 +176,10 @@ def _record_started(host: str, pid: int, *, memory: int | None = None, alias: st
 
 def endpoint_hostname(base_url: str) -> str:
     """Return the host of an HTTP endpoint, or raise for a malformed address."""
+    # urllib accepts surrounding whitespace, but URL parsing can silently drop
+    # control characters inside the address before we get to validate them.
+    if any(ord(char) <= 0x20 or char == "\x7f" for char in base_url.strip()):
+        raise ValueError("Invalid model endpoint")
     try:
         url = urlparse(base_url)
         name, _ = url.hostname, url.port

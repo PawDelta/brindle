@@ -40,6 +40,10 @@ def test_native_profile_create_rejects_invalid_persisted_endpoint(repo, monkeypa
 @pytest.mark.parametrize("endpoint", [
     pytest.param("https://openrouter%2Eai/api/v1", id="encoded-host", marks=pytest.mark.variant(
         "the client rejects a percent-encoded hostname even without an org policy")),
+    pytest.param("http://localhost/my models", id="space-in-path", marks=pytest.mark.variant(
+        "a valid hostname does not make an unescaped space in the request path usable")),
+    pytest.param("http://local host/v1", id="space-in-host", marks=pytest.mark.variant(
+        "a valid request path does not make an unescaped space in the authority usable")),
     pytest.param("https://gateway.example/v1?api-version=2024-10-21", id="openai-query", marks=pytest.mark.variant(
         "OpenAI-compatible requests append the completion path directly to the base URL")),
 ])

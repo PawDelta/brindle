@@ -280,6 +280,67 @@ def test_daemon_tool_test_refuses_unsaved_model_outside_gateway(repo, monkeypatc
     assert (kind, fields.get("error", {}).get("code"), calls) == ("job.failed", "policy", [])
 
 
+@pytest.mark.parametrize("saved", [
+    pytest.param(False, id="unsaved", marks=pytest.mark.variant(
+        "an unsaved gateway model must be checked against the gateway's effective model")),
+    pytest.param(True, id="saved", marks=pytest.mark.variant(
+        "a saved gateway model must not be tested after its routing profile is remapped")),
+])
+def test_daemon_tool_test_refuses_gateway_model_substitution(repo, monkeypatch, saved):
+    from brindle.daemon import routes_actions
+    from test_daemon_actions import _send
+
+    endpoint = "https://gateway.example/v1"
+    if saved:
+        local_models.save_model(endpoint, "requested", [], confirmed=True, repo_root=str(repo))
+    managed = managed_models.Managed("org", team_policy.ProviderConfig(
+        "openai-compatible", endpoint=endpoint, model_ids=("effective",)), False)
+    access = team_policy.Access(org_id="org", managed=managed)
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+    monkeypatch.setattr(routes_actions, "_spawn", lambda work: work())
+    events = []
+    monkeypatch.setattr(routes_actions.bus, "publish", lambda db, kind, **fields: events.append((kind, fields)))
+    calls = []
+
+    def complete(self, *args):
+        calls.append(self.endpoint)
+        return client.Reply(text="5", tool_calls=[], stop_reason="stop")
+
+    monkeypatch.setattr(client.Client, "complete", complete)
+    status, _ = _send("POST", "/v1/local-models/servers/tool-test",
+                      {"url": endpoint, "model": "requested", "repo": str(repo), "confirmed": True})
+    assert status == 202
+    [(kind, fields)] = events
+    assert (kind, fields.get("error", {}).get("code"), calls) == ("job.failed", "policy", [])
+    assert all(model in str(fields["error"]) for model in ("requested", "effective"))
+
+
+@pytest.mark.parametrize("managed_gateway", [
+    pytest.param(False, id="provider-kind", marks=pytest.mark.variant(
+        "the save route must reject a blocked provider kind before discovery or persistence")),
+    pytest.param(True, id="managed-endpoint", marks=pytest.mark.variant(
+        "the save route must reject an endpoint outside the managed gateway before discovery or persistence")),
+])
+def test_daemon_save_server_checks_policy_before_discovery(asked, repo, monkeypatch, managed_gateway):
+    from test_daemon_actions import _send
+
+    route = "/v1/local-models/saved-servers"
+    assert _send("POST", route, {"url": "http://localhost:9000", "repo": str(repo)})[0] == 200
+    before = config.user_settings()["local_model_servers"]
+    asked.clear()
+    if managed_gateway:
+        managed = managed_models.Managed("org", team_policy.ProviderConfig(
+            "openai-compatible", endpoint="https://gateway.example/v1"), False)
+        access = team_policy.Access(org_id="org", managed=managed)
+    else:
+        access = team_policy.Access(org_id="org", allowed_providers=("brindle-local",))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+
+    status, out = _send("POST", route, {"url": SERVER, "repo": str(repo)})
+    assert (status, out.get("error", {}).get("code"), config.user_settings()["local_model_servers"], asked) == (
+        403, "policy", before, [])
+
+
 def test_managed_gateway_blocks_server_offers(asked, monkeypatch):
     managed = managed_models.Managed("org", team_policy.ProviderConfig(
         "openai-compatible", endpoint="https://gateway.example/v1"), False)
