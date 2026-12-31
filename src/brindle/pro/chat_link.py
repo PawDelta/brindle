@@ -457,6 +457,10 @@ class ChatApi:
         body: dict = {"text": text, **({"root": int(root)} if root else {})}
         return self._call("PATCH", f"/conversations/{conv}/messages/{int(seq)}", body)
 
+    def react(self, conv: str, seq: int, emoji: str, on: bool, root: int | None = None) -> dict:
+        body = {"emoji": emoji, "on": on, **({"root": root} if root is not None else {})}
+        return self._call("PUT", f"/conversations/{conv}/messages/{int(seq)}/reactions", body)
+
     def delete_message(self, conv: str, seq: int, root: int | None = None) -> dict:
         query = f"?{urllib.parse.urlencode({'root': int(root)})}" if root else ""
         return self._call("DELETE", f"/conversations/{conv}/messages/{int(seq)}{query}")
