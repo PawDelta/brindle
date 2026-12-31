@@ -121,8 +121,6 @@ function NoticeLine({ notice: n, onAdd }: { notice: ChatNotice; onAdd?(): unknow
   );
 }
 
-/* Once, as the field opens: a browser starts a filled one at its first letter. */
-
 export function MessageRow({ message, me, thread = false, continued = false, threadOpen = false, onReply, onEdit, onDelete, onNotice, footer, client, navigate }: MessageRowProps): ReactElement {
   const kind = message.kind ?? "message";
   const by = message.by;
@@ -141,6 +139,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
   const [editExpanded, setEditExpanded] = useState(false);
   const editField = useRef<HTMLTextAreaElement>(null);
   const editOpen = editing !== null;
+  // Place the caret at the end once when the field opens.
   useLayoutEffect(() => {
     const el = editField.current;
     if (editOpen && el) el.setSelectionRange(el.value.length, el.value.length);
@@ -148,8 +147,13 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
   useLayoutEffect(() => {
     const el = editField.current;
     if (!el || !editExpanded) return;
+    const log = el.closest<HTMLElement>('[role="log"]');
+    const scrollTop = log?.scrollTop ?? 0;
+    // Measuring at the natural height can briefly shrink the log and clamp its scroll offset.
     el.style.height = "auto";
-    if (el.scrollHeight) el.style.height = `${el.scrollHeight}px`;
+    const { scrollHeight, offsetHeight, clientHeight } = el;
+    if (scrollHeight) el.style.height = `${scrollHeight + offsetHeight - clientHeight}px`;
+    if (log && log.scrollTop !== scrollTop) log.scrollTop = scrollTop;
   }, [editing, editExpanded]);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
