@@ -1390,7 +1390,11 @@ def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, versi
     holds other text than the one this machine wrote (``claim["remote_rev"]``)."""
     # A claim taken over is a save that died: it may have moved the head.
     base, head, held, previous = None if claim["resumed"] else claim["remote_rev"], None, None, None
-    number_only = claim["local_rev"] == cur["rev"] and (sharing or claim.get("local_version") != version)
+    # A share with a confirmed save may just re-offer its number. With an unconfirmed save,
+    # it needs the same head reconciliation as a background save before granting access.
+    number_only = claim["local_rev"] == cur["rev"] and (
+        claim.get("local_version") != version or (sharing and base is not None)
+    )
 
     def newer(view: dict) -> bool:
         return number_only and view.get("rev") != claim["remote_rev"] and not _holds_text(view, cur)

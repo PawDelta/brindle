@@ -518,13 +518,15 @@ def test_a_version_numbered_before_its_freeze_is_the_one_held_here(db, session, 
     assert live_docs._frozen_version(db, shared_docs.link(db, pid)["doc_id"], 2)["localVersion"] == 1
 
 
-@pytest.mark.parametrize("last_save,reask", [
-    pytest.param("answered", True, marks=pytest.mark.variant("the new number is higher, so nothing looked withdrawn")),
-    pytest.param("lost", True, marks=pytest.mark.variant("the Library's number was never recorded here")),
-    pytest.param("lost", False, marks=pytest.mark.variant("the version to save is the one last recorded: nothing was owed")),
-    pytest.param("died", False, marks=pytest.mark.variant("a dead save's claim must not pass for a finished save")),
+@pytest.mark.parametrize("last_save,reask,share", [
+    pytest.param("answered", True, False, marks=pytest.mark.variant("the new number is higher, so nothing looked withdrawn")),
+    pytest.param("lost", True, False, marks=pytest.mark.variant("the Library's number was never recorded here")),
+    pytest.param("lost", False, False, marks=pytest.mark.variant("the version to save is the one last recorded: nothing was owed")),
+    pytest.param("died", False, False, marks=pytest.mark.variant("a dead save's claim must not pass for a finished save")),
+    pytest.param("lost", False, True, marks=pytest.mark.variant("sharing after a lost save answer mistakes unsynced text for an edit")),
+    pytest.param("died", False, True, marks=pytest.mark.variant("sharing after an interrupted save must replace the withdrawn text")),
 ])
-def test_an_ask_withdrawn_before_the_next_save_is_withdrawn_in_the_library(db, session, library, last_save, reask):
+def test_an_ask_withdrawn_before_the_next_save_is_withdrawn_in_the_library(db, session, library, last_save, reask, share):
     pid = new_plan(db, "v_00000000000a", "First")
     plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
     saved = shared_docs.save_private(db, pid, now=NOW)
@@ -543,10 +545,15 @@ def test_an_ask_withdrawn_before_the_next_save_is_withdrawn_in_the_library(db, s
     if reask:
         assert plans.ask_for_approval(db, pid, rev, approval=PERSON_IN_APP, now=NOW + 2)["version"] == 3
 
-    # The next save's own answer is lost too: it is settled from the head, not sent twice.
-    library.lose_reply = True
     at = NOW + 3 + shared_docs.CLAIM_FOR
-    assert [shared_docs.save_owed(db, now=at + n) for n in range(3)] == [0, 1, 0]
+    if share:
+        scope = {"kind": "group", "id": "t_1"}
+        shared_docs.share(db, pid, scope, now=at)
+        assert doc["scopes"] == [scope]
+    else:
+        # The next save's own answer is lost too: it is settled from the head, not sent twice.
+        library.lose_reply = True
+        assert [shared_docs.save_owed(db, now=at + n) for n in range(3)] == [0, 1, 0]
 
     # Only an answered write proves the Library's Version 2 is this computer's to withdraw.
     proven = last_save == "answered"
@@ -556,7 +563,7 @@ def test_an_ask_withdrawn_before_the_next_save_is_withdrawn_in_the_library(db, s
 
 
 @pytest.mark.parametrize("path", [
-    pytest.param("pass", marks=pytest.mark.variant("the post on the old head is refused; the next pass must not retry")),
+    pytest.param("pass", marks=pytest.mark.variant("the post on the old head is refused; the next pass must not post again")),
     pytest.param("unknown head", marks=pytest.mark.variant("no head is recorded, so it is read before any post")),
     pytest.param("share", marks=pytest.mark.variant("a share re-offers the number through the same post")),
 ])
