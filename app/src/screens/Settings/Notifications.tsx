@@ -14,7 +14,7 @@ import { chatConvs, type ChatFollowedThread, type ChatMeDTO, type ChatState } fr
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { useConvTitle } from "../Chat/sidebarPeople";
-import { chatPlainText } from "../Knowledge/Markdown";
+import { chatPreview } from "../Chat/chatPreview";
 
 export interface NotificationsProps {
   client: DaemonClient;
@@ -206,7 +206,7 @@ function AccountNotifications({ client, chat, account }: NotificationsProps & { 
           <ul className="grid gap-0.5 py-1">
             {threads.map((t) => (
               <li key={t.key} className="flex items-center gap-2 text-sm" data-key={t.key}>
-                <span className="min-w-0 flex-1 truncate text-ink">{t.where}: {chatPlainText(t.excerpt ?? "")}</span>
+                <span className="min-w-0 flex-1 truncate text-ink">{t.where}: {chatPreview(t.excerpt ?? "").text}</span>
                 <button type="button" className={quiet} disabled={busy !== null} onClick={() => unfollow(t.key, t.conv, t.root)}>Unfollow</button>
               </li>
             ))}

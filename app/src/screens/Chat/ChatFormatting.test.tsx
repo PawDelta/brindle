@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useId, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { openExternal } from "../../api/open";
@@ -46,9 +46,31 @@ it("preserves emoji sequences and literal code when rendering a highlighted prev
 
 it.each([
   ["```npm test``` fails on main", "npm test fails on main"],
-  ["```\n**fixed** [notes](https://example.com)", "```\nfixed notes"],
+  ["…echo **target** `_literal_`\n```\nand **then**", "…echo **target** `_literal_`\n```\nand **then**"],
+  ["…and **then**\n```sh\necho **target**", "…and then\n\necho **target**"],
 ])("preserves preview text when a triple-backtick line is not an opening fence (%j)", (source, expected) => {
   expect(chatPreview(source).text).toBe(expected);
+});
+
+it.each([
+  ["see\n~~~\n**kept** @ana", "**kept** @ana"],
+  ["type ` first\n```\n**kept**\n```\nthen ` again", "**kept**"],
+  ["```python example\n**kept** @ana\n````\n_after_", "**kept** @ana"],
+  ["~~~\r**kept**\r~~~\r_after_", "**kept**"],
+])("keeps the code of a preview that ends inside it, or has stray backticks around it (%j)", (source, code) => {
+  const preview = chatPreview(source);
+  expect(preview.text).toContain(code);
+  expect(preview.text).not.toMatch(/[\u{F0000}-\u{FFFFD}]/u);
+  const { container } = render(<>{preview.render((text, inCode) => inCode ? <code>{text}</code> : text)}</>);
+  expect(container.querySelector("code")?.textContent).toContain(code);
+  expect(preview.text).not.toContain("_after_");   // prose again once the block has ended
+});
+
+it("shows a line that has its own closing backticks as text", () => {
+  const { container } = render(<ChatProse text={"```npm test``` fails\non main"} />);
+  expect(container.textContent).toContain("fails");
+  expect(container.textContent).toContain("on main");
+  expect(container.querySelector("pre")).toBeNull();
 });
 
 it("renders sent emoji art beside mentions and links and leaves code as Unicode", async () => {
@@ -105,6 +127,27 @@ it("reduces live and clipped preview formatting to visible text", () => {
     .toBe("…notes and the agenda and the debrief…");
   expect(chatPlainText("__init__.py and __this__.")).toBe("__init__.py and this.");
   expect(chatPlainText("handlers[name](event) [spec](docs/spec.md)")).toBe("handlers[name](event) [spec](docs/spec.md)");
+});
+
+it.each([
+  ["**@**here", [], false],
+  ["@ana**hello**", ["ana"], false],
+  ["__@ana__ and *@here*", ["ana"], true],
+  ["see `@here` and `@ana`", [], false],
+  ["```py\n@here\n```\n@ana", ["ana"], false],
+  ["a stray ` here\n\n@ana and another `", ["ana"], false],
+  ["> `example\n> @here`", [], false],
+  ["````md\n```\n@here\n```\n````\n@ana", ["ana"], false],
+  ["- **@ana**\n> ask @here", ["ana"], true],
+  ["**@anaé** and @here.example", [], false],
+  ["Thanks @Ana. Tell @here.", ["ana"], true],
+])("notifies the people %j shows as mentioned", async (text, named, here) => {
+  const onSend = vi.fn(async (_message: { mentions: { handle: string }[]; here: boolean }) => {});
+  render(<Composer compact="message" draftKey={text} placeholder="Message" value={text} onText={() => {}} onSend={onSend}
+    people={{ repliesReach: false, here: true, people: [{ key: "u_ana", name: "ana", group: "member" }] }} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send" })); });
+  const [sent] = onSend.mock.calls[0];
+  expect([sent.mentions.map((m) => m.handle), sent.here]).toEqual([named, here]);
 });
 
 it("leaves a Mac's own Ctrl+K to the text field", () => {
@@ -194,6 +237,14 @@ it("makes part of a file's name bold and leaves its underscores", () => {
   box.setSelectionRange(2, 6);
   fireEvent.keyDown(box, { key: "b", ctrlKey: true });
   expect(box.value).toBe("__**init**__.py");
+});
+
+it("leaves a numbered line in a code block as it is on a new line", () => {
+  render(<Draft initial={"```\n1. one"} />);
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+  box.setSelectionRange(box.value.length, box.value.length);
+  expect(fireEvent.keyDown(box, { key: "Enter", shiftKey: true })).toBe(true);   // left to the text field
+  expect(box.value).toBe("```\n1. one");
 });
 
 it("continues a numbered list and exits on an empty item", () => {

@@ -67,7 +67,8 @@ export function ChatSenderAvatar({ item }: { item: InboxItemDTO }): ReactElement
 }
 
 /* The Inbox feed carries excerpts without mention spans. Match stand-alone handles outside links and email addresses. */
-function excerptWithMentions(text: string) {
+function excerptWithMentions(text: string, code?: boolean) {
+  if (code) return text;
   const tokens = /\b(?:https?:\/\/|www\.)[^\s<>]+|(?<![\p{L}\p{N}_@+.-])(@[\p{L}\p{N}_][\p{L}\p{N}_.-]*)(?![\p{L}\p{N}_.@-])/giu;
   const parts = [];
   let last = 0;

@@ -4,7 +4,7 @@ import type { DaemonClient } from "../../api/client";
 import type { ChatPostDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
-import { MessageAttachments } from "./MessageAttachments";
+import { hasFileNamesAsBody, MessageAttachments } from "./MessageAttachments";
 import { ChatPeopleProvider } from "./people";
 
 afterEach(() => {
@@ -171,6 +171,13 @@ it.each([
   </StoreContext.Provider>); });
   expect(screen.getAllByTestId("chat-library-card").map((c) => c.dataset.access)).toEqual(["open", "open"]);
   expect([chatLibraryLinksMany.mock.calls.length, chatLibraryLinks.mock.calls.length]).toEqual([1, batches ? 0 : 1]);
+});
+
+it("keeps a body of file names when its masking note only counts the files", () => {
+  const files = [{ file: "f1", name: "a.txt" }, { file: "f2", name: "b.txt" }];
+  const body = (which: string) => hasFileNamesAsBody({ files,
+    text: `a.txt\nb.txt\n\n(${which}: secrets were masked before upload)` } as ChatPostDTO);
+  expect([body("b.txt"), body("2 of the files")]).toEqual([true, false]);
 });
 
 it("marks the files the message says were masked, and no other", () => {

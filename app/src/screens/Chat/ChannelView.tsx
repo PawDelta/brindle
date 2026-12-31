@@ -29,6 +29,7 @@ import { useNoSessionsHere } from "./useRepoChannels";
 import { PlansPanel } from "./PlansPanel";
 import { RequestPlanPanel } from "./PlanDetail";
 import { ReplyBox } from "./ReplyBox";
+import { ChatReactions } from "./Reactions";
 import { SearchBar } from "./SearchBar";
 import { ThreadPanel } from "./ThreadPanel";
 import { ChatScope, useChatWindow, useScrollTarget } from "./useChat";
@@ -302,6 +303,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
 
   return (
     <ChatPeopleProvider client={client} conv={conv} channel={channel ? title : undefined} head={row.head} behind={row.behind}>
+      <ChatReactions client={client} conv={conv}>
       <ShareLocalPlan client={client} sharing={linkable.sharing} closeShare={linkable.closeShare} />
       <section ref={conversation} tabIndex={-1} hidden={conversationHidden} className={conversationHidden ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}
         aria-label={row.type === "channel" ? `#${title}` : title}>
@@ -374,6 +376,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
           store.dispatch({ type: "chat_conv", conv: made.conv, row: { ...made, ...existing } });
           navigate({ screen: "chat", conv: made.conv });
         }} />}
+      </ChatReactions>
     </ChatPeopleProvider>
   );
 }

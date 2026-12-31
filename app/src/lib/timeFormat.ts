@@ -46,9 +46,10 @@ export function useTimeFormat(): TimeFormat {
   return useSyncExternalStore(subscribe, () => preference);
 }
 
+export const hourCycle = () => preference === "12-hour" ? "h12" : preference === "24-hour" ? "h23" : undefined;
+
 export function formatTime(at: Date, options: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" }): string {
-  const hourCycle = preference === "12-hour" ? "h12" : preference === "24-hour" ? "h23" : undefined;
-  return at.toLocaleString(undefined, { ...options, hourCycle });
+  return at.toLocaleString(undefined, { ...options, hourCycle: hourCycle() });
 }
 
 export function dateTimeTitle(at: Date): string {

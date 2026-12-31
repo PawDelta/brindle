@@ -1,6 +1,7 @@
 import { createContext, useContext, useId, useRef, useState, type ReactNode } from "react";
 import { PageHeader } from "../../components/PageHeader";
 import { ChevronRightIcon } from "../../components/icons";
+import { formatTime, useTimeFormat } from "../../lib/timeFormat";
 import { DateTimeFields } from "../composer/TimePicker";
 import { button, CARD, danger, EMPTY, LIST, main, PAGE_HEAD, PREVIEWED, quiet, ROW_PAD, rowTone, SectionHead, Status } from "../parts";
 import { EndLaunch, FIELD, LaunchForm, Marks } from "./LaunchForms";
@@ -201,7 +202,7 @@ function ReadBackCard({ reply, busy, onForget, onChange, onStart }: {
   reply: Extract<TellReply, { kind: "new" }>; busy: boolean; onForget(): void; onChange(): void; onStart(): void;
 }) {
   const { launch } = reply;
-  const time = new Date(launch.launchAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  const time = formatTime(new Date(launch.launchAt));
   return (
     <section aria-label="What Encore understood">
       <Reading sentence={reply.sentence} />
@@ -304,6 +305,7 @@ function Launches({ launches, actions, onSaved, start, held }: {
   launches: MadeLaunch[]; actions: LaunchActions; onSaved(launch: MadeLaunch): void;
   start?: LaunchStart; held?: ReactNode;
 }) {
+  useTimeFormat();
   const [open, setOpen] = useState(start?.open);
   const [dialog, setDialog] = useState<Dialogs | undefined>(start?.dialog);
   const [told, setTold] = useState<TellReply | undefined>(start?.tell);

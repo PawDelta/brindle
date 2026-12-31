@@ -1,5 +1,6 @@
 import { EditableText } from "../composer/EditableText";
 import { MailIcon, PenIcon } from "../icons";
+import { useTimeFormat } from "../../lib/timeFormat";
 import { formatTime } from "../timeFormat";
 import type { EmailAudience, EmailBlock, EmailDraft } from "./types";
 import "./email-preview.css";
@@ -64,6 +65,7 @@ export function EmailPreview({ draft, audience, subject, preview, blocks, readOn
   setBlocks(change: (all: EmailBlock[]) => EmailBlock[]): void;
   saveWords(): void;
 }) {
+  useTimeFormat();
   const stamp = draft.sentAt ?? draft.dueAt ?? draft.at;
   const inboxTime = stamp ? formatTime(new Date(stamp)) : "Now";
   const sender = draft.sender.name || "Add a sender in Accounts";

@@ -6,6 +6,7 @@ import { MarkLink } from "../PostLinks";
 import type { Platform, PostKind } from "../types";
 import { PLATFORM_NAMES } from "../types";
 import { BookmarkGlyph, CommentGlyph, HeartGlyph, LockIcon, PinIcon, RepostGlyph, ShareGlyph } from "./icons";
+import { useTimeFormat } from "../../lib/timeFormat";
 import { clockTime, untilNextCheck, type LaunchData, type LaunchPost, type LaunchPreview, type LaunchStatus } from "./model";
 
 /* Launches: a launch that posts wait for. A pinned rule holds every post about it until it is out; the posts
@@ -212,6 +213,7 @@ export function LaunchView({ data: shown, clock = Date.now, onRelease, onCheck, 
   data: LaunchData; clock?: () => number; onRelease?: () => void | Promise<void>;
   onCheck?: () => void | Promise<void>; focus?: string; visit?: number; picker?: ReactNode;
 }) {
+  useTimeFormat();
   const [now, setNow] = useState(clock);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);

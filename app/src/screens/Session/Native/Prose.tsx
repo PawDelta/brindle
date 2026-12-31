@@ -3,15 +3,16 @@
    React elements only. Chat opts into underline and links opened outside the app. */
 
 import { Fragment, type ReactNode } from "react";
-import { BULLET, FENCE, HEADING, NUMBERED, RULE, inline } from "../../Knowledge/Markdown";
+import { BULLET, FENCE, HEADING, NUMBERED, RULE, fenceEnd, inline } from "../../Knowledge/Markdown";
 
 /* Inline code sits with 15px prose at 13px, on a 4px radius. */
 export const code = "rounded-[4px] bg-[color-mix(in_srgb,var(--surface-2)_80%,transparent)] px-1 py-px font-mono text-[13px] text-ink";
 
-export function Prose({ text, tail, renderText, compact = false, openChatLink }: {
+export function Prose({ text, tail, renderText, renderCode, compact = false, openChatLink }: {
   text: string;
   tail?: ReactNode;
   renderText?(text: string, key: string): ReactNode;
+  renderCode?(text: string, language: string, key: string): ReactNode;
   compact?: boolean;
   openChatLink?(href: string): void;
 }) {
@@ -32,12 +33,12 @@ export function Prose({ text, tail, renderText, compact = false, openChatLink }:
       i++;
       continue;
     }
-    const fence = FENCE.exec(line);
-    if (fence) {
-      const body: string[] = [];
-      for (i++; i < lines.length && !lines[i].trim().startsWith(fence[1]); i++) body.push(lines[i]);
-      i++;
+    const closes = fenceEnd(lines, i);
+    if (closes !== undefined) {
+      const body = lines.slice(i + 1, closes);
+      i = closes + 1;
       blocks.push(
+        renderCode?.(body.join("\n"), line.trim().replace(/^(`+|~+)/, "").trim().split(/\s+/)[0], key()) ??
         <pre key={key()} className="overflow-x-auto rounded-ctl bg-field px-3 py-2 font-mono text-[12.5px] leading-[20px] text-ink">
           {body.join("\n")}
         </pre>,
@@ -86,4 +87,12 @@ export function Prose({ text, tail, renderText, compact = false, openChatLink }:
   }
   if (tail) blocks.push(<p key="tail">{tail}</p>);
   return <div className={`flex flex-col text-ink ${compact ? "gap-1.5 text-sm leading-[21px] [overflow-wrap:anywhere]" : "gap-3 text-[15px] leading-[24px]"}`}>{blocks}</div>;
+}
+
+/* The parts of a chat message shown as text, one a line: where its @names are. Read from the drawing itself, so
+   that nobody is notified by code, an address or a name the message doesn't show as one. */
+export function chatMentionText(text: string): string {
+  const shown: string[] = [];
+  Prose({ text, compact: true, openChatLink: () => {}, renderText: (part) => { shown.push(part); return part; } });
+  return shown.join("\n");
 }
