@@ -470,7 +470,11 @@ it("chooses and identifies an own file when policy allows only its digest", asyn
     localRuntimeSettings: async () => ({ model_path: path }),
     saveLocalRuntimeSettings: async (value: { model_path: string }) => { path = value.model_path; return value; },
     localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
-    startLocalIdentify: async () => { fileId = digest; return { id: "identify", kind: "identify", model: "custom-gguf", phase: "verify", state: "done", file_id: fileId }; },
+    startLocalIdentify: async (expectedPath: string) => {
+      if (expectedPath !== path) throw new Error("The model file selection changed");
+      fileId = digest;
+      return { id: "identify", kind: "identify", model: "custom-gguf", phase: "verify", state: "done", file_id: fileId };
+    },
     startLocalSetup: async () => { running = true; return { state: "done" }; },
   } as unknown as DaemonClient;
   render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
@@ -481,7 +485,13 @@ it("chooses and identifies an own file when policy allows only its digest", asyn
   expect(item.queryByRole("button", { name: "Start" })).toBeNull();
   expect(item.queryByRole("checkbox", { name: "light" })).toBeNull();
   expect(item.queryByRole("button", { name: "Copy" })).toBeNull();
+  path = "/models/other.gguf";
   fireEvent.click(identify);
+  expect((await screen.findByRole("button", { name: "Look again" })).closest('[role="alert"]')).not.toBeNull();
+  await item.findByText("/models/other.gguf");
+  expect(item.queryByRole("button", { name: "Copy" })).toBeNull();
+  await waitFor(() => expect((item.getByRole("button", { name: "Identify file" }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(item.getByRole("button", { name: "Identify file" }));
   await item.findByRole("button", { name: "Copy" });
   expect(item.queryByText(digest)).toBeNull();
   expect(item.queryByRole("button", { name: "Identify file" })).toBeNull();

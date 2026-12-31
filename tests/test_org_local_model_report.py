@@ -54,3 +54,16 @@ def test_default_server_probe_only_reports_empty_on_refusal(monkeypatch, error, 
     monkeypatch.setattr(local_models, "saved_servers", lambda **kwargs: [])
 
     assert reportable_models([]) == expected
+
+
+@pytest.mark.variant("a saved hosted catalog must not enter the own-server inventory")
+def test_reports_only_own_saved_servers(monkeypatch):
+    monkeypatch.setattr(ma, "_isolated_discovery", lambda *args: ma.Catalog(frozenset(), "compatible"))
+    monkeypatch.setattr(providers, "which_cli", lambda name: None)
+    monkeypatch.setattr(runtime, "supported", lambda: False)
+    monkeypatch.setattr(local_models, "saved_servers", lambda **kwargs: [
+        local_models.LocalServer("own", "http://localhost:8080/v1", ("own-model",)),
+        local_models.LocalServer("hosted", "https://api.openai.com/v1", ("hosted-model",)),
+    ])
+
+    assert reportable_models([]) == {"local-server": ["own-model"]}
