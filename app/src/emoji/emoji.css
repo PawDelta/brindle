@@ -23,7 +23,9 @@
   user-select: none;
 }
 
-/* A field whose text is drawn over it (EmojiTextarea): only its caret, selection and spelling marks show. */
+/* A field whose text is drawn over it (EmojiTextarea): only its caret, selection and spelling marks show.
+   Transparent text hides a field's emoji in the Mac's web view too (checked in WKWebView with our art taken
+   away, typing, selecting and deleting). Only the drawn copy's emoji needed hiding outright (Emoji.tsx). */
 textarea.brindle-typed {
   color: transparent;
   caret-color: var(--ink);
