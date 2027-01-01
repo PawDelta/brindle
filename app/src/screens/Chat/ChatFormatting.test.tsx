@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useId, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { openExternal } from "../../api/open";
@@ -33,6 +33,28 @@ it("inserts a picked emoji at the caret and returns focus to the draft", async (
   fireEvent.click(await screen.findByRole("option", { name: /^grinning face$/i }));
   expect(expanded.value).toBe("a😀😀");
   expect(document.activeElement).toBe(expanded);
+});
+
+it("shows brindle's emoji in the message box before it is sent", async () => {
+  render(<Draft initial="nice " />);
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+  expect(screen.queryByTestId("typed-emoji")).toBeNull();
+  fireEvent.change(box, { target: { value: "nice 😀 work" } });
+  const typed = screen.getByTestId("typed-emoji");
+  await waitFor(() => expect(typed.querySelector("img")?.src).toMatch(/^data:image\/svg/));
+  expect(typed.textContent).toBe("nice 😀 work\u200b");
+  // Hidden outright: the Mac's web view painted it behind our art when it was only transparent.
+  expect(getComputedStyle(within(typed).getByText("😀")).visibility).toBe("hidden");
+  expect(box.value).toBe("nice 😀 work");
+  fireEvent.change(box, { target: { value: "nice" } });
+  expect(screen.queryByTestId("typed-emoji")).toBeNull();
+  // Drawing thousands of pictures, or a huge paste, again on each keystroke makes typing lag.
+  for (const value of ["😀".repeat(4096), `${"word ".repeat(20_000)}😀`]) {
+    fireEvent.change(box, { target: { value: "😀" } });
+    expect(screen.getByTestId("typed-emoji")).toBeTruthy();
+    fireEvent.change(box, { target: { value } });
+    expect(screen.queryByTestId("typed-emoji")).toBeNull();
+  }
 });
 
 it("preserves emoji sequences and literal code when rendering a highlighted preview", () => {
