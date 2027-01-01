@@ -321,3 +321,36 @@ def test_malformed_checkout_does_not_interrupt_healthy_workspace(db, tmp_path):
     calls.clear()
     feed.tick(5)
     assert calls == ["nulbyte", "invalid", "loop"]
+
+
+@pytest.mark.variant("scans run eight at once cost eight times the CPU; no result or line differs, only the turns")
+def test_every_tree_scan_waits_for_its_turn(repo, monkeypatch):
+    """Worktrees warmed together are due together, and their scans, all run at once,
+    took eight times the CPU. Both the first look and the later safety look take a turn,
+    and never hold it while git runs: git may wait for room, and every other scan with it."""
+    turns, scans, gits = [], [], []
+    walk, run = os.walk, git.run
+
+    class Turn:
+        def __enter__(self):
+            turns.append(True)
+
+        def __exit__(self, *_):
+            turns.pop()
+
+    def scan(*args, **kwargs):
+        scans.append(bool(turns))
+        return walk(*args, **kwargs)
+
+    def run_git(*args, **kwargs):
+        gits.append(bool(turns))
+        return run(*args, **kwargs)
+
+    status_cache.clear()
+    monkeypatch.setattr(status_cache, "_walking", Turn())
+    monkeypatch.setattr(os, "walk", scan)
+    monkeypatch.setattr(git, "run", run_git)
+    for now in (0, status_cache.TTL):
+        status_cache.cached_status(repo, "main", now=now)
+    assert scans == [True, True]
+    assert gits and not any(gits)

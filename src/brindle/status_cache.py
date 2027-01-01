@@ -40,6 +40,7 @@ import re
 import shutil
 import struct
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
@@ -51,6 +52,10 @@ from brindle import git, spawn
 
 TTL = 300.0  # how often the safety look below the shallow worktree fingerprint runs
 WARM_WORKERS = 8
+# How many safety looks stat their trees at once. They contend in the kernel: over 182 worktrees on a
+# 30-core Mac, eight at once took 41s of CPU and 13s, two took 6s and 3-5s. Every worktree warmed
+# together is due together, so without this each round was a burst. Git itself still runs WARM_WORKERS wide.
+_walking = threading.BoundedSemaphore(2)
 _WINDOWS = sys.platform == "win32"
 
 
@@ -826,16 +831,17 @@ def _deep_entries(path: Path, wt_gitdir: Path, common: Path, ignored: list[str] 
     except OSError:
         head = ""
     out: list = [(0, str(p), stamp) for p, stamp in zip(sources, _source_stamps(sources, common, head))]
-    out += [(1, p, _stat(os.path.join(root, p))) for p in paths]
     skip = _ignored_dirs(root, ignored or [])
-    for here, dirs, files in os.walk(root):
-        out.append((2, here, _stat(here)))
-        if here != root and (b".git" in dirs or b".git" in files):
-            dirs[:] = []            # a repository of its own: git shows it whole, never what's inside
-            continue
-        dirs[:] = sorted(d for d in dirs if d != b".git" and os.path.join(here, d) not in skip)
-        if b".gitignore" in files:
-            out.append((3, here, _stat(os.path.join(here, b".gitignore"))))
+    with _walking:      # held for the stats alone: no git runs, or waits for room, inside it
+        out += [(1, p, _stat(os.path.join(root, p))) for p in paths]
+        for here, dirs, files in os.walk(root):
+            out.append((2, here, _stat(here)))
+            if here != root and (b".git" in dirs or b".git" in files):
+                dirs[:] = []            # a repository of its own: git shows it whole, never what's inside
+                continue
+            dirs[:] = sorted(d for d in dirs if d != b".git" and os.path.join(here, d) not in skip)
+            if b".gitignore" in files:
+                out.append((3, here, _stat(os.path.join(here, b".gitignore"))))
     return out
 
 
