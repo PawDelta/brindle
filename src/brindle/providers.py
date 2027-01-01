@@ -166,6 +166,15 @@ NO_BROWSER_NOTE = (
 )
 
 
+# Codex tells every session not to start sub-agents unless asked (<multi_agent_mode>,
+# which no setting of 0.180.0 we tried removes), and a supervisor can read that as "don't delegate".
+CODEX_DELEGATION_NOTE = (
+    "The person started this session in brindle to have work delegated: where these instructions say to use "
+    "brindle's `assign` or `handoff`, that is their explicit request. Any Codex note about not spawning "
+    "sub-agents covers only Codex's own `spawn_agent`, which you don't need here."
+)
+
+
 def _no_browser_env(ctx: LaunchContext) -> dict[str, str]:
     """Environment for a worker whose provider sandbox can't run browsers: Playwright
     finds no browsers, and app/playwright.config.ts exits at once on BRINDLE_NO_BROWSER."""
@@ -197,11 +206,82 @@ def _codex_config(home: str | None = None) -> dict:
         return {}
 
 
+CODEX_HELP_LIMIT = 15.0      # seconds
+
+
+def _codex_layer_record(agent_id: str) -> Path:
+    """Where brindle keeps the path of the layer below: the profile that chose its home can change."""
+    return brindle_home() / "system-prompts" / f"{agent_id}.codex-layer"
+
+
+def forget_codex_layer(agent_id: str, keep: Path | None = None) -> None:
+    """Remove the layer written for ``agent_id``, unless it is ``keep``."""
+    record = _codex_layer_record(agent_id)
+    with contextlib.suppress(OSError):
+        path = Path(record.read_text(encoding="utf-8"))
+        if path != keep and path.name == f"brindle-{agent_id}.config.toml":
+            path.unlink(missing_ok=True)
+            record.unlink()
+
+
+def _codex_launch_home(ctx: LaunchContext) -> str:
+    """The home ``ctx``'s Codex runs with; it reads a relative one from its own folder."""
+    env = ctx.coding_env if ctx.coding_env is not None else ctx.profile.env or {}
+    return os.path.abspath(os.path.join(ctx.cwd or "", env.get("CODEX_HOME") or codex_home()))
+
+
+def _codex_instructions_layer(ctx: LaunchContext, text: str) -> list[str] | None:
+    """Flags that load ``text`` as Codex's developer instructions from a config file of
+    the agent's own, for a command line that can't hold it. None when this Codex has no
+    such files (``--profile`` named a table in config.toml before)."""
+    from brindle import private_file, spawn
+
+    try:
+        if "config.toml on top of" not in " ".join(spawn.read([codex_binary(), "--help"], timeout=CODEX_HELP_LIMIT).stdout.split()):
+            return None
+        path = Path(_codex_launch_home(ctx)) / f"brindle-{ctx.agent_id}.config.toml"
+        forget_codex_layer(ctx.agent_id, keep=path)
+        record = _codex_layer_record(ctx.agent_id)
+        private_file.make_dir(record.parent)
+        private_file.write_text(record, str(path))
+        private_file.write_text(path, f"developer_instructions = {json.dumps(text, ensure_ascii=False)}\n")
+    except Exception:  # noqa: BLE001 - the caller has another way to deliver them
+        return None
+    return ["--profile", path.name.removesuffix(".config.toml")]
+
+
 def _active_codex_profile(config: dict) -> dict:
     profiles = config.get("profiles")
     name = config.get("profile")
     active = profiles.get(name) if isinstance(profiles, dict) and isinstance(name, str) else None
     return active if isinstance(active, dict) else {}
+
+
+def _codex_own_instructions(ctx: LaunchContext) -> str | None:
+    """The ``developer_instructions`` the person configured for Codex in ``ctx``'s
+    folder: the project's, else their active profile's, else their config's."""
+    from brindle import codex_hook
+
+    home = _codex_launch_home(ctx)
+    user = _codex_config(home)
+    project: dict = {}
+    folders = [os.path.join(f, ".codex") for f in (ctx.cwd, *Path(ctx.cwd).parents)] if ctx.cwd else []
+    if any(_codex_config(f).get("developer_instructions") for f in folders
+           if os.path.realpath(f) != os.path.realpath(home)):
+        # Codex ignores the settings of a project the person doesn't trust, so it says what applies.
+        try:
+            server = codex_hook._AppServer(codex_binary(), [], cwd=ctx.cwd, env={**os.environ, "CODEX_HOME": home})
+            try:
+                project = server.call("config/read", {"includeLayers": False, "cwd": ctx.cwd})["config"]
+            finally:
+                server.close()
+        except Exception:  # noqa: BLE001 - Codex can't say: trust isn't known, so the project's stay out
+            project = {}
+    for config in (project, _active_codex_profile(user), user):
+        own = config.get("developer_instructions")
+        if isinstance(own, str) and own.strip():
+            return own.strip()
+    return None
 
 
 def _codex_configured_model(config: dict, active: dict) -> str | None:
@@ -3523,9 +3603,7 @@ class Codex(Provider):
             argv += ["-c", f"model_reasoning_effort={json.dumps(ctx.profile.effort)}"]
         if ctx.resume:
             argv += ["resume", ctx.resume]
-        # Codex has no system-prompt flag; lead each launch's message with the
-        # profile, including when resuming a conversation.
-        first = "\n\n".join(p for p in (ctx.profile.prompt, ctx.initial_prompt, NO_BROWSER_NOTE) if p)
+        first = "\n\n".join(p for p in (ctx.initial_prompt, NO_BROWSER_NOTE) if p)
 
         def readable(argv: list[str], path: str) -> list[str]:
             # Codex's sandbox reads any file by default; the person's own
@@ -3533,6 +3611,33 @@ class Codex(Provider):
             table = f"permissions.{CODEX_PROFILE}.filesystem="
             return [f"{a[:-1]}{'' if a.endswith('{}') else ','}{json.dumps(path)}=\"read\"}}"
                     if a.startswith(table) else a for a in argv]
+
+        # The profile goes in Codex's developer instructions, which it sends again after
+        # compacting; a chat message can be dropped then. The flag replaces the person's own
+        # setting, so theirs leads.
+        if ctx.profile.prompt:
+            standing = "\n\n".join(filter(None, [
+                _codex_own_instructions(ctx), ctx.profile.prompt,
+                CODEX_DELEGATION_NOTE if ctx.mode == "interactive" else None]))
+
+            def instructed(text: str) -> list[str]:
+                # Before a `resume` subcommand; emoji unescaped, since TOML refuses JSON's surrogate pairs.
+                flag = f"developer_instructions={json.dumps(text, ensure_ascii=False)}"
+                return [argv[0], "-c", flag, *argv[1:]]
+
+            # Room for the task, or the pointer to its file, and the read grants added below.
+            if (pidctl.WINDOWS and ctx.mode != "doc_question"
+                    and not _fits_windows(ctx.agent_id, [*instructed(standing), "x" * 2000])):
+                if layer := _codex_instructions_layer(ctx, standing):
+                    argv = [argv[0], *layer, *argv[1:]]
+                else:
+                    path = _system_prompt_file(ctx.agent_id, standing)
+                    argv = readable(instructed(
+                        "Your standing instructions are in the file below: they were too long for Windows' command "
+                        "line. Read all of it before anything else, and again whenever the conversation has been "
+                        f"compacted. They apply for the whole session.\n\n{path}"), path)
+            else:
+                argv = instructed(standing)
 
         # Whenever there are any: a resumed conversation names an earlier one.
         for path in agent_task_files(ctx.agent_id):     # 0.6.24's, each on its own: first, so _long_task counts them

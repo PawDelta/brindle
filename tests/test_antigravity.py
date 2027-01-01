@@ -112,6 +112,32 @@ def test_queued_messages_arrive_as_a_new_turn(db, ws, monkeypatch):
     assert db.pending_count("g1") == 1   # typed in by the flush, as a new turn
 
 
+def test_antigravity_tool_supervisor_instructions_return_after_a_compaction(db, ws, tmp_path):
+    """agy's summary replaces the warm-up that carried them, and it has no compaction hook."""
+    add_agent(db, ws, mode="interactive", profile="supervisor")
+    log = tmp_path / "transcript.jsonl"
+    db.update_agent("g1", transcript_path=str(log), session_ref="c1")
+    steps = []
+
+    def before_model_call(*new):
+        steps.extend({"step_index": len(steps) + i, "type": kind, "content": text} for i, (kind, text) in enumerate(new))
+        log.write_text("".join(json.dumps(s) + "\n" for s in steps), encoding="utf-8")
+        out = antigravity.handle_hook(db, "g1", "agy-pre-invocation", {"invocationNum": 1, "conversationId": "c1"})
+        return out and out["injectSteps"][0]["systemMessage"]["systemMessage"]
+
+    warmup = ("USER_INPUT", f"<USER_REQUEST>\nbrindle delivered this message: {antigravity.warmup('You are a supervisor.')}\n</USER_REQUEST>")
+    assert before_model_call(warmup) is None
+    assert before_model_call(("CHECKPOINT", "a summary"))
+    again = before_model_call(("PLANNER_RESPONSE", "on it"))     # the first never reached the conversation
+    assert "You are a supervisor agent running under brindle" in again
+    injected = f"<SYSTEM_MESSAGE>\nThe following system message was injected by a PreInvocation hook:\n{again}"
+    assert before_model_call(("SYSTEM_MESSAGE", injected), ("PLANNER_RESPONSE", "on it")) is None     # once it has
+    assert before_model_call(("CHECKPOINT", "a second summary"))
+    quoted = f"Why did you say {antigravity.REINSTRUCTED!r} and {antigravity.WARMUP_END!r}?"
+    assert before_model_call(("USER_INPUT", f"<USER_REQUEST>\n{quoted}\n</USER_REQUEST>"), ("SYSTEM_MESSAGE", quoted))
+    assert before_model_call(("CHECKPOINT", "a third"), warmup) is None     # resumed: the warm-up just carried them
+
+
 def test_agy_unreported_reminder_is_new_turn(db, ws, monkeypatch):
     # A turn agy's Stop hook continues has no MCP tools: the reminder must be typed in.
     flushed = []

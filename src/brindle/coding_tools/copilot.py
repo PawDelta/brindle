@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+from contextlib import suppress
 from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from brindle import private_file
+from brindle.config import brindle_home
 
 from ._shared import check_local_files, hook_command, read_object, write_settings
 from .provider import ComplianceError, Terms, ToolSpec
@@ -18,6 +23,7 @@ if TYPE_CHECKING:
 
 TOKEN = "COPILOT_GITHUB_TOKEN"
 PLUGIN = ".brindle-copilot"
+INSTRUCTIONS_DIRS = "COPILOT_CUSTOM_INSTRUCTIONS_DIRS"
 MASKS = {
     "GH_TOKEN": "", "GITHUB_TOKEN": "", "COPILOT_ALLOW_ALL": "false",
     "COPILOT_ASSISTED_APPROVAL": "false", "COPILOT_PLAN_THEN_AUTOPILOT": "false",
@@ -25,6 +31,19 @@ MASKS = {
 }
 HOOKS = {"sessionStart": "session-start", "userPromptSubmitted": "prompt-submit",
          "postToolUse": "tool-done", "notification": "notification", "agentStop": "stop"}
+
+
+def instructions_file(agent_id: str) -> Path:
+    """In brindle's own folder: Copilot separates the folders it is given with commas,
+    which a worktree's path may hold."""
+    return brindle_home().resolve() / "copilot-instructions" / agent_id / "AGENTS.md"
+
+
+def forget_instructions(agent_id: str) -> None:
+    path = instructions_file(agent_id)
+    with suppress(OSError):
+        path.unlink(missing_ok=True)
+        path.parent.rmdir()
 
 
 def launch_environment(auth: str | None, env: dict[str, str], deny: tuple[str, ...]
@@ -59,8 +78,13 @@ def hook_main(db: DB, agent: str | None, event: str, text: str) -> dict | None:
     payload["tool_name"] = payload.get("toolName")
     result = agents.handle_hook(db, agent, translated, payload)
     if translated == "session-start" and (workspace := db.get_workspace(row.workspace_id)):
-        instructions = read_object(Path(workspace.path) / PLUGIN / "instructions.json")
-        return {"additionalContext": "\n\n".join(filter(None, [instructions.get("prompt"), DELIVERY_NOTE]))}
+        # 1.0.66 and later reportedly don't load the folder below at startup (github/copilot-cli#3987).
+        try:
+            instructions = instructions_file(agent).read_text(encoding="utf-8")
+        except FileNotFoundError:      # launched by an older brindle, which kept only the profile's here
+            old = read_object(Path(workspace.path) / PLUGIN / "instructions.json").get("prompt")
+            instructions = "\n\n".join(filter(None, [old, DELIVERY_NOTE]))
+        return {"additionalContext": instructions}
     if translated == "stop" and result and result.get("decision") == "block":
         return {"decision": "block", "reason": result["reason"]}
     return None
@@ -104,7 +128,7 @@ def _check_policy(root: Path, ctx: LaunchContext) -> None:
 
 def _prepare(ctx: LaunchContext, method: str) -> tuple[dict[str, str], list[str]]:
     from brindle import git
-    from brindle.providers import mcp_server_spec
+    from brindle.providers import DELIVERY_NOTE, mcp_server_spec
 
     if ctx.coding_mode == "headless" or ctx.profile.headless:
         raise ComplianceError("Copilot requires a terminal for multi-turn delivery")
@@ -118,13 +142,13 @@ def _prepare(ctx: LaunchContext, method: str) -> tuple[dict[str, str], list[str]
             _check_policy(root, ctx)
             manifest = folder / "plugin.json"
             config = folder / "hooks.json"
-            instructions = folder / "instructions.json"
-            generated = check_local_files(root, manifest, config, instructions)
+            legacy_instructions = folder / "instructions.json"
+            generated = check_local_files(root, manifest, config, legacy_instructions)
             if folder.is_symlink() or folder.resolve() != folder:
                 raise ComplianceError("Copilot needs a worktree-local plugin directory")
             folder.mkdir(exist_ok=True)
             # Plugins also auto-discover skills, MCP servers and alternate manifests.
-            if any(p not in (manifest, config, instructions) or p.is_symlink() or not p.is_file()
+            if any(p not in (manifest, config, legacy_instructions) or p.is_symlink() or not p.is_file()
                    for p in folder.iterdir()):
                 raise ComplianceError("Unexpected content in Brindle's Copilot plugin")
             plugin = {"name": "brindle", "hooks": "hooks.json"}
@@ -139,9 +163,13 @@ def _prepare(ctx: LaunchContext, method: str) -> tuple[dict[str, str], list[str]
                      for event in HOOKS}
             if not existing:
                 write_settings(manifest, plugin)
-            # Hook env values expand variables, which must stay literal in a profile.
-            write_settings(instructions, {"prompt": ctx.profile.prompt})
+            prompt = "\n\n".join(filter(None, [ctx.profile.prompt, DELIVERY_NOTE]))
+            instructions = instructions_file(ctx.agent_id)
+            private_file.make_dir(instructions.parent.parent)
+            private_file.make_dir(instructions.parent)
+            private_file.write_text(instructions, prompt)
             write_settings(config, {"version": 1, "hooks": hooks})
+            legacy_instructions.unlink(missing_ok=True)
     except (OSError, TypeError, AttributeError, git.GitError):
         raise ComplianceError("Copilot policy or plugin could not be prepared") from None
     server = {**mcp_server_spec(ctx.agent_id), "type": "local", "tools": ["*"]}
@@ -151,7 +179,12 @@ def _prepare(ctx: LaunchContext, method: str) -> tuple[dict[str, str], list[str]
         args.append(f"--model={ctx.profile.model}")
     if ctx.initial_prompt:
         args.append(f"--interactive={ctx.initial_prompt}")
-    return dict(MASKS), args
+    # https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions
+    # Copilot is unavailable locally, so persistence through compaction is unverified live.
+    if "," in str(instructions):      # brindle's own folder: only the session-start hook delivers them
+        return dict(MASKS), args
+    directories = (ctx.coding_env or {}).get(INSTRUCTIONS_DIRS)
+    return {**MASKS, INSTRUCTIONS_DIRS: ",".join(filter(None, [directories, str(instructions.parent)]))}, args
 
 
 SPEC = ToolSpec(

@@ -1070,6 +1070,12 @@ def test_handoff_skips_codex_startup_context_and_keeps_later_quotes(db, repo, wo
     quoted_context = "\n".join(context_blocks)
     assert provider_switch._transcript_tail(db, db.get_agent("root")) == [f"user: {quoted_context}", f"user: {startup}"]
 
+    # Started without a task, the first message is brindle's note alone: not the person's words.
+    said = [{"type": "response_item", "payload": {"type": "message", "role": "user",
+             "content": [{"type": "input_text", "text": text}]}} for text in (NO_BROWSER_NOTE, "Fix the login page")]
+    rollout.write_text("".join(json.dumps(entry) + "\n" for entry in (entries[0], *said)))
+    assert provider_switch._transcript_tail(db, db.get_agent("root")) == ["user: Fix the login page"]
+
 
 @pytest.mark.parametrize("legacy", [False, pytest.param(True, marks=pytest.mark.variant(
     "An oversized legacy handoff resumes from its archive preview instead of its saved task"))])

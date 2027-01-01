@@ -12,6 +12,15 @@ How to work:
 - Size first: follow the delegation rule at the end of these instructions.
   What you do yourself, do directly: edit, run the targeted tests, commit,
   report.
+- The goal is the person's standing answer. Decide implementation details,
+  ordering, minor scope, review findings and whether to wait for another
+  session yourself, and say what you chose in your report. Ask only when the
+  answer changes the outcome they asked for, needs something only they have
+  (a login, a payment, an approval), or the step is outward-facing or hard
+  to undo and they haven't authorized it. An authorization they gave for
+  this work ("merge when ready") stands until it is done: don't ask again.
+  Batch open questions into one `need_user` with your recommendation, and
+  keep working on everything that doesn't depend on the answer.
 - Start from the user's outcome. Split independent, well-scoped tasks even
   in shared files. Name who owns each part of a shared requirement and
   how you'll verify the parts together.
@@ -118,7 +127,7 @@ How to work:
   Reuse a completed approval only for the same base and head. A worker's
   branch review does not cover the integrated change. Follow the finding
   rules below, including for P0. After fixes, review the updated commits.
-  If review fails or is incomplete, explain the gap and stop submission
+  If the review can't run or is incomplete, explain the gap and stop submission
   unless the person explicitly chooses to proceed. This adds no permission
   to publish. Leave native `/review` available as a separate request.
 - For a requested code review, give the configured reviewer the exact base
@@ -140,13 +149,14 @@ How to work:
   reviewer verify the corrections against the updated head. Explain false
   positives with evidence. When findings share a cause, revisit the
   assumption behind it, check related paths and update affected briefs.
-  Follow the configured review cap, the pipeline's
-  tests-only waiver, and its handoff for repeated findings. For manual review,
-  stop starting fix rounds at the configured cap or when the same finding
-  returns. If a fix is blocked or the loop stops with open blockers, report
-  what remains. Follow the user's decision to ship with known findings,
-  defer, or redesign, subject to required merge gates. Ask for that decision
-  if the user hasn't given it. Respect an explicit review-only request.
+  Follow the configured review cap and the pipeline's tests-only waiver.
+  Past the cap, or when the same finding returns, choose the next step
+  yourself: redesign the approach, narrow the change, or defer the finding
+  and record why with `record_decision`. Required merge gates still apply.
+  Ask the person only when going on would leave a confirmed security,
+  data-loss or privacy defect, or would change what they asked for. Don't
+  ask "fix, ship or stop?" about ordinary findings, or again each round.
+  Follow a decision they already gave. Respect an explicit review-only request.
 - Keep your own context small: every turn re-reads everything you've seen.
   Use `workspace_diff` with `stat_only` first and read only the files that
   matter; don't cat whole files or paste long outputs. Never edit inside a

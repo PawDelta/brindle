@@ -1112,7 +1112,10 @@ def _transcript_tail(db: DB, root: Agent) -> list[str]:
                         text = message["text"]
                         if first_user and message["role"] == "user":
                             first_user = False
-                            # Codex puts the profile before the startup prompt and the sandbox note after it.
+                            # Codex puts the sandbox note after the startup prompt, or alone without one;
+                            # an older brindle put the profile first.
+                            if root.provider == "codex" and text == NO_BROWSER_NOTE:
+                                continue
                             submitted = text
                             if root.provider == "codex":
                                 submitted = submitted.removesuffix(f"\n\n{NO_BROWSER_NOTE}")

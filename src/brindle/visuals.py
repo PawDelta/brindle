@@ -482,20 +482,27 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
             raise ServiceError("invalid", "question_ref requires a choice visual", 400)
         binding = None
         if question_ref is not None:
-            binding = autopilot.inbox_question(db, root.id, asked_only=True)
-            if (binding is None or question_ref != f"{root.id}:{binding[0]}"
+            binding = autopilot.linked_question(db, root.id, question_ref)
+            if (binding is None
                     or (binding[1] is not None and not supervisor and caller.id != binding[1])):
                 raise ServiceError("conflict", "that question is no longer available to link to this visual", 409)
+            if c.execute("SELECT 1 FROM (" + _WITH_INBOX_QUESTION + " WHERE v.root_id=? AND v.answer IS NOT NULL"
+                         " AND json_extract(v.answer, '$.delivered') IS NULL"
+                         " AND b.occurrence IN (SELECT value FROM json_each(?)))",
+                         (root.id, json.dumps(autopilot.question_occurrences(db, root.id, binding[0])))).fetchone():
+                # Asking again now (rolled back here) would outlive the answer being delivered.
+                raise ServiceError("conflict", "the person just answered that question; their answer is on its way", 409)
         elif is_choice and same:
             binding = inbox_question_binding(db, _decode(row))
         if is_choice and visual_id is None:
             # Only a decision still waiting for a response can stand in for a repeated publish.
-            occurrence = binding[0] if binding else ""
+            occurrences = autopilot.question_occurrences(db, root.id, binding[0]) if binding else [""]
             candidates = c.execute(
                 f"{_WITH_INBOX_QUESTION} WHERE v.root_id=? AND v.kind='visual' AND v.by_agent=? AND v.title=?"
                 " AND v.answer IS NULL AND v.dismissed_rev < v.rev"
-                " AND v.question=? AND v.options IS ? AND v.choices IS ? AND COALESCE(b.occurrence, '')=?"
-                " ORDER BY v.created_at DESC, v.id", (root.id, caller.id, title, question, opts, groups, occurrence),
+                " AND v.question=? AND v.options IS ? AND v.choices IS ? AND COALESCE(b.occurrence, '')"
+                " IN (SELECT value FROM json_each(?)) ORDER BY v.created_at DESC, v.id",
+                (root.id, caller.id, title, question, opts, groups, json.dumps(occurrences)),
             )
             for existing in candidates:
                 try:
@@ -503,6 +510,9 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
                 except FileNotFoundError:
                     continue
                 if previous_page == data:
+                    if binding and existing["question_occurrence"] != binding[0]:
+                        _store_inbox_binding(db, existing["id"], existing["rev"], binding)
+                        existing = c.execute(_WITH_INBOX_QUESTION + " WHERE v.id=?", (existing["id"],)).fetchone()
                     return {**_decode(existing), "replayed": True}
         if grant is not None:
             grant(c)
@@ -677,6 +687,8 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
     record = json.dumps(data)
     binding = None
     with db.tx() as c:
+        # Read with the claim: a repeated publish can link this revision to its question asked again.
+        v = get(db, v["id"])
         cur = c.execute("UPDATE visuals SET answer=?, read_rev=MAX(read_rev, rev) "
                         "WHERE id=? AND rev=? AND answer IS NULL", (record, v["id"], rev))
         claimed = cur.rowcount == 1
@@ -855,8 +867,9 @@ def dismiss_choice_revision(db: DB, visual: dict) -> list[str] | None:
     """In the caller's transaction, dismiss a choice and release its matching wait."""
     from brindle import autopilot
 
-    binding = inbox_question_binding(db, visual)
     root_id, vid, rev = visual["root_id"], visual["id"], visual["rev"]
+    # As it is now: a repeated publish can link this revision to its question asked again.
+    binding = inbox_question_binding(db, get(db, vid))
     cur = db.conn.execute("UPDATE visuals SET dismissed_rev=rev, read_rev=MAX(read_rev, rev) "
                           "WHERE id=? AND rev=? AND answer IS NULL AND dismissed_rev < rev", (vid, rev))
     if not cur.rowcount:

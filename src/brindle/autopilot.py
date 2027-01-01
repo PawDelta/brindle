@@ -79,13 +79,15 @@ GUIDE = """
 You are this project's manager. Drive the goal to completion without waiting
 to be asked each step.
 
-- Size first, by the delegation rule. A request that rule has you do
-  yourself needs no goal: do it directly, run the targeted tests, and report.
-- The goal: as soon as you delegate work (before your first `assign` or
-  `handoff`), record a goal derived from the user's request with `set_goal`,
+- Size first, by the delegation rule. One small fix or a question needs no
+  goal: do it directly, run the targeted tests, and report.
+- The goal: before you start anything bigger (more than one requirement, any
+  delegated work, or more than one sitting, even when you do it all
+  yourself), record a goal derived from the user's request with `set_goal`,
   without asking: the request is the goal, and each requirement the user
   stated is a milestone, worded as the requirement itself ("view-only
   recipients can sign off"), not as the task ("update the sign-off code").
+  Keep them few, usually 1-4: never a milestone for a step of the work.
   Parts that depend on each other (server and app, a trigger and its
   handler, several repos) and are big enough for separate workers get a
   stubs-first design task, then parallel parts, plus one integration
@@ -112,6 +114,12 @@ to be asked each step.
 - Within a goal, the delegation rule decides which of a milestone's tasks you
   do yourself and which you `assign`. Pass `milestone` (the exact milestone
   title) on every `assign` or `handoff` so each worker is linked to its work.
+- Drive from the milestones, not from memory. Call `get_progress` and reread
+  the user's request before you choose the next piece of work after a merge, a
+  restart, a compacted conversation or a new request, and before you end a
+  turn with milestones unverified. If the milestones no longer cover what was
+  asked, fix them with `set_goal`. End each report with where the milestones
+  stand and what happens next, so the user never has to ask.
 - Work on the first unverified milestone. Split it into independent tasks and
   `assign` them to workers in parallel (at most {max_agents} at once). Give
   every task a `done_when` finish line the worker can verify itself. Pass
@@ -2037,6 +2045,8 @@ _ACTIVE_QUESTION = "inbox-active-question"
 # whether they include the whole answer) and whose session it was ("owner").
 # Cleared when the agent confirms the answer (need_user(answered=true)) or asks another question.
 _REPLIED_QUESTION = "inbox-replied-question"
+# The open question (_ACTIVE_QUESTION's value) its supervisor was already told to work beside.
+QUESTION_NUDGED = "question-nudged"
 
 
 def _question_scope(db: DB, root_id: str, question: str) -> str:
@@ -2065,6 +2075,47 @@ def _question_memory(db: DB, root_id: str, occurrence: str) -> dict:
 def _replied_question(db: DB, root_id: str) -> dict | None:
     value = db.mark(root_id, _REPLIED_QUESTION)
     return json.loads(value) if value else None
+
+
+def _question_place(db: DB, root_id: str) -> list:
+    """The goal and branch a question is about. Rewording the goal keeps it (set_goal)."""
+    ap, agent = db.get_autopilot(root_id), db.get_agent(root_id)
+    ws = db.get_workspace(agent.workspace_id) if agent else None
+    return [ap.offer_goal_at if ap else None, ws.branch if ws else None]
+
+
+def linked_question(db: DB, root_id: str, ref: str) -> tuple[str, str | None] | None:
+    """The binding (inbox_question) of question ``ref``, asked again if only the
+    person's typing closed it. ``user_spoke`` takes whatever they type as their
+    reply, but "visualize please" is no answer: the agent showing them that same
+    question says so. The question keeps the references it had before (``refs``),
+    the only ones its agent knows. None once it was answered, dismissed or replaced,
+    under another goal or branch, or while something else (a usage pause, brindle's own block)
+    holds the session: asking again would undo that."""
+    def named(occurrence: str, memory: dict) -> bool:
+        return ref in [f"{root_id}:{o}" for o in (occurrence, *memory.get("refs", ()))]
+
+    if current := inbox_question(db, root_id):
+        return (inbox_question(db, root_id, asked_only=True)
+                if named(current[0], _question_memory(db, root_id, current[0])) else None)
+    replied = _replied_question(db, root_id)
+    if not replied or not replied["question"] or not named(replied["occurrence"], replied["memory"]):
+        return None
+    from brindle.service.inbox import question_was_dismissed
+
+    ap, agent = db.get_autopilot(root_id), db.get_agent(root_id)
+    if (ap is None or agent is None or ap.state != "running" or replied.get("dismissed")
+            or question_was_dismissed(db, agent, replied["occurrence"])      # its Inbox card, after they typed
+            or replied["memory"].get("place") != _question_place(db, root_id)):
+        return None
+    memory = {**replied["memory"], "refs": [*replied["memory"].get("refs", ()), replied["occurrence"]]}
+    need_user(db, root_id, replied["question"], ask=True, asked_by=replied["asked_by"], memory=memory)
+    return inbox_question(db, root_id, asked_only=True)
+
+
+def question_occurrences(db: DB, root_id: str, occurrence: str) -> list[str]:
+    """``occurrence`` of the open question, and those it had before it was asked again."""
+    return [occurrence, *_question_memory(db, root_id, occurrence).get("refs", ())]
 
 
 def asked_again(db: DB, root_id: str, occurrence: str) -> str | None:
@@ -2149,7 +2200,8 @@ def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_b
                 c.execute("INSERT INTO inbox_occurrences (source, generation) VALUES (?, 1) "
                           "ON CONFLICT(source) DO UPDATE SET generation=generation+1", (f"question:{root_id}",))
                 occurrence = inbox_question(db, root_id)
-            DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([occurrence[0], scope, memory or {}]))
+            kept = {**(memory or {}), "place": _question_place(db, root_id)}
+            DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([occurrence[0], scope, kept]))
             DB.set_mark_tx(c, root_id, _REPLIED_QUESTION, None)
             db.remember_inbox_question_time(root_id)
         bus.publish_agent(db, "autopilot.need_user", root_id, question=note, ask=ask)
@@ -2381,15 +2433,20 @@ def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
 
 def settle_question(db: DB, root_id: str, occurrence: str, *, dismissed: bool = False,
                     asked_by: str | None = None, answer: str | None = None, complete: bool = False) -> None:
-    """Release only the block the person answered or dismissed, keeping their ``answer``."""
+    """Release only the block the person answered or dismissed, keeping their ``answer``.
+    No older visual of the question can still be answered: a session has one open
+    choice visual at a time (visual_offers.authorize)."""
     with (nullcontext() if db.conn.in_transaction else db.tx()):
         question = inbox_question(db, root_id)
         if question == (occurrence, asked_by):
             _remember_answer(db, root_id, db.get_autopilot(root_id).question, answer,
                              _question_memory(db, root_id, occurrence), complete=complete)
             _release_answered_question(db, root_id, dismissed=dismissed)
-        elif (question is None and answer is not None and (replied := _replied_question(db, root_id))
+        elif (question is None and (replied := _replied_question(db, root_id))
               and (replied["occurrence"], replied["asked_by"]) == (occurrence, asked_by or root_id)):
+            if answer is None:      # dismissed after they typed: what they typed stays, for ``answered``
+                DB.set_mark_tx(db.conn, root_id, _REPLIED_QUESTION, json.dumps({**replied, "dismissed": True}))
+                return
             # A native supervisor's runner took the delivered answer in, as chat, before this.
             from brindle import signin_pause
 
@@ -2420,7 +2477,8 @@ def user_spoke(db: DB, agent: Agent, words: str | None = None, *, complete: bool
         if ap and ap.state in ("blocked", "stalled"):
             if held(ap):
                 if question := inbox_question(db, agent.id, asked_only=True):
-                    memory = _question_memory(db, agent.id, question[0])
+                    # One asked by an older brindle has no place: it was open until now, so it's this one.
+                    memory = {"place": _question_place(db, agent.id), **_question_memory(db, agent.id, question[0])}
                     asked, whole = knowledge.kept_text(ap.question or "")
                     DB.set_mark_tx(db.conn, agent.id, _REPLIED_QUESTION, json.dumps(
                         {"occurrence": question[0], "question": asked, "asked_by": question[1] or agent.id,
@@ -4708,7 +4766,7 @@ def on_stop(db: DB, agent: Agent, payload: dict) -> dict | None:
             reason = (f"{QUESTION_REMINDER_HEAD}: {ap.question}. "
                       "When they have answered, call need_user(answered=true).")
             return {"decision": "block", "reason": reason}
-        return None
+        return _work_beside_question(db, agent, ap)
     elif ap.state != "running":
         # An open need_user question included (#209): reminding the supervisor
         # of it re-armed on anything that woke the chat, a nudge every ~2 s.
@@ -4730,14 +4788,7 @@ def on_stop(db: DB, agent: Agent, payload: dict) -> dict | None:
     if checking(ap):
         return None  # the check's result arrives as a message and wakes it up
     working, stalled = split_workers(db, agent.id, screen=True)
-    from brindle import permission_routing
-
-    # A worker waiting on plan approval waits on the supervisor, and one held on
-    # a permission ask the person must answer waits on them: neither sends a
-    # result that would wake the supervisor, so it can't stop for them (see nudge).
-    if any(agents.runs_process(a) for a in working
-            if getattr(a, "plan_state", None) != "proposed"
-            and permission_routing.waits_on_person(db, a) is None):
+    if _will_report(db, working):
         return None  # their results arrive as messages and wake it up
     from brindle import tasks
 
@@ -4760,6 +4811,39 @@ def on_stop(db: DB, agent: Agent, payload: dict) -> dict | None:
     if not claim_nudge(db, ap, time.time()):
         return None
     return {"decision": "block", "reason": nudge(db, ap, cfg, working, stalled)}
+
+
+def _will_report(db: DB, working: list[Agent]) -> bool:
+    """Whether one of these workers sends a result that wakes the supervisor. One
+    waiting on plan approval waits on the supervisor, and one held on a permission
+    ask the person must answer waits on them: it can't stop for those (see nudge)."""
+    from brindle import agents, permission_routing
+
+    return any(agents.runs_process(a) for a in working
+               if getattr(a, "plan_state", None) != "proposed"
+               and permission_routing.waits_on_person(db, a) is None)
+
+
+def _work_beside_question(db: DB, agent: Agent, ap: Autopilot) -> dict | None:
+    """An open question holds only the work that depends on it (need_user), so
+    a supervisor stopping on one is sent back once per question while a milestone
+    is still open and nothing running will wake it. Which milestone the question
+    is about is the supervisor's to say. Once only: a reminder at every stop of a
+    waiting chat never ended (#209)."""
+    asked = db.mark(agent.id, _ACTIVE_QUESTION) or ap.question
+    if (db.mark(agent.id, QUESTION_NUDGED) == asked or ap.external_wait or checking(ap)
+            or all(m.status == "passed" for m in db.milestones(agent.id))):
+        return None
+    from brindle import fair_share, tasks
+
+    working, _ = split_workers(db, agent.id, screen=True)
+    if _will_report(db, working) or any(fair_share._runnable(db, t) for t in tasks.waiting_for_room(db, agent.id)):
+        return None
+    db.set_mark(agent.id, QUESTION_NUDGED, asked)
+    return {"decision": "block", "reason": (
+        f"[brindle autopilot] Your question to the user is open, but it holds only the work that depends on it.\n"
+        f"{progress(db, agent.id)}\n\nCarry on with every milestone that doesn't need the answer. "
+        "If they all do, stop: you won't be reminded of this again.")}
 
 
 def nudge(db: DB, ap: Autopilot, cfg: RepoConfig,

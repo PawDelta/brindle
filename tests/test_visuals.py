@@ -438,6 +438,115 @@ def test_open_choice_visual_is_the_one_place_to_answer_its_sessions_question(db,
     assert "question" not in kinds()
 
 
+def test_question_ref_still_links_after_the_person_asks_to_see_the_question(db, session):
+    """Typing "visualize please" closed the open question as if it answered it, so showing it was refused."""
+    from brindle import autopilot
+
+    ws, boss, _ = session
+    db.add_autopilot(boss.id)
+    ref = autopilot.need_user(db, boss.id, "Which flow?", ask=True)
+    occurrence, scope, _ = json.loads(db.mark(boss.id, autopilot._ACTIVE_QUESTION))
+    db.set_mark(boss.id, autopilot._ACTIVE_QUESTION, json.dumps([occurrence, scope, {}]))    # open since before an update
+    autopilot.user_spoke(db, boss, "visualize please", complete=True)
+
+    v = visuals.publish(db, boss, "Release flow", "<p>flow</p>", "Which flow?", OPTIONS, question_ref=ref,
+                        asked="visualize please")
+
+    assert db.get_autopilot(boss.id).question == "Which flow?"      # open again, in the visual only
+    assert [i.kind for i in inbox.items(db, None, panes={}) if i.root_id == boss.id] == ["visual"]
+    # The agent only knows the first reference: for a repeat whose reply was lost, and after more typing.
+    for typed in ("make it bigger", "please"):
+        again = visuals.publish(db, boss, "Release flow", "<p>flow</p>", "Which flow?", OPTIONS, question_ref=ref,
+                                asked="visualize please")
+        assert (again["id"], again["rev"]) == (v["id"], 1)
+        assert [i.kind for i in inbox.items(db, None, panes={}) if i.root_id == boss.id] == ["visual"]
+        autopilot.user_spoke(db, boss, typed, complete=True)
+    visuals.publish(db, boss, "Release flow", "<p>bigger</p>", "Which flow?", OPTIONS, visual_id=v["id"], question_ref=ref)
+    visuals.answer(db, v["id"], 2, "A")
+    with pytest.raises(ServiceError, match="no longer available"):      # really answered: stays closed
+        visuals.publish(db, boss, "Release flow", "<p>again</p>", "Which flow?", OPTIONS, question_ref=ref,
+                        asked="visualize please")
+    ref = autopilot.need_user(db, boss.id, "Which flow?", ask=True)
+    with db.tx() as c:
+        c.execute("UPDATE workspaces SET branch='other' WHERE id=?", (boss.workspace_id,))
+    autopilot.user_spoke(db, boss, "do something else", complete=True)
+    with pytest.raises(ServiceError, match="no longer available"):      # asked about the other branch's work
+        visuals.publish(db, boss, "Release flow", "<p>again</p>", "Which flow?", OPTIONS, question_ref=ref,
+                        asked="visualize please")
+    with db.tx() as c:
+        c.execute("UPDATE workspaces SET branch=? WHERE id=?", (ws.branch, ws.id))
+    resets = time.time() + 3600
+    db.update_autopilot(boss.id, state="usage_paused", usage_resets_at=resets)
+    with pytest.raises(ServiceError, match="no longer available"):      # would end the pause without its resume
+        visuals.publish(db, boss, "Release flow", "<p>again</p>", "Which flow?", OPTIONS, question_ref=ref,
+                        asked="visualize please")
+    assert db.get_autopilot(boss.id).state == "usage_paused"
+    db.update_autopilot(boss.id, state="running", usage_resets_at=None)
+    autopilot.set_goal(db, boss.id, "Something else", [("Page", "false", None)], replace=True)
+    with pytest.raises(ServiceError, match="no longer available"):      # would block the new goal
+        visuals.publish(db, boss, "Release flow", "<p>again</p>", "Which flow?", OPTIONS, question_ref=ref,
+                        asked="visualize please")
+    ref = autopilot.need_user(db, boss.id, "Which flow?", ask=True)
+    v = visuals.publish(db, boss, "Release flow", "<p>last</p>", "Which flow?", OPTIONS, question_ref=ref)
+    autopilot.user_spoke(db, boss, "never mind", complete=True)
+    visuals.dismiss(db, v["id"], 1)
+    with pytest.raises(ServiceError, match="no longer available"):      # dismissed after typing: stays closed
+        visuals.publish(db, boss, "Release flow", "<p>last</p>", "Which flow?", OPTIONS, question_ref=ref)
+    ref = autopilot.need_user(db, boss.id, "Which flow?", ask=True)
+    card, = [i for i in inbox.items(db, None, panes={}) if i.root_id == boss.id]
+    autopilot.user_spoke(db, boss, "never mind", complete=True)
+    inbox.dismiss_item(db, card.model_dump())
+    with pytest.raises(ServiceError, match="no longer available"):      # nor by its Inbox card
+        visuals.publish(db, boss, "Release flow", "<p>last</p>", "Which flow?", OPTIONS, question_ref=ref)
+
+
+@pytest.mark.variant("a repeated publish between reading the visual and claiming its answer")
+def test_question_ref_answer_settles_a_question_asked_again_meanwhile(db, session, monkeypatch):
+    from brindle import autopilot
+
+    _, boss, _ = session
+    db.add_autopilot(boss.id)
+    ref = autopilot.need_user(db, boss.id, "Which flow?", ask=True)
+    shown = dict(title="Release flow", html="<p>flow</p>", question="Which flow?", options=OPTIONS, question_ref=ref,
+                 asked="visualize please")
+    v = visuals.publish(db, boss, **shown)
+    autopilot.user_spoke(db, boss, "visualize please", complete=True)
+    real = visuals._answer_attachments
+
+    def published_again(*args):
+        visuals.publish(db, boss, **shown)
+        return real(*args)
+
+    monkeypatch.setattr(visuals, "_answer_attachments", published_again)
+    visuals.answer(db, v["id"], 1, "A")
+
+    assert autopilot.inbox_question(db, boss.id) is None
+
+    # And one published while the answer is on its way to the agent.
+    shown["question_ref"] = autopilot.need_user(db, boss.id, "Which flow?", ask=True)
+    v = visuals.publish(db, boss, **shown)
+    autopilot.user_spoke(db, boss, "visualize please", complete=True)
+    send = agents.send_answer
+
+    def published_while_sending(*args, **kwargs):
+        with pytest.raises(ServiceError, match="on its way"):
+            visuals.publish(db, boss, **{**shown, "html": "<p>bigger</p>"}, visual_id=v["id"])
+        return send(*args, **kwargs)
+
+    monkeypatch.setattr(visuals, "_answer_attachments", real)
+    monkeypatch.setattr(agents, "send_answer", published_while_sending)
+    visuals.answer(db, v["id"], 1, "A")
+    assert autopilot.inbox_question(db, boss.id) is None and visuals.get(db, v["id"])["rev"] == 1
+
+    # And one published while they dismiss it.
+    shown["question_ref"] = autopilot.need_user(db, boss.id, "Which flow?", ask=True)
+    v = visuals.publish(db, boss, **shown)
+    autopilot.user_spoke(db, boss, "visualize please", complete=True)
+    monkeypatch.setattr(visuals, "_unlocked", lambda root_id: db.conn.in_transaction or visuals.publish(db, boss, **shown))
+    visuals.dismiss(db, v["id"], 1)
+    assert autopilot.inbox_question(db, boss.id) is None
+
+
 def test_answer_attachments_reach_receiver_and_kept_visual(db, session, client, tmp_path, monkeypatch):
     ws, boss, worker = session
     receiving = tmp_path / "receiving"

@@ -460,6 +460,8 @@ def test_need_user_blocks_until_they_reply(db, root, monkeypatch):
     initial = autopilot.on_stop(db, agent, {})
     assert initial and autopilot.NUDGE_HEAD in initial["reason"]
     autopilot.need_user(db, "boss", "Postgres or SQLite?", ask=True)
+    beside = autopilot.on_stop(db, agent, {})   # once: the other milestone may not need the answer
+    assert beside and autopilot.NUDGE_HEAD not in beside["reason"]
     assert autopilot.on_stop(db, agent, {}) is None
     assert "Postgres or SQLite?" in autopilot.progress(db, "boss")
     clock[0] = start + 3599.0
@@ -478,6 +480,48 @@ def test_need_user_blocks_until_they_reply(db, root, monkeypatch):
     resumed = autopilot.on_stop(db, agent, {})
     assert resumed and resumed["decision"] == "block"
     assert autopilot.NUDGE_HEAD in resumed["reason"]
+
+
+def test_open_question_holds_only_its_own_work(db, root, monkeypatch):
+    from brindle.db import Task
+
+    agent, ws = root
+    working = []
+    monkeypatch.setattr(autopilot, "split_workers", lambda *a, **k: (working, []))
+    monkeypatch.setattr(agents, "runs_process", lambda a: True)
+    autopilot.set_goal(db, "boss", "Ship", [("API", "false", None), ("UI", "false", None)])
+    autopilot.need_user(db, "boss", "Postgres or SQLite?", ask=True)
+    working.append(agent)
+    assert autopilot.on_stop(db, agent, {}) is None      # its worker's result wakes it
+    with monkeypatch.context() as held:                  # one held on a permission ask sends none
+        held.setattr("brindle.permission_routing.waits_on_person", lambda *a: "ask")
+        assert autopilot.on_stop(db, agent, {})["decision"] == "block"
+    autopilot.need_user(db, "boss", "Tabs or spaces?", ask=True)
+    working.clear()
+    db.add_task(Task("queued", ws.repo_root, None, "boss", ws.id, "developer", "next", "assign", 1,
+                     None, None, None, None, "pending", 1.0))
+    db.set_task_waiting("queued", "load", 1.0)
+    assert autopilot.on_stop(db, agent, {}) is None      # waits only for room: it starts, and wakes it
+    with monkeypatch.context() as consent:               # one queued until they consent doesn't
+        consent.setattr("brindle.tasks.held", lambda *a: True)
+        assert autopilot.on_stop(db, agent, {})["decision"] == "block"
+    autopilot.need_user(db, "boss", "Light or dark?", ask=True)
+    git.out(["branch", "unmerged"], ws.path)
+    db.add_task(Task("before", ws.repo_root, None, "boss", ws.id, "developer", "first", "assign", 1,
+                     "unmerged", None, None, None, "pending", 1.0))
+    db.update_task("queued", depends_on=json.dumps(["unmerged"]))
+    assert autopilot.on_stop(db, agent, {})["decision"] == "block"      # nor one behind work not merged yet
+    db.update_task("queued", state="cancelled")
+    assert db.get_autopilot("boss").state == "blocked"   # the question stays open
+    assert autopilot.on_stop(db, agent, {}) is None      # once per question
+    autopilot.need_user(db, "boss", "Blue or green?", ask=True)
+    assert autopilot.on_stop(db, agent, {})["decision"] == "block"
+    db.record_check(db.milestones("boss")[0].id, True, "")
+    autopilot.need_user(db, "boss", "Round or square?", ask=True)
+    assert autopilot.on_stop(db, agent, {})["decision"] == "block"      # it may not be about the one left
+    db.record_check(db.milestones("boss")[1].id, True, "")
+    autopilot.need_user(db, "boss", "Ship it?", ask=True)
+    assert autopilot.on_stop(db, agent, {}) is None      # no work left beside it
 
 
 @pytest.fixture

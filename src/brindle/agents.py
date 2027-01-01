@@ -3843,6 +3843,8 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                        and (is_alive(other) or (other.created_at, other.id) < (agent.created_at, agent.id))
                        for other in db.list_agents()):
                     raise AgentError("this coding CLI already has an active Brindle agent")
+            if provider.name == "codex":     # its CODEX_HOME, whichever layer sets it
+                context.coding_env = _effective_window_env(agent, ws, m)
             argv = provider.command(context)
             # Past Windows' command line, a shorter prompt that reads the history
             # back is preferred to the task file the command fell back on.
@@ -7539,8 +7541,13 @@ def forget_files(agent: Agent) -> None:
     """Files brindle keeps outside the DB for a removed agent."""
     from brindle.config import brindle_home
 
-    with suppress(OSError):      # Claude Code's system prompt on Windows (providers._system_prompt_file)
+    with suppress(OSError):      # Claude Code's or Codex's instructions on Windows (providers._system_prompt_file)
         (brindle_home() / "system-prompts" / f"{agent.id}.md").unlink()
+    providers.forget_codex_layer(agent.id)
+    if agent.provider == "copilot":
+        from brindle.coding_tools import copilot
+
+        copilot.forget_instructions(agent.id)
     providers.forget_tasks(agent.id)     # a task too long for Windows' command line
     if agent.provider == "opencode":
         from brindle import opencode
