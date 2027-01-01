@@ -1599,6 +1599,48 @@ def test_what_was_at_work_carries_on_after_a_pause_and_resume(
         assert says in opened["w1"] if says else agents.HEADLESS_CONTINUE not in opened["w1"]
 
 
+@pytest.mark.parametrize("provider, status, cut, queued, stopped_by_person, carries_on", [
+    ("claude", "processing", "pause", False, False, True),    # a supervisor's turn cut off: it sat idle for hours
+    ("claude", "processing", "crash", False, False, True),    # no pause was recorded: its status still says so
+    ("codex", "processing", "pause", False, False, True),     # came back as a new, empty chat
+    ("claude", "idle", "pause", False, False, False),
+    ("claude", "processing", "pause", True, False, False),    # a queued message starts its turn
+    ("claude", "processing", "pause", False, True, False),    # Esc, then closed: theirs to restart
+])
+def test_a_supervisor_cut_off_mid_turn_carries_on(db, root, monkeypatch, tmp_path, provider, status, cut, queued,
+                                                  stopped_by_person, carries_on):
+    monkeypatch.setattr(type(providers.get_provider(provider)), "can_resume", staticmethod(lambda ref: True))
+    monkeypatch.setattr(procs, "stop", lambda ids, *a, **kw: 0)
+    add(db, root, "boss", status=status)
+    last = ({"type": "text", "text": "[Request interrupted by user]"} if stopped_by_person
+            else {"type": "tool_result", "content": "done"})
+    transcript = tmp_path / "sess-boss.jsonl"
+    transcript.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": [last]}}) + "\n")
+    db.update_agent("boss", provider=provider, task="", transcript_path=str(transcript))
+    if queued:
+        db.enqueue("boss", "the person's next message", None)
+    launched = []
+
+    def launch(db_, a, ws, *, prompt, resume, **kw):
+        launched.append((resume, prompt))
+        db_.set_status(a.id, "idle")
+
+    def pause():
+        agents.pause(db, "boss", stop_procs=False, stop_local_models=False)
+
+    monkeypatch.setattr(agents, "_launch", launch)
+    if cut == "pause":
+        pause()
+        pause()     # again, as the app quits
+    agents.resume(db, "boss", settle=cut == "crash")
+    (ref, prompt), = launched
+    assert ref == "sess-boss" and bool(prompt) == carries_on
+    assert not prompt or agents._brindle_input(db, "boss", prompt)    # never taken for the person speaking
+    pause()     # idle this time
+    agents.resume(db, "boss")
+    assert launched[1] == ("sess-boss", None)     # told once
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="a pty (pty, termios, fcntl) holding a real tmux client: Windows has no pty")
 def test_a_resumed_chat_is_shown_with_its_conversation_and_sidebar(db, root, monkeypatch, tmp_path):
     status, chat_rows = "on", 39

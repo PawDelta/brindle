@@ -4036,6 +4036,14 @@ FIX_ROUND_NOTE = ("\n\nYour branch is in a fix round: fix what the last review o
                   "commit, and call report_result again.")
 LAST_REVIEW_NOTE = "\n\nThe last review said:\n"
 
+# A supervisor's, whose turn a pause or a crash cut off. Carries brindle's tag: nobody typed it.
+SUPERVISOR_CONTINUE = (
+    "[brindle] This session was restarted while you were in the middle of a turn. Nobody asked you "
+    "to stop. Look at what you were doing and carry on from there. Call read_messages for any "
+    "that arrived meanwhile."
+    + INTERRUPTED_CALLS
+)
+
 # The same, for an agent whose process was kept through the pause: it was not restarted.
 KEPT_CONTINUE = (
     "brindle paused while you were working and is running again; you were not restarted. "
@@ -4397,6 +4405,7 @@ def _record_pause(db: DB, root_id: str) -> Closing:
         # Its own SubagentStop hooks will never fire once its process stops.
         subagents_ended[a.id] = db.end_native_subagents(a.id)
         status = "done" if finished_reporting(a) else "paused"
+        _note_cut_off(db, a)
         db.set_status(a.id, status)
         if a.status != status:
             recorded[a.id] = (a.status, status)
@@ -4534,9 +4543,10 @@ def resume(db: DB, root_id: str, *, watch_pane: bool = True,
            prompts: dict[str, str] | None = None, on_chat_up=None) -> list[Agent]:
     """Bring a paused session back: the supervisor and its paused workers
     restart in their own workspaces. Claude Code picks up its previous
-    conversation (--resume); other CLIs restart on their original task. A
-    worker or reviewer is told to carry on (``_needs_a_turn``): resumed
-    conversations otherwise sit at their input box.
+    conversation (--resume), as does any CLI that can (Provider.can_resume);
+    the rest restart on their original task. A worker or reviewer is told to
+    carry on (``_needs_a_turn``), and so is a supervisor whose turn was cut
+    off (``_cut_off``): resumed conversations otherwise sit at their input box.
     With ``only``, just those agents (if paused) restart. ``prompts``: agent
     id -> the first prompt of a fresh session for it, instead of resuming its
     conversation (brindle.supervisor_state's restart).
@@ -4659,6 +4669,8 @@ def settle_panes(db: DB, agents: list[Agent], *, keep: bool = True) -> set[str]:
         # pane's: one whose pause was cut short before it recorded 'paused' keeps its busy
         # status, and its CLI never stopped all the same.
         db.set_mark(a.id, KEPT_UNSEEN, kept.get(a.id))
+        if status == "paused":
+            _note_cut_off(db, a)    # a crash: no pause recorded it
         if status != a.status:
             db.set_status(a.id, status)
             a.status = status
@@ -4896,15 +4908,20 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
                 db.set_status(a.id, "done")
                 return
         with timing.part("provider_prep_s"):
+            from brindle import provider_homes
+
             provider = get_provider(a.provider)
-            ref = a.session_ref if provider.name in ("claude", "antigravity", "opencode", "native") and a.session_ref else None
-            if ref and not _can_resume(provider, a, ref):
-                ref = None  # nothing was ever said in it: start that agent fresh
+            ref = a.session_ref or None
+            with provider_homes.using(a.provider, a.config_home):   # where its CLI kept the conversation
+                if ref and not _can_resume(provider, a, ref):
+                    ref = None  # nothing was ever said in it, or its CLI can't: start that agent fresh
             note = _fix_round_note(db, a)
             recovering_native = provider.name == "native" and db.mark(a.id, NATIVE_RECOVERY) is not None
             prompt = None if ref or recovering_native else _fresh_start_prompt(db, a, ws, provider, RESUME_NOTE + note)
             if ref and not recovering_native and _needs_a_turn(db, a):
                 prompt = HEADLESS_CONTINUE + note   # the same words, for any worker resumed at its input box
+            elif ref and not recovering_native and a.id == root_id and _cut_off(db, a):
+                prompt = SUPERVISOR_CONTINUE
             if prompts and a.id in prompts:
                 ref, prompt = None, prompts[a.id]   # a fresh session, seeded by the caller
         _gate_check()
@@ -4966,6 +4983,7 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
         with guard:
             resumed.append(a)
         if a.id == root_id:
+            db.set_mark(a.id, CUT_OFF, None)    # told, or started afresh
             # A verdict held for this resume (pipeline._send_back) while the chat was still
             # paused, past the look above. Once this look is over the chat is running, so
             # nothing more is held. Only a held one: a done row may be a verdict's on its way
@@ -5140,6 +5158,42 @@ def _needs_a_turn(db: DB, a: Agent) -> bool:
     supervisor."""
     return (a.mode in REPORTING_MODES and not finished_reporting(a)
             and not db.pending_count(a.id) and a.plan_state != "proposed")
+
+
+MID_TURN = ("processing", "waiting")    # waiting: at a permission prompt, which a restart takes away
+CUT_OFF = "cut-off-mid-turn"   # mark: this session's chat was stopped in the middle of a turn
+
+
+def _note_cut_off(db: DB, a: Agent) -> None:
+    """Record whether ``a``, about to be marked paused, is a session's chat
+    in the middle of a turn. One paused already keeps what its pause recorded."""
+    if a.parent_id is None and a.mode == "interactive" and a.status != "paused":
+        db.set_mark(a.id, CUT_OFF, "1" if a.status in MID_TURN else None)
+
+
+def _cut_off(db: DB, root: Agent) -> bool:
+    """Whether a session's chat was stopped in the middle of a turn (CUT_OFF),
+    so that resumed it must be told to carry on. Not when a queued message
+    starts its next turn, nor when the person had interrupted that turn
+    themselves: no Stop hook follows an interrupt, so the status alone can't
+    tell."""
+    return (db.mark(root.id, CUT_OFF) is not None and not db.pending_count(root.id)
+            and not _interrupted_by_person(root))
+
+
+def _interrupted_by_person(agent: Agent) -> bool:
+    """Whether ``agent``'s conversation ends at the person's own interrupt, as
+    Claude Code records one. False for a CLI whose record doesn't say."""
+    from brindle import supervisor_state
+
+    path = transcript_file(agent) if agent.provider == "claude" else None
+    for entry in reversed(supervisor_state._tail_entries(Path(path)) if path else []):
+        message = entry.get("message")
+        if entry.get("type") not in ("user", "assistant") or entry.get("isSidechain") or not isinstance(message, dict):
+            continue
+        return (entry["type"] == "user"
+                and supervisor_state._text_of(message.get("content")).lstrip().startswith("[Request interrupted by user"))
+    return False
 
 
 def _can_resume(provider, a: Agent, ref: str) -> bool:
