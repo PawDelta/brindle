@@ -29,6 +29,11 @@ textarea.brindle-typed {
   caret-color: var(--ink);
 }
 
+/* Styling a selection's colour drops its usual highlight. The light theme's own highlight wins over this one. */
+textarea.brindle-typed::selection {
+  background: color-mix(in srgb, var(--ink) 28%, transparent);
+}
+
 :root textarea.brindle-typed.brindle-typed::selection {
   color: transparent;
 }
