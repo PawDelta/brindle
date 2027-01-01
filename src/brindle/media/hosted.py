@@ -25,13 +25,12 @@ import re
 import time
 from collections.abc import Callable
 from contextlib import closing, contextmanager
-from datetime import datetime
 from hashlib import sha256
 from urllib.parse import SplitResult, parse_qs, quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from brindle import airgap, filelock, private_file
-from brindle.media import batch, drafts, files, queue, settings
+from brindle.media import drafts, files, queue, settings
 from brindle.media.adapters import handoff, parse_stamp
 from brindle.media.clock import Clock
 from brindle.media.sources import SourceError
@@ -359,16 +358,11 @@ def _close_withdrawn(store: MediaStore, row, clock: Clock, *, reopen: bool) -> N
                  "WHERE id = ?", (row["id"],))
     if reopen:
         now = clock.now()
-        plan = batch.draft_plan(store, row["draft_id"])
-        due = datetime.fromisoformat(row["due_at"])
-        planned_at = plan.get("at")
-        if due > now and (not planned_at or due > datetime.fromisoformat(planned_at)):
-            plan["at"] = row["due_at"]
         conn.execute(
             """UPDATE media_drafts SET state = 'awaiting_approval', revision = revision + 1,
                                       updated_at = ?, plan_json = ?
                WHERE id = ? AND revision = ? AND state IN ('scheduled', 'skipped')""",
-            (queue._stamp(now), json.dumps(plan) if plan else None, row["draft_id"], row["revision"]),
+            (queue._stamp(now), queue.plan_keeping_time(conn, row, now), row["draft_id"], row["revision"]),
         )
     else:
         queue._set_draft_state(conn, row["draft_id"], row["revision"], DraftState.SKIPPED,
