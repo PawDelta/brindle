@@ -25,8 +25,9 @@ export const Emoji = memo(function Emoji({ emoji, size = "1em", typed }: EmojiPr
 
   if (typed) {
     return (
-      <span className="brindle-emoji-typed" style={{ color: art ? "transparent" : undefined }}>
-        {emoji}{art && <img alt="" src={`data:image/svg+xml,${encodeURIComponent(art)}`} />}
+      <span className="brindle-emoji-typed">
+        {/* Hidden, not see-through: the Mac's web view can go on painting a transparent emoji. */}
+        <span style={{ visibility: art ? "hidden" : undefined }}>{emoji}</span>{art && <img alt="" src={`data:image/svg+xml,${encodeURIComponent(art)}`} />}
       </span>
     );
   }
