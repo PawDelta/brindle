@@ -16,6 +16,7 @@ import type { ChatMention, ChatNotice, ChatPostDTO } from "../../store/chat";
 import { ageOf } from "../Inbox/queue";
 import { ChatProse } from "./ChatProse";
 import { EmojiText } from "../../emoji/Emoji";
+import { EmojiTextarea } from "../../emoji/EmojiTextarea";
 import { chatBudgetLabel, chatBytesLeft, namesIn } from "./chatText";
 import { ExpandedKeys, isNewline } from "./FormatBar";
 import { hasFileNamesAsBody, MessageAttachments } from "./MessageAttachments";   // l2
@@ -202,7 +203,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
         if (busy || !text || !onEdit || remaining < 0) return;
         act(() => onEdit(text), () => setEditing(null));
       }}>
-        <textarea className={`${field} ${editExpanded ? "min-h-[min(170px,48vh)] max-h-[48vh] overflow-y-auto" : "min-h-16"}`}
+        <EmojiTextarea wrapperClass="grid" className={`${field} ${editExpanded ? "min-h-[min(170px,48vh)] max-h-[48vh] overflow-y-auto" : "min-h-16"}`}
           aria-label="Edit message" value={editing} ref={editField}
           onChange={(e) => setEditing(e.target.value)}
           onKeyDown={(e) => {

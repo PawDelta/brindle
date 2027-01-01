@@ -18,6 +18,18 @@ async function open(daemon: FakeDaemon, onWentOut: () => void = () => {}) {
   await act(async () => {});
 }
 
+it("asks for the range in this machine's time zone", async () => {
+  vi.stubEnv("TZ", "America/Los_Angeles");
+  const daemon = new FakeDaemon();
+  const client = daemon.client() as DaemonClient;
+  const asked = vi.spyOn(client, "mediaAnalytics");
+  render(<InsightsArea client={client} />);
+  await act(async () => {});
+  vi.unstubAllEnvs();
+
+  expect(asked.mock.calls[0][0].timeZone).toBe("America/Los_Angeles");
+});
+
 it("opens the sent list from the header", async () => {
   const daemon = new FakeDaemon();
   const onWentOut = vi.fn();

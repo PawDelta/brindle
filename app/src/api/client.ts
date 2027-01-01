@@ -4574,7 +4574,7 @@ export class DaemonClient {
     return this.get<MediaCustomerInsightsDTO>("/media/insights");
   }
 
-  mediaAnalytics(range: { from: string; to: string; platform?: string }) {
+  mediaAnalytics(range: { from: string; to: string; timeZone?: string; platform?: string }) {
     return this.get<MediaAnalyticsDTO>("/media/analytics", range);
   }
 

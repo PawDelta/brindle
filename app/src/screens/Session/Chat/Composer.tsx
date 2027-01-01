@@ -16,6 +16,7 @@ import type { ChatAttachmentDTO } from "../../../api/schema";
 import { CloseIcon, FileIcon, PaperclipIcon, PlusIcon, TextLinesIcon } from "../../../components/icons";
 import { button, main } from "../../../components/ui";
 import { EmojiPicker } from "../../../emoji/EmojiPicker";
+import { EmojiTextarea } from "../../../emoji/EmojiTextarea";
 import { commandKey } from "../../../lib/platform";
 import { notKeyed } from "../../../lib/typedText";
 import { useDismiss } from "../../../media/useDismiss";
@@ -470,7 +471,8 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   const dropWord = "Drop to attach…";
   const dropStatus = dropping && text !== "" ? <span className="block truncate text-ink">{dropWord}</span> : null;
   const draft = (
-    <textarea
+    <EmojiTextarea
+      wrapperClass={expanded ? "order-first min-w-0 basis-full" : compact ? "min-w-0 flex-1" : undefined}
       ref={editor}
       autoFocus={autoFocus}
       readOnly={disabled}
@@ -499,7 +501,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
         // The top line fades while there is more above it.
         ...(scrolled ? { maskImage: "linear-gradient(to bottom, transparent, #000 26px)", WebkitMaskImage: "linear-gradient(to bottom, transparent, #000 26px)" } : {}),
       }}
-      className={`block shrink bg-transparent text-ink outline-none ${dropping ? "placeholder:text-ink" : "placeholder:text-ink-3"} ${expanded ? "order-first min-w-0 basis-full px-2 py-1" : compact ? "min-w-0 flex-1" : "mt-3 w-full px-4"} ${native ? "text-[15px] leading-[24px]" : "text-sm leading-[22px]"}`}
+      className={`block shrink bg-transparent text-ink outline-none ${dropping ? "placeholder:text-ink" : "placeholder:text-ink-3"} ${expanded ? "px-2 py-1" : compact ? "" : "mt-3 w-full px-4"} ${native ? "text-[15px] leading-[24px]" : "text-sm leading-[22px]"}`}
     />
   );
   const closeAdd = () => {

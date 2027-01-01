@@ -23,6 +23,48 @@
   user-select: none;
 }
 
+/* A field whose text is drawn over it (EmojiTextarea): only its caret, selection and spelling marks show.
+   Transparent text hides a field's emoji in the Mac's web view too (checked in WKWebView with our art taken
+   away, typing, selecting and deleting). Only the drawn copy's emoji needed hiding outright (Emoji.tsx). */
+textarea.brindle-typed {
+  color: transparent;
+  caret-color: var(--ink);
+}
+
+/* Styling a selection's colour drops its usual highlight. The light theme's own highlight wins over this one. */
+textarea.brindle-typed::selection {
+  background: color-mix(in srgb, var(--ink) 28%, transparent);
+}
+
+:root textarea.brindle-typed.brindle-typed::selection {
+  color: transparent;
+}
+
+.brindle-typed-copy.brindle-typed-copy {
+  position: absolute;
+  inset: 0 auto 0 0;
+  overflow: hidden;
+  border-color: transparent;
+  background: none;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  pointer-events: none;
+  user-select: none;
+}
+
+.brindle-emoji-typed {
+  position: relative;
+}
+
+.brindle-emoji-typed > img {
+  position: absolute;
+  inset: 0;
+  width: 1.15em;
+  max-width: none;
+  height: 1.15em;
+  margin: auto;
+}
+
 .brindle-emoji-picker {
   position: fixed;
   z-index: 50;
