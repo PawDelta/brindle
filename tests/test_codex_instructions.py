@@ -34,7 +34,7 @@ def test_codex_supervisor_instructions_are_permanent(tmp_path, monkeypatch, wind
     prompt = "Drive the milestones \U0001F600. " * (1200 if windows else 1)
     profile = dataclasses.replace(load_profile("developer-codex"), prompt=prompt)
 
-    with provider_homes.using("codex", str(tmp_path / "home")):     # the agent's own, whatever brindle uses now
+    with provider_homes.using("codex", "home"):     # the agent's own, whatever brindle uses now; Codex runs in tmp_path
         argv = Codex().command(LaunchContext("boss", profile, "Ship the page", mode="interactive",
                                              cwd=str(tmp_path), resume=resume))
 

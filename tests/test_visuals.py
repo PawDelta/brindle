@@ -490,6 +490,12 @@ def test_question_ref_still_links_after_the_person_asks_to_see_the_question(db, 
     visuals.dismiss(db, v["id"], 1)
     with pytest.raises(ServiceError, match="no longer available"):      # dismissed after typing: stays closed
         visuals.publish(db, boss, "Release flow", "<p>last</p>", "Which flow?", OPTIONS, question_ref=ref)
+    ref = autopilot.need_user(db, boss.id, "Which flow?", ask=True)
+    card, = [i for i in inbox.items(db, None, panes={}) if i.root_id == boss.id]
+    autopilot.user_spoke(db, boss, "never mind", complete=True)
+    inbox.dismiss_item(db, card.model_dump())
+    with pytest.raises(ServiceError, match="no longer available"):      # nor by its Inbox card
+        visuals.publish(db, boss, "Release flow", "<p>last</p>", "Which flow?", OPTIONS, question_ref=ref)
 
 
 @pytest.mark.variant("a repeated publish between reading the visual and claiming its answer")
@@ -529,6 +535,14 @@ def test_question_ref_answer_settles_a_question_asked_again_meanwhile(db, sessio
     monkeypatch.setattr(agents, "send_answer", published_while_sending)
     visuals.answer(db, v["id"], 1, "A")
     assert autopilot.inbox_question(db, boss.id) is None and visuals.get(db, v["id"])["rev"] == 1
+
+    # And one published while they dismiss it.
+    shown["question_ref"] = autopilot.need_user(db, boss.id, "Which flow?", ask=True)
+    v = visuals.publish(db, boss, **shown)
+    autopilot.user_spoke(db, boss, "visualize please", complete=True)
+    monkeypatch.setattr(visuals, "_unlocked", lambda root_id: db.conn.in_transaction or visuals.publish(db, boss, **shown))
+    visuals.dismiss(db, v["id"], 1)
+    assert autopilot.inbox_question(db, boss.id) is None
 
 
 def test_answer_attachments_reach_receiver_and_kept_visual(db, session, client, tmp_path, monkeypatch):

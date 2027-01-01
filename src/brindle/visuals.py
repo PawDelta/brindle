@@ -867,8 +867,9 @@ def dismiss_choice_revision(db: DB, visual: dict) -> list[str] | None:
     """In the caller's transaction, dismiss a choice and release its matching wait."""
     from brindle import autopilot
 
-    binding = inbox_question_binding(db, visual)
     root_id, vid, rev = visual["root_id"], visual["id"], visual["rev"]
+    # As it is now: a repeated publish can link this revision to its question asked again.
+    binding = inbox_question_binding(db, get(db, vid))
     cur = db.conn.execute("UPDATE visuals SET dismissed_rev=rev, read_rev=MAX(read_rev, rev) "
                           "WHERE id=? AND rev=? AND answer IS NULL AND dismissed_rev < rev", (vid, rev))
     if not cur.rowcount:

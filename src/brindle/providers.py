@@ -224,6 +224,11 @@ def forget_codex_layer(agent_id: str, keep: Path | None = None) -> None:
             record.unlink()
 
 
+def _codex_launch_home(ctx: LaunchContext) -> str:
+    """The home ``ctx``'s Codex runs with; it reads a relative one from its own folder."""
+    return os.path.abspath(os.path.join(ctx.cwd or "", (ctx.profile.env or {}).get("CODEX_HOME") or codex_home()))
+
+
 def _codex_instructions_layer(ctx: LaunchContext, text: str) -> list[str] | None:
     """Flags that load ``text`` as Codex's developer instructions from a config file of
     the agent's own, for a command line that can't hold it. None when this Codex has no
@@ -233,8 +238,7 @@ def _codex_instructions_layer(ctx: LaunchContext, text: str) -> list[str] | None
     try:
         if "config.toml on top of" not in " ".join(spawn.read([codex_binary(), "--help"], timeout=CODEX_HELP_LIMIT).stdout.split()):
             return None
-        home = Path((ctx.profile.env or {}).get("CODEX_HOME") or codex_home()).absolute()
-        path = home / f"brindle-{ctx.agent_id}.config.toml"
+        path = Path(_codex_launch_home(ctx)) / f"brindle-{ctx.agent_id}.config.toml"
         forget_codex_layer(ctx.agent_id, keep=path)
         record = _codex_layer_record(ctx.agent_id)
         private_file.make_dir(record.parent)
@@ -257,7 +261,7 @@ def _codex_own_instructions(ctx: LaunchContext) -> str | None:
     folder: the project's, else their active profile's, else their config's."""
     from brindle import codex_hook
 
-    home = (ctx.profile.env or {}).get("CODEX_HOME") or codex_home()
+    home = _codex_launch_home(ctx)
     user = _codex_config(home)
     project: dict = {}
     folders = [os.path.join(f, ".codex") for f in (ctx.cwd, *Path(ctx.cwd).parents)] if ctx.cwd else []

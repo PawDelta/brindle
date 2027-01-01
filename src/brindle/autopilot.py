@@ -2101,8 +2101,11 @@ def linked_question(db: DB, root_id: str, ref: str) -> tuple[str, str | None] | 
     replied = _replied_question(db, root_id)
     if not replied or not replied["question"] or not named(replied["occurrence"], replied["memory"]):
         return None
-    ap = db.get_autopilot(root_id)
-    if (ap is None or ap.state != "running" or replied.get("dismissed")
+    from brindle.service.inbox import question_was_dismissed
+
+    ap, agent = db.get_autopilot(root_id), db.get_agent(root_id)
+    if (ap is None or agent is None or ap.state != "running" or replied.get("dismissed")
+            or question_was_dismissed(db, agent, replied["occurrence"])      # its Inbox card, after they typed
             or replied.get("place") != _question_place(db, root_id)):
         return None
     memory = {**replied["memory"], "refs": [*replied["memory"].get("refs", ()), replied["occurrence"]]}
