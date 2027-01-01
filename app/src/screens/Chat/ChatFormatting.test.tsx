@@ -48,9 +48,13 @@ it("shows brindle's emoji in the message box before it is sent", async () => {
   expect(box.value).toBe("nice 😀 work");
   fireEvent.change(box, { target: { value: "nice" } });
   expect(screen.queryByTestId("typed-emoji")).toBeNull();
-  // Thousands of pictures drawn again on each keystroke make typing lag.
-  fireEvent.change(box, { target: { value: "😀".repeat(4096) } });
-  expect(screen.queryByTestId("typed-emoji")).toBeNull();
+  // Drawing thousands of pictures, or a huge paste, again on each keystroke makes typing lag.
+  for (const value of ["😀".repeat(4096), `${"word ".repeat(20_000)}😀`]) {
+    fireEvent.change(box, { target: { value: "😀" } });
+    expect(screen.getByTestId("typed-emoji")).toBeTruthy();
+    fireEvent.change(box, { target: { value } });
+    expect(screen.queryByTestId("typed-emoji")).toBeNull();
+  }
 });
 
 it("preserves emoji sequences and literal code when rendering a highlighted preview", () => {
