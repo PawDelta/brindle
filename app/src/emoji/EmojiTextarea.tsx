@@ -1,5 +1,8 @@
 import { useLayoutEffect, useRef, type ComponentProps } from "react";
-import { EmojiText, hasEmoji } from "./Emoji";
+import { countEmoji, EmojiText } from "./Emoji";
+
+/** Every keystroke draws the whole draft again, so a draft with more emoji than this keeps the system's. */
+const MOST_DRAWN = 200;
 
 /**
  * A textarea whose emoji show brindle's art. A textarea can only draw the system's emoji, so while the
@@ -12,7 +15,8 @@ export function EmojiTextarea({ wrapperClass, className = "", style, ...props }:
   wrapperClass?: string;
 }) {
   const overlay = useRef<HTMLDivElement>(null);
-  const drawn = wrapperClass !== undefined && hasEmoji(props.value);
+  const emoji = wrapperClass === undefined ? 0 : countEmoji(props.value);
+  const drawn = emoji > 0 && emoji <= MOST_DRAWN;
   useLayoutEffect(() => {
     const copy = overlay.current;
     const field = copy?.previousElementSibling;

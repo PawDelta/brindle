@@ -43,7 +43,10 @@ export const Emoji = memo(function Emoji({ emoji, size = "1em", typed }: EmojiPr
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const candidate = /[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}\u20e3\u{1f9b0}-\u{1f9b3}]/u;
 
-export const hasEmoji = (text: string): boolean => candidate.test(text);
+const candidates = new RegExp(candidate, "gu");
+
+/** Emoji in `text`; one made of several (a family, a flag) counts each part. */
+export const countEmoji = (text: string): number => text.match(candidates)?.length ?? 0;
 
 export function isShortEmojiMessage(text: string): boolean {
   if (!candidate.test(text)) return false;
