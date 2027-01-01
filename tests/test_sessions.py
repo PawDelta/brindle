@@ -1414,7 +1414,7 @@ def test_resume_launch_step_timing(db, root, monkeypatch, caplog):
     slow(company_identity, "launch_check", 0.75, (None, None, None))
     monkeypatch.setattr(agents, "managed", lambda root: None)
     monkeypatch.setattr(agents, "_add_dirs_warning", lambda *a: None)
-    monkeypatch.setattr(agents, "_window_environment", lambda *a: ({}, [], None, [], None))
+    monkeypatch.setattr(agents, "_window_environment", lambda *a: ({}, [], None, [], {}))
     monkeypatch.setattr(signin_pause, "record_launch", lambda a: None)
     add(db, root, "chat")
     add(db, root, "w1", mode="assign", parent="chat")
