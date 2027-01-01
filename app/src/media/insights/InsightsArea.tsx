@@ -56,7 +56,9 @@ export function InsightsArea({ client, visit, onWentOut }: {
     if (!client || !ready) return;
     let live = true;
     setLoaded((last) => last?.failure ? { client: last.client, query: "", data: last.data } : last);
-    client.mediaAnalytics({ from, to, platform: platform === "all" ? undefined : platform }).then(
+    // The days are this machine's. The Media server may keep the team's in another zone.
+    const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
+    client.mediaAnalytics({ from, to, timeZone, platform: platform === "all" ? undefined : platform }).then(
       (data) => {
         if (!live) return;
         setLoaded({ client, query, data });
