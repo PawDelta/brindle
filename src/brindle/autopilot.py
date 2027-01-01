@@ -2106,7 +2106,7 @@ def linked_question(db: DB, root_id: str, ref: str) -> tuple[str, str | None] | 
     ap, agent = db.get_autopilot(root_id), db.get_agent(root_id)
     if (ap is None or agent is None or ap.state != "running" or replied.get("dismissed")
             or question_was_dismissed(db, agent, replied["occurrence"])      # its Inbox card, after they typed
-            or replied.get("place") != _question_place(db, root_id)):
+            or replied["memory"].get("place") != _question_place(db, root_id)):
         return None
     memory = {**replied["memory"], "refs": [*replied["memory"].get("refs", ()), replied["occurrence"]]}
     need_user(db, root_id, replied["question"], ask=True, asked_by=replied["asked_by"], memory=memory)
@@ -2200,7 +2200,8 @@ def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_b
                 c.execute("INSERT INTO inbox_occurrences (source, generation) VALUES (?, 1) "
                           "ON CONFLICT(source) DO UPDATE SET generation=generation+1", (f"question:{root_id}",))
                 occurrence = inbox_question(db, root_id)
-            DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([occurrence[0], scope, memory or {}]))
+            kept = {**(memory or {}), "place": _question_place(db, root_id)}
+            DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([occurrence[0], scope, kept]))
             DB.set_mark_tx(c, root_id, _REPLIED_QUESTION, None)
             db.remember_inbox_question_time(root_id)
         bus.publish_agent(db, "autopilot.need_user", root_id, question=note, ask=ask)
@@ -2479,7 +2480,6 @@ def user_spoke(db: DB, agent: Agent, words: str | None = None, *, complete: bool
                     DB.set_mark_tx(db.conn, agent.id, _REPLIED_QUESTION, json.dumps(
                         {"occurrence": question[0], "question": asked, "asked_by": question[1] or agent.id,
                          "words": "", "complete": True, "owner": signin_pause.recorded_identity(agent.id),
-                         "place": _question_place(db, agent.id),
                          "account": knowledge.account_since(memory.get("signin")),
                          "memory": memory if whole else {**memory, "choice": False}}))
                 _release_answered_question(db, agent.id)

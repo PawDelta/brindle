@@ -465,9 +465,9 @@ def test_question_ref_still_links_after_the_person_asks_to_see_the_question(db, 
         visuals.publish(db, boss, "Release flow", "<p>again</p>", "Which flow?", OPTIONS, question_ref=ref,
                         asked="visualize please")
     ref = autopilot.need_user(db, boss.id, "Which flow?", ask=True)
-    autopilot.user_spoke(db, boss, "do something else", complete=True)
     with db.tx() as c:
         c.execute("UPDATE workspaces SET branch='other' WHERE id=?", (boss.workspace_id,))
+    autopilot.user_spoke(db, boss, "do something else", complete=True)
     with pytest.raises(ServiceError, match="no longer available"):      # asked about the other branch's work
         visuals.publish(db, boss, "Release flow", "<p>again</p>", "Which flow?", OPTIONS, question_ref=ref,
                         asked="visualize please")

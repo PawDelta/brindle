@@ -126,7 +126,7 @@ def test_served_claude_usage_follows_subscription_switch_and_back(tmp_path, monk
     monkeypatch.setattr(providers, "claude_binary", lambda: "claude")
     # On Windows the launch command asks the CLI its version first; the tests' claude is a stub.
     monkeypatch.setattr(providers_install, "probe_version", lambda path: "2.1.139")
-    monkeypatch.setattr(provider_homes, "launch_env", lambda provider: {"CLAUDE_CONFIG_DIR": str(tmp_path)})
+    monkeypatch.setattr(provider_homes, "launch_env", lambda provider: {provider_homes.VARIABLE[provider]: str(tmp_path)})
     monkeypatch.setattr(statusline, "own_status_line", lambda project: None)
     monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
     monkeypatch.setattr(quota, "_refresh_codex_lazily", lambda: None)
