@@ -522,6 +522,17 @@ def released_rule(conn: Connection, draft_id: str, revision: int) -> tuple[str, 
     return tuple(json.loads(approval[0])) if approval and approval[0] else None
 
 
+def plan_keeping_time(conn: Connection, delivery: Row, now: datetime) -> str | None:
+    """The draft's plan with its delivery's time, so approving it again doesn't send it early."""
+    saved = conn.execute("SELECT plan_json FROM media_drafts WHERE id = ?", (delivery["draft_id"],)).fetchone()[0]
+    plan = json.loads(saved or "{}")
+    due = datetime.fromisoformat(delivery["due_at"])
+    planned_at = plan.get("at")
+    if due > now and (not planned_at or due > datetime.fromisoformat(planned_at)):
+        plan["at"] = delivery["due_at"]
+    return json.dumps(plan) if plan else None
+
+
 def _hold_if_source_changed(store: MediaStore, row: Row, draft: Draft, now: datetime) -> bool:
     if not draft.source_item_ids:
         return False
@@ -531,9 +542,9 @@ def _hold_if_source_changed(store: MediaStore, row: Row, draft: Draft, now: date
         return False
     conn.execute("UPDATE media_deliveries SET state = 'cancelled' WHERE id = ?", (row["id"],))
     conn.execute(
-        """UPDATE media_drafts SET state = 'embargoed', revision = revision + 1, batch_id = NULL,
+        """UPDATE media_drafts SET state = 'embargoed', revision = revision + 1, batch_id = NULL, plan_json = ?,
                   reasons_json = ?, updated_at = ? WHERE id = ? AND revision = ? AND state = 'scheduled'""",
-        (json.dumps(problems), _stamp(now), draft.id, draft.revision),
+        (plan_keeping_time(conn, row, now), json.dumps(problems), _stamp(now), draft.id, draft.revision),
     )
     return True
 

@@ -185,7 +185,7 @@ def draft_evidence(store: MediaStore, draft: Draft, now: datetime, *,
 
         composition = store.conn.execute(
             "SELECT p.* FROM media_calendar_posts p JOIN media_calendar_slots s ON s.post_id = p.id "
-            "WHERE s.draft_id = ? AND s.account_id = ?", (draft.id, draft.account_id),
+            "WHERE s.draft_id = ?", (draft.id,),      # Review can have moved it to another account than the slot's
         ).fetchone()
         if composition is not None:
             if draft.source_item_ids:

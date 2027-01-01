@@ -198,6 +198,40 @@ def test_a_calendar_source_draft_is_never_left_with_the_service(posting, monkeyp
     assert not server.uploads and not adapter.sent
 
 
+def test_moving_a_held_post_to_another_account_keeps_its_sources_rule(posting):
+    store, _, account_id, clock = posting
+    other = "second"
+    store.conn.execute("INSERT INTO media_accounts (id, platform, handle, created_at) VALUES (?, 'x', '@second', ?)",
+                       (other, clock.now().isoformat()))
+    add_story(store, "release", "A release with café ☕")
+    calendar.save(store, None, {
+        "date": clock.now().date().isoformat(), "status": "scheduled", "text": "A release with café ☕",
+        "slots": [{"accountId": account_id, "dueAt": clock.now().isoformat()}], "sourceItemIds": ["release"],
+        "sourceRules": {"release": None},
+    }, clock)
+
+    def decide(action, **body):
+        draft = store.conn.execute("SELECT id, revision FROM media_drafts").fetchone()
+        review.decide(store, draft["id"], {"action": action, "revision": draft["revision"], **body}, clock)
+
+    # A rule that still allows these words is not the one they were drafted under.
+    store.conn.execute("UPDATE media_sources SET rule_json = ?", (json.dumps({"text": "New", "mode": "quote_freely"}),))
+    assert queue.due(store, SimpleNamespace(now=lambda: clock.now() + timedelta(hours=1))) == []
+    decide("plan", accountId=other)
+    with pytest.raises(batch.DraftConflict):
+        decide("approve")
+
+
+def test_a_post_held_before_its_time_keeps_that_time(posting):
+    store, server, account_id, clock = posting
+    store.write_setting("hosted_posting", "1")
+    row = _approve(store, account_id, clock, delay=24, upload=False)
+    store.conn.execute("UPDATE media_drafts SET source_item_ids_json = '[\"gone\"]'")
+    hosted.flush(store, clock)
+    assert not server.uploads and _delivery(store)["state"] == "cancelled"
+    assert batch.draft_plan(store, row["draft_id"])["at"] == row["due_at"]
+
+
 @pytest.mark.parametrize(("remote_state", "local_state"), [
     pytest.param("sent", "sent", marks=pytest.mark.variant(
         "A successful hosted receipt must persist the remote ID, permalink and send time and mark the draft sent.")),
