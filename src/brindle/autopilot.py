@@ -2077,13 +2077,20 @@ def _replied_question(db: DB, root_id: str) -> dict | None:
     return json.loads(value) if value else None
 
 
+def _question_place(db: DB, root_id: str) -> list:
+    """The goal and branch a question is about. Rewording the goal keeps it (set_goal)."""
+    ap, agent = db.get_autopilot(root_id), db.get_agent(root_id)
+    ws = db.get_workspace(agent.workspace_id) if agent else None
+    return [ap.offer_goal_at if ap else None, ws.branch if ws else None]
+
+
 def linked_question(db: DB, root_id: str, ref: str) -> tuple[str, str | None] | None:
     """The binding (inbox_question) of question ``ref``, asked again if only the
     person's typing closed it. ``user_spoke`` takes whatever they type as their
     reply, but "visualize please" is no answer: the agent showing them that same
     question says so. The question keeps the references it had before (``refs``),
     the only ones its agent knows. None once it was answered, dismissed or replaced,
-    under another goal, or while something else (a usage pause, brindle's own block)
+    under another goal or branch, or while something else (a usage pause, brindle's own block)
     holds the session: asking again would undo that."""
     def named(occurrence: str, memory: dict) -> bool:
         return ref in [f"{root_id}:{o}" for o in (occurrence, *memory.get("refs", ()))]
@@ -2095,7 +2102,8 @@ def linked_question(db: DB, root_id: str, ref: str) -> tuple[str, str | None] | 
     if not replied or not replied["question"] or not named(replied["occurrence"], replied["memory"]):
         return None
     ap = db.get_autopilot(root_id)
-    if ap is None or ap.state != "running" or replied.get("goal_at", ...) != ap.offer_goal_at:
+    if (ap is None or ap.state != "running" or replied.get("dismissed")
+            or replied.get("place") != _question_place(db, root_id)):
         return None
     memory = {**replied["memory"], "refs": [*replied["memory"].get("refs", ()), replied["occurrence"]]}
     need_user(db, root_id, replied["question"], ask=True, asked_by=replied["asked_by"], memory=memory)
@@ -2428,8 +2436,11 @@ def settle_question(db: DB, root_id: str, occurrence: str, *, dismissed: bool = 
             _remember_answer(db, root_id, db.get_autopilot(root_id).question, answer,
                              _question_memory(db, root_id, occurrence), complete=complete)
             _release_answered_question(db, root_id, dismissed=dismissed)
-        elif (question is None and answer is not None and (replied := _replied_question(db, root_id))
+        elif (question is None and (replied := _replied_question(db, root_id))
               and (replied["occurrence"], replied["asked_by"]) == (occurrence, asked_by or root_id)):
+            if answer is None:      # dismissed after they typed: what they typed stays, for ``answered``
+                DB.set_mark_tx(db.conn, root_id, _REPLIED_QUESTION, json.dumps({**replied, "dismissed": True}))
+                return
             # A native supervisor's runner took the delivered answer in, as chat, before this.
             from brindle import signin_pause
 
@@ -2465,7 +2476,7 @@ def user_spoke(db: DB, agent: Agent, words: str | None = None, *, complete: bool
                     DB.set_mark_tx(db.conn, agent.id, _REPLIED_QUESTION, json.dumps(
                         {"occurrence": question[0], "question": asked, "asked_by": question[1] or agent.id,
                          "words": "", "complete": True, "owner": signin_pause.recorded_identity(agent.id),
-                         "goal_at": ap.offer_goal_at,       # only an unrelated goal changes it (set_goal)
+                         "place": _question_place(db, agent.id),
                          "account": knowledge.account_since(memory.get("signin")),
                          "memory": memory if whole else {**memory, "choice": False}}))
                 _release_answered_question(db, agent.id)

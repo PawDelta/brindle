@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, codex_hook, config, pidctl, providers, spawn
+from brindle import agents, codex_hook, config, pidctl, provider_homes, providers, spawn
 from brindle.db import Agent
 from brindle.profiles import load_profile
 from brindle.providers import Codex, LaunchContext
@@ -32,11 +32,11 @@ def test_codex_supervisor_instructions_are_permanent(tmp_path, monkeypatch, wind
     (tmp_path / "home").mkdir()
     (tmp_path / "home" / "config.toml").write_text('developer_instructions = "Answer in French."')
     prompt = "Drive the milestones \U0001F600. " * (1200 if windows else 1)
-    profile = dataclasses.replace(load_profile("developer-codex"), prompt=prompt,
-                                  env={"CODEX_HOME": str(tmp_path / "home")})
+    profile = dataclasses.replace(load_profile("developer-codex"), prompt=prompt)
 
-    argv = Codex().command(LaunchContext("boss", profile, "Ship the page", mode="interactive",
-                                         cwd=str(tmp_path), resume=resume))
+    with provider_homes.using("codex", str(tmp_path / "home")):     # the agent's own, whatever brindle uses now
+        argv = Codex().command(LaunchContext("boss", profile, "Ship the page", mode="interactive",
+                                             cwd=str(tmp_path), resume=resume))
 
     if windows and layers:
         flag = argv[argv.index("--profile") + 1]

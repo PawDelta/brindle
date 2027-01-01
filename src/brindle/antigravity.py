@@ -326,6 +326,8 @@ def _compacted_since_instructed(path: Path) -> bool:
     """Whether the end of an agy transcript shows a compaction that the instructions
     haven't followed: neither the warm-up, typed in again on a resume, nor the message
     below, which agy records once it has it."""
+    from brindle.prompt_answer import DELIVERY_LEAD
+
     with path.open("rb") as f:
         f.seek(max(0, path.stat().st_size - CHECKPOINT_TAIL))
         lines = f.read().decode("utf-8", errors="replace").splitlines()
@@ -340,8 +342,10 @@ def _compacted_since_instructed(path: Path) -> bool:
         if kind == "CHECKPOINT":
             return True
         # By how they start: anyone may quote either text.
-        if kind == "USER_INPUT" and _words(text.removeprefix("<USER_REQUEST>")).startswith(_words(WARMUP_START)):
-            return False
+        if kind == "USER_INPUT":
+            typed = DELIVERY_LEAD.sub("", text.removeprefix("<USER_REQUEST>").lstrip())
+            if _words(typed).startswith(_words(WARMUP_START)):
+                return False
         if kind == "SYSTEM_MESSAGE" and any(part.startswith(REINSTRUCTED) for part in text.splitlines()):
             return False
     return False

@@ -125,7 +125,7 @@ def test_antigravity_tool_supervisor_instructions_return_after_a_compaction(db, 
         out = antigravity.handle_hook(db, "g1", "agy-pre-invocation", {"invocationNum": 1, "conversationId": "c1"})
         return out and out["injectSteps"][0]["systemMessage"]["systemMessage"]
 
-    warmup = ("USER_INPUT", f"<USER_REQUEST>\n{antigravity.warmup('You are a supervisor.')}\n</USER_REQUEST>")
+    warmup = ("USER_INPUT", f"<USER_REQUEST>\nbrindle delivered this message: {antigravity.warmup('You are a supervisor.')}\n</USER_REQUEST>")
     assert before_model_call(warmup) is None
     assert before_model_call(("CHECKPOINT", "a summary"))
     again = before_model_call(("PLANNER_RESPONSE", "on it"))     # the first never reached the conversation

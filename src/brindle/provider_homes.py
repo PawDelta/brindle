@@ -196,7 +196,8 @@ def effective_home(provider: str) -> Path | None:
     under ``config.brindle_home()``; never hardcode ``~/.config``."""
     if home(provider) is None:
         return None
-    return home(provider) if launch_env(provider) else source(provider)
+    env = launch_env(provider)       # an agent's stored home inside using()
+    return Path(env[VARIABLE[provider]]) if env else source(provider)
 
 
 def _prepared(provider: str, where: Path) -> dict[str, str]:

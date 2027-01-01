@@ -150,8 +150,6 @@ def _prepare(ctx: LaunchContext, method: str) -> tuple[dict[str, str], list[str]
             raise ComplianceError("Gemini's user settings must be outside the agent worktree settings directory")
         defaults = read_object(defaults_path)
         user = read_object(home / "settings.json")
-        if "fileName" in system.get("context", {}):
-            raise ComplianceError("Gemini system settings override the worktree context filenames")
         for settings in (system, defaults, user):
             _check_integration_policy(settings)
             if "brindle" in settings.get("mcpServers", {}):
@@ -213,6 +211,7 @@ def _write_settings(root: Path, folder: Path, selected: str, agent_id: str, serv
     if isinstance(names, str):
         names = [names]
     # Gemini rebuilds project context when it starts a chat with compressed history.
+    # System settings can override this list: then only the SessionStart hook delivers them.
     context["fileName"] = list(dict.fromkeys([*names, INSTRUCTIONS]))
     hooks = settings.setdefault("hooks", {})
     for event in HOOKS:

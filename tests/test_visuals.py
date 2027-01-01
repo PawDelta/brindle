@@ -442,7 +442,7 @@ def test_question_ref_still_links_after_the_person_asks_to_see_the_question(db, 
     """Typing "visualize please" closed the open question as if it answered it, so showing it was refused."""
     from brindle import autopilot
 
-    _, boss, _ = session
+    ws, boss, _ = session
     db.add_autopilot(boss.id)
     ref = autopilot.need_user(db, boss.id, "Which flow?", ask=True)
     autopilot.user_spoke(db, boss, "visualize please", complete=True)
@@ -466,6 +466,13 @@ def test_question_ref_still_links_after_the_person_asks_to_see_the_question(db, 
                         asked="visualize please")
     ref = autopilot.need_user(db, boss.id, "Which flow?", ask=True)
     autopilot.user_spoke(db, boss, "do something else", complete=True)
+    with db.tx() as c:
+        c.execute("UPDATE workspaces SET branch='other' WHERE id=?", (boss.workspace_id,))
+    with pytest.raises(ServiceError, match="no longer available"):      # asked about the other branch's work
+        visuals.publish(db, boss, "Release flow", "<p>again</p>", "Which flow?", OPTIONS, question_ref=ref,
+                        asked="visualize please")
+    with db.tx() as c:
+        c.execute("UPDATE workspaces SET branch=? WHERE id=?", (ws.branch, ws.id))
     resets = time.time() + 3600
     db.update_autopilot(boss.id, state="usage_paused", usage_resets_at=resets)
     with pytest.raises(ServiceError, match="no longer available"):      # would end the pause without its resume
@@ -477,6 +484,12 @@ def test_question_ref_still_links_after_the_person_asks_to_see_the_question(db, 
     with pytest.raises(ServiceError, match="no longer available"):      # would block the new goal
         visuals.publish(db, boss, "Release flow", "<p>again</p>", "Which flow?", OPTIONS, question_ref=ref,
                         asked="visualize please")
+    ref = autopilot.need_user(db, boss.id, "Which flow?", ask=True)
+    v = visuals.publish(db, boss, "Release flow", "<p>last</p>", "Which flow?", OPTIONS, question_ref=ref)
+    autopilot.user_spoke(db, boss, "never mind", complete=True)
+    visuals.dismiss(db, v["id"], 1)
+    with pytest.raises(ServiceError, match="no longer available"):      # dismissed after typing: stays closed
+        visuals.publish(db, boss, "Release flow", "<p>last</p>", "Which flow?", OPTIONS, question_ref=ref)
 
 
 @pytest.mark.variant("a repeated publish between reading the visual and claiming its answer")

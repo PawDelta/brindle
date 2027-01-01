@@ -37,7 +37,8 @@ def test_tool_supervisor_instructions(tmp_path, monkeypatch, tool, auth, credent
 
     read = copilot.read_object
     monkeypatch.setattr(copilot, "read_object", lambda p: {} if p.name == "managed-settings.json" else read(p))
-    overrides, _ = tool.prepare(ctx, auth)
+    (tmp_path / "system.json").write_text(json.dumps({"context": {"fileName": "ORG.md"}}), encoding="utf-8")
+    overrides, _ = tool.prepare(ctx, auth)      # the organization's own list doesn't stop Gemini
 
     if tool is gemini.SPEC:
         settings = json.loads((tmp_path / ".gemini/settings.json").read_text(encoding="utf-8"))
