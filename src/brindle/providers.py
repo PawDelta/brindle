@@ -3603,7 +3603,9 @@ class Codex(Provider):
             argv += ["-c", f"model_reasoning_effort={json.dumps(ctx.profile.effort)}"]
         if ctx.resume:
             argv += ["resume", ctx.resume]
-        first = "\n\n".join(p for p in (ctx.initial_prompt, NO_BROWSER_NOTE) if p)
+        # A resumed conversation has the note already: alone, it would start a turn nobody asked for.
+        first = ("\n\n".join(p for p in (ctx.initial_prompt, NO_BROWSER_NOTE) if p)
+                 if ctx.initial_prompt or not ctx.resume else None)
 
         def readable(argv: list[str], path: str) -> list[str]:
             # Codex's sandbox reads any file by default; the person's own

@@ -1599,26 +1599,39 @@ def test_what_was_at_work_carries_on_after_a_pause_and_resume(
         assert says in opened["w1"] if says else agents.HEADLESS_CONTINUE not in opened["w1"]
 
 
-@pytest.mark.parametrize("provider, status, cut, queued, stopped_by_person, carries_on", [
-    ("claude", "processing", "pause", False, False, True),    # a supervisor's turn cut off: it sat idle for hours
-    ("claude", "processing", "crash", False, False, True),    # no pause was recorded: its status still says so
-    ("codex", "processing", "pause", False, False, True),     # came back as a new, empty chat
-    ("claude", "idle", "pause", False, False, False),
-    ("claude", "processing", "pause", True, False, False),    # a queued message starts its turn
-    ("claude", "processing", "pause", False, True, False),    # Esc, then closed: theirs to restart
+CUT_TOOL = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "done"}]}}
+CLAUDE_ESC = [{"type": "user", "message": {"role": "user", "content": [
+                  {"type": "text", "text": "[Request interrupted by user]"}]}},
+              {"type": "user", "message": {"role": "user", "content": "<command-name>/exit</command-name>"}}]
+CODEX_ESC = [{"type": "event_msg", "payload": {"type": "task_started"}},
+             {"type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted"}}]
+
+
+@pytest.mark.parametrize("provider, status, cut, record, more, says", [
+    ("claude", "processing", "pause", [CUT_TOOL], None, "middle of a turn"),    # it sat idle for hours
+    ("claude", "processing", "crash", [CUT_TOOL], None, "middle of a turn"),    # no pause was recorded
+    ("codex", "processing", "pause", CODEX_ESC[:1], None, "middle of a turn"),  # came back as a new, empty chat
+    ("claude", "waiting", "pause", [CUT_TOOL], "background", "npm test"),   # its result would never arrive
+    ("claude", "waiting", "pause", [CUT_TOOL], "job", None),        # brindle's own job outlives the restart
+    ("claude", "idle", "pause", [CUT_TOOL], None, None),
+    ("claude", "processing", "pause", [CUT_TOOL], "message", None),     # a queued message starts its turn
+    ("claude", "processing", "pause", CLAUDE_ESC, None, None),      # Esc, then closed: theirs to restart
+    ("codex", "processing", "pause", CODEX_ESC, None, None),
 ])
-def test_a_supervisor_cut_off_mid_turn_carries_on(db, root, monkeypatch, tmp_path, provider, status, cut, queued,
-                                                  stopped_by_person, carries_on):
+def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path, provider, status, cut, record,
+                                                 more, says):
     monkeypatch.setattr(type(providers.get_provider(provider)), "can_resume", staticmethod(lambda ref: True))
     monkeypatch.setattr(procs, "stop", lambda ids, *a, **kw: 0)
     add(db, root, "boss", status=status)
-    last = ({"type": "text", "text": "[Request interrupted by user]"} if stopped_by_person
-            else {"type": "tool_result", "content": "done"})
     transcript = tmp_path / "sess-boss.jsonl"
-    transcript.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": [last]}}) + "\n")
+    transcript.write_text("".join(json.dumps(entry) + "\n" for entry in record))
     db.update_agent("boss", provider=provider, task="", transcript_path=str(transcript))
-    if queued:
+    if more == "message":
         db.enqueue("boss", "the person's next message", None)
+    elif more:
+        with db.tx() as c:
+            c.execute("INSERT INTO agent_waits (agent_id, kind, description, since, last_progress_at, last_output_at) "
+                      "VALUES ('boss', ?, 'npm test', 1, 1, 1)", (more,))
     launched = []
 
     def launch(db_, a, ws, *, prompt, resume, **kw):
@@ -1634,7 +1647,7 @@ def test_a_supervisor_cut_off_mid_turn_carries_on(db, root, monkeypatch, tmp_pat
         pause()     # again, as the app quits
     agents.resume(db, "boss", settle=cut == "crash")
     (ref, prompt), = launched
-    assert ref == "sess-boss" and bool(prompt) == carries_on
+    assert ref == "sess-boss" and (says in prompt if says else prompt is None)
     assert not prompt or agents._brindle_input(db, "boss", prompt)    # never taken for the person speaking
     pause()     # idle this time
     agents.resume(db, "boss")

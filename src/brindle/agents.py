@@ -4044,6 +4044,13 @@ SUPERVISOR_CONTINUE = (
     + INTERRUPTED_CALLS
 )
 
+# A supervisor's, whose turn had ended with work of its own still running: nothing reports back now.
+BACKGROUND_LOST = (
+    "[brindle] This session was restarted, and the background work you had running stopped with it: "
+    "{what}. No result will arrive. If you were waiting for one, check what it got done, start it again "
+    "and carry on. If nothing depends on it, there is nothing to do."
+)
+
 # The same, for an agent whose process was kept through the pause: it was not restarted.
 KEPT_CONTINUE = (
     "brindle paused while you were working and is running again; you were not restarted. "
@@ -4545,8 +4552,8 @@ def resume(db: DB, root_id: str, *, watch_pane: bool = True,
     restart in their own workspaces. Claude Code picks up its previous
     conversation (--resume), as does any CLI that can (Provider.can_resume);
     the rest restart on their original task. A worker or reviewer is told to
-    carry on (``_needs_a_turn``), and so is a supervisor whose turn was cut
-    off (``_cut_off``): resumed conversations otherwise sit at their input box.
+    carry on (``_needs_a_turn``), and so is a supervisor stopped at work
+    (``_carry_on_prompt``): resumed conversations otherwise sit at their input box.
     With ``only``, just those agents (if paused) restart. ``prompts``: agent
     id -> the first prompt of a fresh session for it, instead of resuming its
     conversation (brindle.supervisor_state's restart).
@@ -4912,16 +4919,20 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
 
             provider = get_provider(a.provider)
             ref = a.session_ref or None
-            with provider_homes.using(a.provider, a.config_home):   # where its CLI kept the conversation
+            carry_on = None
+            with (provider_homes.using(a.provider, a.config_home) if a.config_home is not None
+                  else nullcontext()):      # where its CLI kept the conversation
                 if ref and not _can_resume(provider, a, ref):
                     ref = None  # nothing was ever said in it, or its CLI can't: start that agent fresh
+                if ref and a.id == root_id:
+                    carry_on = _carry_on_prompt(db, a)
             note = _fix_round_note(db, a)
             recovering_native = provider.name == "native" and db.mark(a.id, NATIVE_RECOVERY) is not None
             prompt = None if ref or recovering_native else _fresh_start_prompt(db, a, ws, provider, RESUME_NOTE + note)
             if ref and not recovering_native and _needs_a_turn(db, a):
                 prompt = HEADLESS_CONTINUE + note   # the same words, for any worker resumed at its input box
-            elif ref and not recovering_native and a.id == root_id and _cut_off(db, a):
-                prompt = SUPERVISOR_CONTINUE
+            elif carry_on and not recovering_native:
+                prompt = carry_on
             if prompts and a.id in prompts:
                 ref, prompt = None, prompts[a.id]   # a fresh session, seeded by the caller
         _gate_check()
@@ -5160,39 +5171,54 @@ def _needs_a_turn(db: DB, a: Agent) -> bool:
             and not db.pending_count(a.id) and a.plan_state != "proposed")
 
 
-MID_TURN = ("processing", "waiting")    # waiting: at a permission prompt, which a restart takes away
-CUT_OFF = "cut-off-mid-turn"   # mark: this session's chat was stopped in the middle of a turn
+CUT_OFF = "cut-off"   # mark: what a session's chat must be told once resumed, having been stopped at work
 
 
 def _note_cut_off(db: DB, a: Agent) -> None:
     """Record whether ``a``, about to be marked paused, is a session's chat
-    in the middle of a turn. One paused already keeps what its pause recorded."""
-    if a.parent_id is None and a.mode == "interactive" and a.status != "paused":
-        db.set_mark(a.id, CUT_OFF, "1" if a.status in MID_TURN else None)
+    stopped at work: in the middle of a turn (at a permission prompt too,
+    which a restart takes away), or with background work that stops with it.
+    One paused already keeps what its pause recorded."""
+    if a.parent_id is not None or a.mode != "interactive" or a.status == "paused":
+        return
+    wait = db.get_agent_wait(a.id) if a.status == "waiting" else None
+    told = None
+    if wait is not None:    # a job's or a declared wait outlives the restart, and wakes it as before
+        told = BACKGROUND_LOST.format(what=wait.description) if wait.kind == "background" else None
+    elif a.status in ("processing", "waiting"):
+        told = SUPERVISOR_CONTINUE
+    db.set_mark(a.id, CUT_OFF, told)
 
 
-def _cut_off(db: DB, root: Agent) -> bool:
-    """Whether a session's chat was stopped in the middle of a turn (CUT_OFF),
-    so that resumed it must be told to carry on. Not when a queued message
-    starts its next turn, nor when the person had interrupted that turn
-    themselves: no Stop hook follows an interrupt, so the status alone can't
-    tell."""
-    return (db.mark(root.id, CUT_OFF) is not None and not db.pending_count(root.id)
-            and not _interrupted_by_person(root))
+def _carry_on_prompt(db: DB, root: Agent) -> str | None:
+    """What a session's chat resumed onto its conversation is told, if it was
+    stopped at work (CUT_OFF). Nothing when a queued message starts its next
+    turn, nor when the person had interrupted that turn themselves: no Stop
+    hook follows an interrupt, so the status alone can't tell."""
+    told = db.mark(root.id, CUT_OFF)
+    return told if told and not db.pending_count(root.id) and not _interrupted_by_person(root) else None
 
 
 def _interrupted_by_person(agent: Agent) -> bool:
     """Whether ``agent``'s conversation ends at the person's own interrupt, as
-    Claude Code records one. False for a CLI whose record doesn't say."""
+    Claude Code and Codex record one. False for a CLI whose record doesn't say."""
     from brindle import supervisor_state
 
-    path = transcript_file(agent) if agent.provider == "claude" else None
+    path = transcript_file(agent) if agent.provider in ("claude", "codex") else None
     for entry in reversed(supervisor_state._tail_entries(Path(path)) if path else []):
+        if agent.provider == "codex":
+            event = entry.get("payload")
+            if entry.get("type") == "event_msg" and isinstance(event, dict) and event.get("type") in (
+                    "task_started", "task_complete", "turn_aborted"):
+                return event["type"] == "turn_aborted" and event.get("reason") == "interrupted"
+            continue
         message = entry.get("message")
         if entry.get("type") not in ("user", "assistant") or entry.get("isSidechain") or not isinstance(message, dict):
             continue
-        return (entry["type"] == "user"
-                and supervisor_state._text_of(message.get("content")).lstrip().startswith("[Request interrupted by user"))
+        text = supervisor_state._text_of(message.get("content")).lstrip()
+        if entry["type"] == "user" and text.startswith(("<command-", "<local-command-")):
+            continue    # the /exit that followed it
+        return entry["type"] == "user" and text.startswith("[Request interrupted by user")
     return False
 
 

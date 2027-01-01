@@ -114,6 +114,8 @@ def test_no_browser_block_for_sandboxed_codex_worker_not_claude(db, repo):
     spelled = json.dumps(str(preload).replace("\\", "\\\\"))[1:-1]
     assert any(a.startswith("shell_environment_policy.set.NODE_OPTIONS=") and spelled in a for a in codex)
     assert providers.NO_BROWSER_NOTE in codex[-1]
+    # An idle chat reopened stays idle: the note alone would start a turn.
+    assert Codex().command(LaunchContext("w1", ctx.profile, None, resume="s1", cwd=ws.path))[-2:] == ["resume", "s1"]
     claude = ClaudeCode().command(ctx)
     assert not any("BRINDLE_NO_BROWSER" in a or "PLAYWRIGHT" in a for a in claude)
     assert providers.NO_BROWSER_NOTE not in "".join(claude)
