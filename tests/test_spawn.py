@@ -247,9 +247,9 @@ def _checks_yield_and_nothing_is_throttled(monkeypatch, tmp_path):
         assert started[0] == line
         return
     assert not any("taskpolicy" in str(word) for word in started[0])
-    says = f"{shlex.quote(sys.executable)} -c 'import os; print(os.nice(0))'"
+    says = f"{shlex.quote(sys.executable)} -c 'import os; print(os.getpriority(os.PRIO_PROCESS, 0))'"
     monkeypatch.setenv("PATH", os.path.relpath(os.path.dirname(shutil.which("nice"))))     # the check runs elsewhere
-    assert int(autopilot.run_check(says, str(tmp_path), {}, 30)[1].split()[-1]) > os.nice(0)
+    assert int(autopilot.run_check(says, str(tmp_path), {}, 30)[1].split()[-1]) > os.getpriority(os.PRIO_PROCESS, 0)
 
 
 def _with_no_room_only_waiting_work_waits_and_a_request_read_starts_at_once(overloaded, repo, monkeypatch):
