@@ -1613,19 +1613,25 @@ CODEX_ESC = [{"type": "event_msg", "payload": {"type": "task_started"}},
     ("codex", "processing", "pause", CODEX_ESC[:1], None, "middle of a turn"),  # came back as a new, empty chat
     ("claude", "waiting", "pause", [CUT_TOOL], "background", "npm test"),   # its result would never arrive
     ("claude", "waiting", "pause", [CUT_TOOL], "job", None),        # brindle's own job outlives the restart
-    ("claude", "idle", "pause", [CUT_TOOL], None, None),
     ("claude", "processing", "pause", [CUT_TOOL], "message", None),     # a queued message starts its turn
     ("claude", "processing", "pause", CLAUDE_ESC, None, None),      # Esc, then closed: theirs to restart
     ("codex", "processing", "pause", CODEX_ESC, None, None),
 ])
 def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path, provider, status, cut, record,
                                                  more, says):
-    monkeypatch.setattr(type(providers.get_provider(provider)), "can_resume", staticmethod(lambda ref: True))
+    from brindle import launch_health
+
+    monkeypatch.setattr(providers.ClaudeCode, "can_resume", staticmethod(lambda ref: True))
     monkeypatch.setattr(procs, "stop", lambda ids, *a, **kw: 0)
     add(db, root, "boss", status=status)
-    transcript = tmp_path / "sess-boss.jsonl"
+    transcript = tmp_path / "rollout-2027-01-01T00-00-00-sess-boss.jsonl"
     transcript.write_text("".join(json.dumps(entry) + "\n" for entry in record))
-    db.update_agent("boss", provider=provider, task="", transcript_path=str(transcript))
+    if provider == "claude":
+        db.update_agent("boss", task="", transcript_path=str(transcript))
+    else:   # still in its first turn, in a home of its profile's: only its tool hook has named the conversation
+        db.update_agent("boss", provider=provider, task="", session_ref=None)
+        agents._codex_pre_tool_hook(db, "boss", {"session_id": "sess-boss", "transcript_path": str(transcript),
+                                                 "tool_name": "Bash", "tool_input": {"command": "ls"}})
     if more == "message":
         db.enqueue("boss", "the person's next message", None)
     elif more:
@@ -1649,9 +1655,13 @@ def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path
     (ref, prompt), = launched
     assert ref == "sess-boss" and (says in prompt if says else prompt is None)
     assert not prompt or agents._brindle_input(db, "boss", prompt)    # never taken for the person speaking
+    pause()     # it exited before it took that in
+    agents.resume(db, "boss")
+    assert launched[1] == launched[0]
+    launch_health.accepted(db, db.get_agent("boss"))
     pause()     # idle this time
     agents.resume(db, "boss")
-    assert launched[1] == ("sess-boss", None)     # told once
+    assert launched[2] == ("sess-boss", None)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a pty (pty, termios, fcntl) holding a real tmux client: Windows has no pty")

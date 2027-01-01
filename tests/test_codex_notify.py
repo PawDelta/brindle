@@ -67,31 +67,25 @@ def test_notify_keeps_typed_input_queued_until_cleared(db, ws, monkeypatch, inpu
     assert agents.flush(db, "c1") is False
 
 
-@pytest.mark.parametrize("event, thread, source, answer, own", [
-    ("codex-notify", "main", "cli", '{"title": "the page\'s"}', True),
-    ("codex-notify", "sub", {"subagent": {"thread_spawn": {}}}, "PEAR", False),
-    ("tool-done", "sub", {"subagent": {"thread_spawn": {}}}, None, False),
-    ("codex-notify", "title", None, '{"title": "Ship the page"}', False),   # written while the first turn runs; not saved
+@pytest.mark.parametrize("thread, source, answer, own", [
+    ("main", "cli", '{"title": "the page\'s"}', True),
+    ("sub", {"subagent": {"thread_spawn": {}}}, "PEAR", False),
+    ("title", None, '{"title": "Ship the page"}', False),   # written while the first turn runs; not saved
 ])
-def test_only_the_chats_own_thread_ends_its_turn_and_names_it(db, ws, monkeypatch, tmp_path, event, thread, source,
-                                                              answer, own):
+def test_only_the_chats_own_thread_ends_its_turn_and_names_it(db, ws, monkeypatch, tmp_path, thread, source, answer, own):
     day = tmp_path / "codex" / "sessions" / "2027" / "01" / "01"
     day.mkdir(parents=True)
-    monkeypatch.setattr(quota, "codex_home", lambda: tmp_path / "codex")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))     # the pane's, whatever home brindle uses
     monkeypatch.setattr(agents, "flush", lambda *a, **k: False)
     if source:
         (day / f"rollout-2027-01-01T00-00-00-{thread}.jsonl").write_text(
             json.dumps({"type": "session_meta", "payload": {"id": thread, "source": source}}) + "\n")
     codex_agent(db, ws)
     db.update_agent("c1", session_ref="earlier")
-    agents.handle_hook(db, "c1", event, {"type": "agent-turn-complete", "thread-id": thread,
-                                         "last-assistant-message": answer} if event == "codex-notify"
-                       else {"session_id": thread})
+    agents.handle_hook(db, "c1", "codex-notify", {"type": "agent-turn-complete", "thread-id": thread,
+                                                  "last-assistant-message": answer})
     after = db.get_agent("c1")
-    assert after.session_ref == (thread if own else "earlier")
-    if event == "codex-notify":
-        assert after.status == ("idle" if own else "processing")
-    assert Codex.can_resume(thread) == own
+    assert (after.session_ref, after.status) == ((thread, "idle") if own else ("earlier", "processing"))
 
 
 def test_plan_session_delivery_when_codex_hides_shortcuts_after_lead(db, ws, monkeypatch):

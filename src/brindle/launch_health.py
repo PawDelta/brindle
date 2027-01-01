@@ -143,7 +143,13 @@ def _followup(agent_id: str, token: str) -> None:
 
 
 def accepted(db, agent) -> None:
-    """A turn hook confirms acceptance, including a pasted first task."""
+    """A turn hook confirms acceptance, including a pasted first task and what
+    a resumed chat was told (agents.CUT_OFF). Not the last hooks of a chat
+    being paused, whose cut-off was just recorded."""
+    from brindle import agents
+
+    if agent.parent_id is None and agent.status != "paused" and db.mark(agent.id, agents.CUT_OFF):
+        db.set_mark(agent.id, agents.CUT_OFF, None)
     row = db.conn.execute("SELECT argv_task, submitted_prompt FROM launch_health WHERE agent_id=?",
                           (agent.id,)).fetchone()
     if row and (row["argv_task"] or row["submitted_prompt"]):

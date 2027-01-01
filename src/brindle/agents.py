@@ -4922,7 +4922,7 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
             carry_on = None
             with (provider_homes.using(a.provider, a.config_home) if a.config_home is not None
                   else nullcontext()):      # where its CLI kept the conversation
-                if ref and not _can_resume(provider, a, ref):
+                if ref and not _can_resume(db, provider, a, ref):
                     ref = None  # nothing was ever said in it, or its CLI can't: start that agent fresh
                 if ref and a.id == root_id:
                     carry_on = _carry_on_prompt(db, a)
@@ -4994,7 +4994,8 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
         with guard:
             resumed.append(a)
         if a.id == root_id:
-            db.set_mark(a.id, CUT_OFF, None)    # told, or started afresh
+            if not carry_on:
+                db.set_mark(a.id, CUT_OFF, None)    # nothing to tell it; else kept until it takes it in
             # A verdict held for this resume (pipeline._send_back) while the chat was still
             # paused, past the look above. Once this look is over the chat is running, so
             # nothing more is held. Only a held one: a done row may be a verdict's on its way
@@ -5178,8 +5179,10 @@ def _note_cut_off(db: DB, a: Agent) -> None:
     """Record whether ``a``, about to be marked paused, is a session's chat
     stopped at work: in the middle of a turn (at a permission prompt too,
     which a restart takes away), or with background work that stops with it.
-    One paused already keeps what its pause recorded."""
-    if a.parent_id is not None or a.mode != "interactive" or a.status == "paused":
+    One paused already keeps what its pause recorded, and one that stopped
+    again before it took in what it was to be told (launch_health.accepted)
+    is still to be told that."""
+    if a.parent_id is not None or a.mode != "interactive" or a.status == "paused" or db.mark(a.id, CUT_OFF):
         return
     wait = db.get_agent_wait(a.id) if a.status == "waiting" else None
     told = None
@@ -5196,15 +5199,16 @@ def _carry_on_prompt(db: DB, root: Agent) -> str | None:
     turn, nor when the person had interrupted that turn themselves: no Stop
     hook follows an interrupt, so the status alone can't tell."""
     told = db.mark(root.id, CUT_OFF)
-    return told if told and not db.pending_count(root.id) and not _interrupted_by_person(root) else None
+    return told if told and not db.pending_count(root.id) and not _interrupted_by_person(db, root) else None
 
 
-def _interrupted_by_person(agent: Agent) -> bool:
+def _interrupted_by_person(db: DB, agent: Agent) -> bool:
     """Whether ``agent``'s conversation ends at the person's own interrupt, as
     Claude Code and Codex record one. False for a CLI whose record doesn't say."""
     from brindle import supervisor_state
 
-    path = transcript_file(agent) if agent.provider in ("claude", "codex") else None
+    path = (_codex_rollout(db, agent) if agent.provider == "codex"
+            else transcript_file(agent) if agent.provider == "claude" else None)
     for entry in reversed(supervisor_state._tail_entries(Path(path)) if path else []):
         if agent.provider == "codex":
             event = entry.get("payload")
@@ -5222,13 +5226,18 @@ def _interrupted_by_person(agent: Agent) -> bool:
     return False
 
 
-def _can_resume(provider, a: Agent, ref: str) -> bool:
+def _can_resume(db: DB, provider, a: Agent, ref: str) -> bool:
     """``provider.can_resume(ref)``, answered for a Claude agent from the
     transcript its hooks recorded (``transcript_path``) when that is ref's own
     file in the projects folder Claude's check looks in. That check lists every
     project folder: 1,820 on one machine, 0.01 s on a quiet interpreter but
     1.5-2 s of a daemon start's resume, its lookups queued behind the threads
-    busy beside it."""
+    busy beside it. For a Codex agent, from the file its hooks named."""
+    if provider.name == "codex":
+        from brindle import usage
+
+        rollout = _codex_rollout(db, a)
+        return rollout is not None and not usage.codex_subagent(rollout)
     path = a.transcript_path
     if provider.name == "claude" and path and os.path.basename(path) == f"{ref}.jsonl":
         projects = os.path.join(providers.claude_config_dir(), "projects")
@@ -10482,6 +10491,7 @@ def _codex_pre_tool_hook(db: DB, agent_id: str, payload: dict) -> dict:
 
         prompt_answer.settled(db, agent)   # see handle_hook
         launch_health.accepted(db, agent)
+        _note_codex_session(db, agent, payload)
         _note_staged_prompt(db, agent, payload)
     except Exception:  # noqa: BLE001 - bookkeeping never changes the answer
         log.exception("brindle: Codex PreToolUse bookkeeping failed")
@@ -10773,16 +10783,47 @@ def turn_succeeded(db: DB, agent: Agent, upstream: str | None = None) -> None:
 TURN_NOTIFY = ("codex-notify", "turn-notify")
 
 
+CODEX_ROLLOUT = "codex-rollout"   # mark: the file Codex keeps this agent's conversation in, as its hooks name it
+
+
+def _note_codex_session(db: DB, agent: Agent, payload: dict) -> None:
+    """Record the conversation a Codex tool hook fired in, from its first
+    tool call on: the notify command names it only once a turn has ended. A
+    sub-agent's hook gives the chat's session id, but its own file."""
+    sid, path = payload.get("session_id"), payload.get("transcript_path")
+    if not isinstance(sid, str) or not sid:
+        return
+    if sid != agent.session_ref:
+        db.update_agent(agent.id, session_ref=sid)
+    if isinstance(path, str) and path and not _subagent_of(payload) and path != db.mark(agent.id, CODEX_ROLLOUT):
+        db.set_mark(agent.id, CODEX_ROLLOUT, path)
+
+
+def _codex_rollout(db: DB, agent: Agent) -> Path | None:
+    """The file of ``agent``'s Codex conversation: the one its hooks named,
+    whatever home its profile runs it with, else the one under brindle's."""
+    from brindle import usage
+
+    ref, named = agent.session_ref, db.mark(agent.id, CODEX_ROLLOUT)
+    if not ref:
+        return None
+    if named and named.endswith(f"-{ref}.jsonl") and os.path.isfile(named):
+        return Path(named)
+    return usage.find_codex_rollout(ref, None, 0)
+
+
 def _codex_side_thread(thread, answer=None) -> bool:
     """Whether Codex's ``thread`` is one it runs beside the chat's own: a
     sub-agent's, or the one that writes the chat's title while its first turn
     runs (never saved, so known by its ``answer``). Its turn end isn't the
-    chat's, nor is its id what the chat resumes by."""
+    chat's, nor is its id what the chat resumes by. Asked in Codex's own
+    notify command, whose environment names the home it runs with."""
     from brindle import usage
 
     if not isinstance(thread, str) or not thread:
         return False
-    path = usage.find_codex_rollout(thread, None, 0)
+    home = os.environ.get("CODEX_HOME")
+    path = usage.find_codex_rollout(thread, None, 0, Path(home) if home else None)
     if path is not None:
         return usage.codex_subagent(path)
     try:
@@ -10873,9 +10914,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         answer = permission_request_decision(db, agent, payload, provider="codex")
         try:
             _note_staged_prompt(db, agent, payload)
-            sid = payload.get("session_id")
-            if isinstance(sid, str) and sid and sid != agent.session_ref and not _codex_side_thread(sid):
-                db.update_agent(agent_id, session_ref=sid)
+            _note_codex_session(db, agent, payload)
             if answer is None:
                 # Codex has no approval notification event.
                 db.set_status(agent_id, "waiting")
@@ -10887,7 +10926,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         db.stop_native_subagent(str(sub_id))
     if event == "subagent-stop" and agent.provider == "claude" and sid and agent.session_ref and sid != agent.session_ref:
         return None  # a subagent from a previous session can finish after relaunch
-    if sid and sid != agent.session_ref and not (agent.provider == "codex" and _codex_side_thread(sid)):
+    if sid and sid != agent.session_ref:
         db.update_agent(agent_id, session_ref=str(sid))
     transcript = payload.get("transcript_path")
     if transcript and agent.provider == "claude" and transcript != agent.transcript_path:
