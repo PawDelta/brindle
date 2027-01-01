@@ -2433,7 +2433,9 @@ def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
 
 def settle_question(db: DB, root_id: str, occurrence: str, *, dismissed: bool = False,
                     asked_by: str | None = None, answer: str | None = None, complete: bool = False) -> None:
-    """Release only the block the person answered or dismissed, keeping their ``answer``."""
+    """Release only the block the person answered or dismissed, keeping their ``answer``.
+    No older visual of the question can still be answered: a session has one open
+    choice visual at a time (visual_offers.authorize)."""
     with (nullcontext() if db.conn.in_transaction else db.tx()):
         question = inbox_question(db, root_id)
         if question == (occurrence, asked_by):
@@ -2475,7 +2477,8 @@ def user_spoke(db: DB, agent: Agent, words: str | None = None, *, complete: bool
         if ap and ap.state in ("blocked", "stalled"):
             if held(ap):
                 if question := inbox_question(db, agent.id, asked_only=True):
-                    memory = _question_memory(db, agent.id, question[0])
+                    # One asked by an older brindle has no place: it was open until now, so it's this one.
+                    memory = {"place": _question_place(db, agent.id), **_question_memory(db, agent.id, question[0])}
                     asked, whole = knowledge.kept_text(ap.question or "")
                     DB.set_mark_tx(db.conn, agent.id, _REPLIED_QUESTION, json.dumps(
                         {"occurrence": question[0], "question": asked, "asked_by": question[1] or agent.id,

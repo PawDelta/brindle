@@ -3843,6 +3843,8 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                        and (is_alive(other) or (other.created_at, other.id) < (agent.created_at, agent.id))
                        for other in db.list_agents()):
                     raise AgentError("this coding CLI already has an active Brindle agent")
+            if provider.name == "codex":     # its CODEX_HOME, whichever layer sets it
+                context.coding_env = _effective_window_env(agent, ws, m)
             argv = provider.command(context)
             # Past Windows' command line, a shorter prompt that reads the history
             # back is preferred to the task file the command fell back on.

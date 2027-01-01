@@ -1122,6 +1122,11 @@ def test_supervisor_resume_keeps_prompt(db, ws, monkeypatch, provider):
     monkeypatch.setenv("BRINDLE_CODEX_BIN", "/bin/codex")
     monkeypatch.setenv("BRINDLE_AGY_BIN", "/bin/agy")
     monkeypatch.setattr(agents, "launch_blockers", lambda *a, **k: [])
+    home = Path(ws.path) / "service-codex"      # a service's env moves it, over every other setting
+    home.mkdir()
+    (home / "config.toml").write_text('developer_instructions = "Answer in French."')
+    workspace_env = workspaces.workspace_env
+    monkeypatch.setattr(workspaces, "workspace_env", lambda *a, **k: {**workspace_env(*a, **k), "CODEX_HOME": str(home)})
     window = Mock(side_effect=RuntimeError("launch captured"))
     monkeypatch.setattr(agents, "_open_window", window)
     with pytest.raises(RuntimeError, match="launch captured"):
@@ -1138,6 +1143,7 @@ def test_supervisor_resume_keeps_prompt(db, ws, monkeypatch, provider):
     delivered = "\n".join([*launched, *standing, *filed, *queued])
     assert load_profile("supervisor", ws.repo_root).prompt.strip() in delivered
     assert "continue the task" in delivered
+    assert provider != "codex" or "Answer in French." in delivered
 
 
 def claude_rule_path(path):

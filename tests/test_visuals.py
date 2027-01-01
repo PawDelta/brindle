@@ -445,6 +445,8 @@ def test_question_ref_still_links_after_the_person_asks_to_see_the_question(db, 
     ws, boss, _ = session
     db.add_autopilot(boss.id)
     ref = autopilot.need_user(db, boss.id, "Which flow?", ask=True)
+    occurrence, scope, _ = json.loads(db.mark(boss.id, autopilot._ACTIVE_QUESTION))
+    db.set_mark(boss.id, autopilot._ACTIVE_QUESTION, json.dumps([occurrence, scope, {}]))    # open since before an update
     autopilot.user_spoke(db, boss, "visualize please", complete=True)
 
     v = visuals.publish(db, boss, "Release flow", "<p>flow</p>", "Which flow?", OPTIONS, question_ref=ref,
