@@ -3551,12 +3551,12 @@ class Codex(Provider):
     @staticmethod
     def can_resume(session_id: str) -> bool:
         """Codex can resume a session by its own id when its rollout file
-        exists under ``$CODEX_HOME/sessions``."""
+        exists under ``$CODEX_HOME/sessions``. Not a sub-agent's, which an
+        older brindle could record as the chat's (agents._codex_side_thread)."""
         from brindle import usage
 
-        if not session_id:
-            return False
-        return usage.find_codex_rollout(session_id, None, 0) is not None
+        path = usage.find_codex_rollout(session_id, None, 0) if session_id else None
+        return path is not None and not usage.codex_subagent(path)
 
     def command(self, ctx: LaunchContext) -> list[str]:
         spec = mcp_server_spec(ctx.agent_id)

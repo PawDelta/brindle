@@ -10773,9 +10773,30 @@ def turn_succeeded(db: DB, agent: Agent, upstream: str | None = None) -> None:
 TURN_NOTIFY = ("codex-notify", "turn-notify")
 
 
+def _codex_side_thread(thread, answer=None) -> bool:
+    """Whether Codex's ``thread`` is one it runs beside the chat's own: a
+    sub-agent's, or the one that writes the chat's title while its first turn
+    runs (never saved, so known by its ``answer``). Its turn end isn't the
+    chat's, nor is its id what the chat resumes by."""
+    from brindle import usage
+
+    if not isinstance(thread, str) or not thread:
+        return False
+    path = usage.find_codex_rollout(thread, None, 0)
+    if path is not None:
+        return usage.codex_subagent(path)
+    try:
+        said = json.loads(answer) if isinstance(answer, str) else None
+    except ValueError:
+        return False
+    return isinstance(said, dict) and list(said) == ["title"]
+
+
 def handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | None:
     """Called from ``brindle _hook <event>`` inside the agent's own process tree.
     Returns JSON for Claude Code to read on stdout, or None."""
+    if event == "codex-notify" and _codex_side_thread(payload.get("thread-id"), payload.get("last-assistant-message")):
+        return None
     turn_end = event == "stop" or (event in TURN_NOTIFY and payload.get("type") == "agent-turn-complete")
     before = db.get_agent(agent_id) if turn_end else None
     out = _handle_hook(db, agent_id, event, payload)
@@ -10853,7 +10874,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         try:
             _note_staged_prompt(db, agent, payload)
             sid = payload.get("session_id")
-            if isinstance(sid, str) and sid and sid != agent.session_ref:
+            if isinstance(sid, str) and sid and sid != agent.session_ref and not _codex_side_thread(sid):
                 db.update_agent(agent_id, session_ref=sid)
             if answer is None:
                 # Codex has no approval notification event.
@@ -10866,7 +10887,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         db.stop_native_subagent(str(sub_id))
     if event == "subagent-stop" and agent.provider == "claude" and sid and agent.session_ref and sid != agent.session_ref:
         return None  # a subagent from a previous session can finish after relaunch
-    if sid and sid != agent.session_ref:
+    if sid and sid != agent.session_ref and not (agent.provider == "codex" and _codex_side_thread(sid)):
         db.update_agent(agent_id, session_ref=str(sid))
     transcript = payload.get("transcript_path")
     if transcript and agent.provider == "claude" and transcript != agent.transcript_path:
