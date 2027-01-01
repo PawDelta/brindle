@@ -6,9 +6,11 @@ interface EmojiProps {
   emoji: string;
   /** A number is in pixels. Inline emoji inherit the surrounding font size. */
   size?: number | string;
+  /** Drawn over a text field: takes exactly the room the system's emoji takes there. */
+  typed?: boolean;
 }
 
-export const Emoji = memo(function Emoji({ emoji, size = "1em" }: EmojiProps) {
+export const Emoji = memo(function Emoji({ emoji, size = "1em", typed }: EmojiProps) {
   const [, refresh] = useState(false);
   const art = emojiArt(emoji);
   const listed = isListedEmoji(emoji);
@@ -21,6 +23,13 @@ export const Emoji = memo(function Emoji({ emoji, size = "1em" }: EmojiProps) {
     return () => { active = false; };
   }, [emoji, art, listed]);
 
+  if (typed) {
+    return (
+      <span className="brindle-emoji-typed" style={{ color: art ? "transparent" : undefined }}>
+        {emoji}{art && <img alt="" src={`data:image/svg+xml,${encodeURIComponent(art)}`} />}
+      </span>
+    );
+  }
   if (listed === false) return <span style={{ fontSize: size }}>{emoji}</span>;
   return (
     <span className="brindle-emoji" role="img" aria-label={emoji} style={{ width: size, height: size }}>
@@ -33,6 +42,8 @@ export const Emoji = memo(function Emoji({ emoji, size = "1em" }: EmojiProps) {
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const candidate = /[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}\u20e3\u{1f9b0}-\u{1f9b3}]/u;
 
+export const hasEmoji = (text: string): boolean => candidate.test(text);
+
 export function isShortEmojiMessage(text: string): boolean {
   if (!candidate.test(text)) return false;
   let count = 0;
@@ -43,9 +54,10 @@ export function isShortEmojiMessage(text: string): boolean {
   return count > 0;
 }
 
-export function EmojiText({ text, size, renderPlain = (plain) => plain }: {
+export function EmojiText({ text, size, typed, renderPlain = (plain) => plain }: {
   text: string;
   size?: number | string;
+  typed?: boolean;
   renderPlain?: (text: string) => ReactNode;
 }) {
   if (!candidate.test(text)) return renderPlain(text);
@@ -54,7 +66,7 @@ export function EmojiText({ text, size, renderPlain = (plain) => plain }: {
   for (const { segment, index } of segmenter.segment(text)) {
     if (!candidate.test(segment)) continue;
     if (index > start) parts.push(<Fragment key={start}>{renderPlain(text.slice(start, index))}</Fragment>);
-    parts.push(<Emoji key={index} emoji={segment} size={size} />);
+    parts.push(<Emoji key={index} emoji={segment} size={size} typed={typed} />);
     start = index + segment.length;
   }
   if (start < text.length) parts.push(<Fragment key={start}>{renderPlain(text.slice(start))}</Fragment>);

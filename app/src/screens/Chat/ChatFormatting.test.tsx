@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useId, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { openExternal } from "../../api/open";
@@ -33,6 +33,19 @@ it("inserts a picked emoji at the caret and returns focus to the draft", async (
   fireEvent.click(await screen.findByRole("option", { name: /^grinning face$/i }));
   expect(expanded.value).toBe("a😀😀");
   expect(document.activeElement).toBe(expanded);
+});
+
+it("shows brindle's emoji in the message box before it is sent", async () => {
+  render(<Draft initial="nice " />);
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+  expect(screen.queryByTestId("typed-emoji")).toBeNull();
+  fireEvent.change(box, { target: { value: "nice 😀 work" } });
+  const typed = screen.getByTestId("typed-emoji");
+  await waitFor(() => expect(typed.querySelector("img")?.src).toMatch(/^data:image\/svg/));
+  expect(typed.textContent).toBe("nice 😀 work\u200b");
+  expect(box.value).toBe("nice 😀 work");
+  fireEvent.change(box, { target: { value: "nice" } });
+  expect(screen.queryByTestId("typed-emoji")).toBeNull();
 });
 
 it("preserves emoji sequences and literal code when rendering a highlighted preview", () => {
