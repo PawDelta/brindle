@@ -28,6 +28,7 @@ it("lists the report events in engine order and drafts them through the client",
   render(<MissedReportCard client={client} onDrafted={() => {}} />);
   const card = await screen.findByRole("article");
   expect(within(card).getAllByRole("listitem").map((row) => row.textContent)[1]).toBe(report.events[1].line);
+  await act(async () => {});   // the card can be found before its effects run, and with them its subscription
   // An open report follows a change of time format made in another window.
   const times = () => [card.querySelector("time")!.textContent, within(card).getAllByRole("listitem")[0].textContent];
   act(() => setTimeFormat("24-hour"));
