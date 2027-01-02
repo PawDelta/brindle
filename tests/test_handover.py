@@ -9,12 +9,13 @@ their assertions) against a tree without it."""
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from conftest import sh
-from brindle import (agents, autopilot, limit_report, plugins, provider_switch, providers, quota, routing_goal,
-                     subscription_usage, tasks, workspaces)
+from brindle import (agents, autopilot, cull, limit_report, plugins, provider_switch, providers, quota, routing_goal,
+                     subscription_usage, tasks, workspaces, worktree_cleanup)
 from brindle.db import Agent
 from brindle.profiles import load_profile
 
@@ -303,6 +304,75 @@ def test_recovery_adopts_only_the_launch_its_handover_recorded(db, setup, monkey
     assert db.get_agent("other").task == "Write the docs" and db.get_agent("other").dismissed_at is None
     assert [s["profile"] for s in spawned] == ["dev.gemini"]          # its own replacement, started now
     assert db.get_task(task.id).agent_id == "new1" and db.get_agent("w1").status == "rewound"
+
+
+def test_a_parked_worker_whose_provider_stays_out_keeps_waiting_and_says_so(db, setup, monkeypatch):
+    from brindle import handover
+
+    _, spawned, _, _ = setup
+    resumed, told = [], []
+    monkeypatch.setattr(agents, "resume", lambda db_, root, only=None, **kw: resumed.append(set(only or ())))
+    monkeypatch.setattr(handover, "replacement", lambda *a, **kw: None)     # as when its size is locked
+    out_of("claude", time.time() + 10 * 60)
+    cut_off(db, "w1")
+    monkeypatch.setattr(handover, "_tell", lambda db_, worker, what: told.append(worker.id))
+
+    out_of("claude", RESET)                             # at the promised time another limit holds it
+    later = time.time() + 11 * 60
+    handover.sweep(db, now=later)
+    # Cleanup, long past stale_after, leaves it: closed, it would never be resumed.
+    monkeypatch.setattr(cull.tmux, "list_panes", lambda: {})
+    monkeypatch.setattr(cull.procs, "table", lambda: {})
+    monkeypatch.setattr(cull.procs, "all_agent_ids", lambda t: [])
+    monkeypatch.setattr(cull, "clean_locks", lambda db_, now: 0)
+    monkeypatch.setattr(cull, "note_stuck", lambda db_, now, panes: [])
+    monkeypatch.setattr(cull.agents, "pane_owners", lambda db_, panes=None: {})
+    monkeypatch.setattr(cull, "workspaces_merged", lambda ws: True)
+    cull.sweep(db, now=later + 3600)
+    cull.prune_stale_agents(db, now=later + 3600)
+    assert told == ["w1"] and resumed == []
+    assert db.get_agent("w1").status == "paused" and db.get_agent("w1").dismissed_at is None
+    told.clear()                                        # then it is still out, with no reset known: told once
+    monkeypatch.setattr(limit_report, "health_of", lambda *a: SimpleNamespace(ok=False, until=None))
+    handover.sweep(db, now=RESET + 1)
+    handover.sweep(db, now=RESET + 60)
+    assert told == ["w1"] and resumed == []
+    monkeypatch.setattr(limit_report, "health_of", lambda *a: SimpleNamespace(ok=True, until=None))
+    handover.sweep(db, now=RESET + 1)
+    assert resumed == [{"w1"}] and spawned == []
+
+
+@pytest.mark.variant("an earlier report and a merged branch read as finished, so its worktree was removed before the resume")
+def test_a_parked_fixing_worker_keeps_its_merged_worktree(db, setup):
+    ws, _, _, _ = setup
+    (Path(ws.path) / "notes.txt").unlink()
+    workspaces.merge_back(db, ws)
+    db.update_agent("w1", pipeline="fixing", result="Parsed the flags")
+    out_of("claude", time.time() + 10 * 60)
+    cut_off(db, "w1")
+    assert db.get_agent("w1").status == "paused"
+    cull.prune_retired(db, now=time.time() + 3600)
+    worktree_cleanup.sweep_workspaces(db, time.time() + 3 * 3600)
+    assert db.get_workspace(ws.id) is not None and Path(ws.path).is_dir()
+
+
+@pytest.mark.variant("cleanup judged the worker before it was parked, and closed it after")
+def test_a_worker_parked_while_cleanup_looks_at_it_is_left_open(db, setup, monkeypatch):
+    db.set_status("w1", "idle")
+    monkeypatch.setattr(cull.tmux, "list_panes", lambda: {})
+    monkeypatch.setattr(agents, "same_server", lambda a, panes=None: True)
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: False)
+    out_of("claude", time.time() + 10 * 60)
+
+    def merged(ws):
+        if db.get_agent("w1").status == "idle":
+            cut_off(db, "w1")
+        return True
+
+    monkeypatch.setattr(cull, "workspaces_merged", merged)
+    cull.prune_stale_agents(db, now=time.time() + 3600)
+    w1 = db.get_agent("w1")
+    assert (w1.status, w1.dismissed_at) == ("paused", None)
 
 
 def test_a_parked_worker_waits_for_its_paused_session(db, setup, monkeypatch):

@@ -113,6 +113,23 @@ def _in_state(db: DB, *states: str) -> list[Handover]:
     return [Handover(**dict(r)) for r in rows]
 
 
+def waiting(db: DB, agent: Agent) -> bool:
+    """Whether ``agent`` is paused for its provider or the person's answer: brindle still owes it a resume."""
+    return agent.status == "paused" and any(
+        h.from_agent == agent.id and _still_at(agent, h) for h in _in_state(db, PARKED, CLAIMED, *OPEN))
+
+
+def waits_for_limit(db: DB, agent: Agent) -> bool:
+    """A worker stopped for a provider's usage limit: it comes back on its own, or once the person
+    answers, so no cleanup may close it or remove its worktree."""
+    from brindle import autopilot
+
+    if agent.status != "paused":
+        return False
+    ap = db.get_autopilot(autopilot.root_of(db, agent.id))
+    return agent.id in autopilot.usage_paused_ids(ap) or waiting(db, agent)
+
+
 def chain_of(db: DB, agent_id: str) -> str:
     """The task ``agent_id`` works on, as handovers know it: its chain when it
     took over from another worker, else its own id."""
@@ -248,6 +265,10 @@ def _next(db: DB, h: Handover, ws: Workspace, now: float) -> str | None:
         return _park(db, h, now)
     pick = replacement(db, agent, ws, ran_on(db, h.chain, agent.profile))
     if pick is None:
+        if agent.status == "paused":    # brindle paused it and promised to resume it: released, nothing would
+            return _pause(db, h, PARKED, now, detail=(
+                "its provider isn't back yet and no other model can take its task, so the worker stays paused "
+                f"with its work and brindle resumes it once its provider is back ({_until(h)})"))
         _move(db, h, RELEASED, now, detail="no other provider can take its task now")
         return None
     if per_token(pick, ws.repo_root):
@@ -747,10 +768,14 @@ def _due(db: DB, h: Handover, now: float) -> str | None:
         return None
     if not _move(db, h, CLAIMED, now):
         return None
+    told_until = h.until_ts
     h = get(db, h.id)
     if not health.ok:
         ws = db.get_workspace(worker.workspace_id)
         done = _next(db, _set(db, h, now, until_ts=health.until), ws, now) if ws else None
+        # With no reset time known it is looked at on every sweep: the same wait is told once.
+        if done and get(db, h.id).state == PARKED and health.until == told_until:
+            return None
         if done:
             _tell(db, worker, done)
         return f"handover of {worker.id}: {done}" if done else None
