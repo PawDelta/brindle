@@ -1609,6 +1609,8 @@ CODEX_ESC = [{"type": "event_msg", "payload": {"type": "task_started"}},
 CODEX_DONE = [*CODEX_ESC[:1], {"type": "event_msg", "payload": {"type": "task_complete"}}]
 
 
+@pytest.mark.variant("each way a chat stops, and what it was doing, is a path that left a real one idle or would "
+                     "restart work that had ended; they differ by stored state and the CLI's record, not by line")
 @pytest.mark.parametrize("provider, status, cut, record, more, says", [
     ("claude", "processing", "pause", [CUT_TOOL], None, "middle of a turn"),    # it sat idle for hours
     ("claude", "processing", "crash", [CUT_TOOL], None, "middle of a turn"),    # no pause was recorded

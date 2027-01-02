@@ -67,6 +67,8 @@ def test_notify_keeps_typed_input_queued_until_cleared(db, ws, monkeypatch, inpu
     assert agents.flush(db, "c1") is False
 
 
+@pytest.mark.variant("what Codex's notify really sends: a sub-agent's turn and the unsaved title writer's reach "
+                     "brindle as the chat's own would, and each ended its turn and took its id")
 @pytest.mark.parametrize("thread, source, answer, own", [
     ("main", "cli", '{"title": "the page\'s"}', True),
     ("sub", {"subagent": {"thread_spawn": {}}}, "PEAR", False),
