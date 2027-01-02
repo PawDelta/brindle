@@ -203,7 +203,7 @@ def _require_comparable(c: sqlite3.Connection, p: dict, n: int) -> dict:
     if plans._draft_open(p, v):
         raise ServiceError("draft_open", f"A new draft is open on version {n}. Discard it, or approve the next "
                            "version, before comparing the plan with the code.", 409)
-    if plan_revision_requests.unopened(c, plan_id=p["id"]) is not None:
+    if plan_revision_requests.unopened(c, plan_id=p["id"]):
         raise ServiceError("draft_open", f"The person accepted revising version {n}, and its draft is still being "
                            "opened. Wait for it before comparing the plan with the code.", 409)
     if v["state"] not in COMPARABLE:

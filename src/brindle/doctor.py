@@ -1133,8 +1133,16 @@ def _agent_preference_issues(db, cfg, repo, workspace, *, user_only):
         return reason
 
     @lru_cache(maxsize=None)
+    def allowed(size):
+        """``choices``, but only a converted lock's own list while it holds."""
+        if cfg.routing_rules is False or not autopilot.tier_locked(cfg, size):
+            return choices(size)
+        names, _ = cfg.migrated_lists.get(size, ([], None))
+        return [name for name in choices(size) if name in names]
+
+    @lru_cache(maxsize=None)
     def eligible(size):
-        pool = choices(size)
+        pool = allowed(size)
         rule = rules.get(size, {})
         return routing_rules.apply_rule(size, rule, pool) if rule else pool
 
@@ -1156,11 +1164,11 @@ def _agent_preference_issues(db, cfg, repo, workspace, *, user_only):
             if not reason or isinstance(reason, autopilot._QuotaWait):
                 continue
             locked = (size == "supervisor" and cfg.routing_locked.get(size)) or (
-                cfg.routing_rules is False and (agent != "reviewer" or not cfg.review_profile
-                                                or cfg.routing_locked.get(size)))
+                cfg.routing_rules is False and (agent != "reviewer" or not cfg.review_profile)) or (
+                size == "reviewer" and autopilot.tier_locked(cfg, size))
             candidates = [name for name in backups if preference_problem(size, name, pin_pool) is None]
             if not locked:
-                candidates.extend(choices(size))
+                candidates.extend(allowed(size))
             if rule := rules.get(size):
                 candidates = routing_rules.apply_rule(size, rule, candidates, pins=backups)
             fallback = next(iter(candidates), None)

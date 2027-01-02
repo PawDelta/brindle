@@ -3081,8 +3081,8 @@ export class DaemonClient {
     return this.post<{ accepted: boolean }>(`${this.sessionPath(root)}/visual-offer`, { offer, accept });
   }
 
-  planRevisionRequest(root: string) {
-    return this.get<RevisionRequest | null>(`${this.sessionPath(root)}/plan-revision-request`);
+  planRevisionRequests(root: string) {
+    return this.get<RevisionRequest[]>(`${this.sessionPath(root)}/plan-revision-request`);
   }
 
   /* The person's answer to the request on screen; a plan that has moved on makes this a 409. */

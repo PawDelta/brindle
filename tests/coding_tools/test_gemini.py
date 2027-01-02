@@ -45,6 +45,18 @@ def test_gemini_launches_with_consented_worktree(tmp_path, monkeypatch, auth, au
     monkeypatch.setattr(git, "out", lambda *_: "")
     monkeypatch.setattr(git, "exclude_name", lambda *_: None)
     monkeypatch.setattr(git, "checkout_lock", lambda *_: nullcontext())
+    monkeypatch.setattr(gemini, "_system_directory", lambda: tmp_path / "system")
+    unused = tmp_path / "home/.gemini/policies"
+    unused.mkdir(parents=True)
+    (unused / "allow.toml").write_text('[[rule]]\ntoolName = "replace"\ndecision = "allow"\npriority = 999\n')
+    # policyPaths replaces the user policy directory, so Gemini never loads the allow rule above.
+    (tmp_path / "home/.gemini/settings.json").write_text(json.dumps({"policyPaths": ["custom"]}))
+    policy_dir = tmp_path / "custom"
+    policy_dir.mkdir()
+    (policy_dir / "deny.toml").write_text('[[rule]]\ntoolName = "run_shell_command"\ndecision = "deny"\npriority = 999\n')
+    # An allow rule for one MCP server's tools approves no shell or edit tool.
+    (policy_dir / "mcp.toml").write_text(
+        '[[rule]]\nmcpName = "docs"\ntoolName = "*"\ndecision = "allow"\npriority = 999\n')
     dotenv = {"GOOGLE_GENAI_USE_GCA": "true", "GOOGLE_API_KEY": "dotenv-vertex", "GEMINI_API_KEY": "dotenv-studio"}
     (tmp_path / ".env").write_text("\n".join(f"{key}={value}" for key, value in dotenv.items()))
     argv = providers.get_provider("gemini").command(ctx)
@@ -87,6 +99,68 @@ def test_gemini_refuses_conflicting_system_auth(tmp_path, monkeypatch, user_setu
     with pytest.raises(ComplianceError):
         providers.get_provider("gemini").command(ctx)
     assert not (tmp_path / ".gemini").exists()
+
+
+@pytest.mark.parametrize("layer,settings", [
+    pytest.param("system.json", {"general": {"defaultApprovalMode": "auto_edit"}}, id="system-auto-edit",
+                 marks=pytest.mark.variant("The system settings override has its own path")),
+    pytest.param("system-defaults.json", {"general": {"defaultApprovalMode": "auto_edit"}}, id="defaults-auto-edit",
+                 marks=pytest.mark.variant("The system defaults are read from a separate file")),
+    pytest.param("home/.gemini/settings.json", {"general": {"defaultApprovalMode": "auto_edit"}}, id="user-auto-edit",
+                 marks=pytest.mark.variant("User settings are loaded from the pane home")),
+    pytest.param(".gemini/settings.json", {"general": {"defaultApprovalMode": "auto_edit"}}, id="workspace-auto-edit",
+                 marks=pytest.mark.variant("Workspace settings are checked when generating local settings")),
+    pytest.param(".gemini/settings.json", {"tools": {"allowed": ["ShellTool(git status)"]}}, id="shell-prefix",
+                 marks=pytest.mark.variant("Shell aliases with command prefixes still preapprove tool calls")),
+    pytest.param(".gemini/settings.json", {"tools": {"core": ["replace"]}}, id="core-edit",
+                 marks=pytest.mark.variant("The core tool allowlist also preapproves edits")),
+    pytest.param(".gemini/settings.json", {"allowedTools": ["write_file"]}, id="legacy-allowed",
+                 marks=pytest.mark.variant("The legacy top-level allowed list is checked")),
+    pytest.param(".gemini/settings.json", {"coreTools": ["run_shell_command"]}, id="legacy-core",
+                 marks=pytest.mark.variant("The legacy top-level core list is checked")),
+    pytest.param(".gemini/settings.json", {"general": {"defaultApprovalMode": "${MODE:-auto_edit}"}},
+                 id="expanded-approval-mode", marks=pytest.mark.variant("Gemini expands approval mode placeholders")),
+    pytest.param("system/policies/allow.toml", 'toolName = "run_shell_command"', id="system-policy",
+                 marks=pytest.mark.variant("The system policy directory is independent of the settings override")),
+    pytest.param("home/.gemini/policies/allow.toml", 'toolName = ["read_file", "replace"]', id="user-policy",
+                 marks=pytest.mark.variant("The pane home policy directory supports arrays of tool names")),
+    pytest.param(".gemini/policies/allow.toml", 'toolName = "*"', id="workspace-policy",
+                 marks=pytest.mark.variant("The workspace policy directory can contain wildcard rules")),
+    pytest.param("custom/allow.toml", 'toolName = "write_file"', id="explicit-policy",
+                 marks=pytest.mark.variant("policyPaths can reference a relative file directly")),
+    pytest.param("admin/allow.toml", 'toolName = "run_shell_command"', id="explicit-admin-policy",
+                 marks=pytest.mark.variant("adminPolicyPaths can reference a separate relative policy file")),
+    pytest.param("home/allow.toml", 'toolName = "replace"', id="home-policy",
+                 marks=pytest.mark.variant("A bare ~ is the pane home, not a missing folder of that name")),
+    pytest.param("home/shared/allow.toml", 'toolName = "replace"', id="userprofile-policy",
+                 marks=pytest.mark.variant("Gemini expands %userprofile% on every platform and in any case")),
+])
+def test_gemini_refuses_auto_approve(tmp_path, monkeypatch, user_setup, layer, settings):
+    user_setup("api_key")
+    path = tmp_path / layer
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.suffix == ".toml":
+        path.write_text(f'[[rule]]\n{settings}\ndecision = "allow"\npriority = 999\n')
+        policy = {"custom": {"policyPaths": [layer]}, "admin": {"adminPolicyPaths": [layer]},
+                  "home": {"policyPaths": ["~"]}, "shared": {"policyPaths": ["%UserProfile%/shared"]}}.get(path.parent.name)
+        if policy:
+            (tmp_path / "system.json").write_text(json.dumps(policy))
+    else:
+        path.write_text(json.dumps(settings))
+    monkeypatch.setattr(gemini, "_system_directory", lambda: tmp_path / "system")
+    home = str(tmp_path / "home")
+    env = {"GEMINI_API_KEY": "fake", "HOME": home, "USERPROFILE": home,
+           "GEMINI_CLI_SYSTEM_SETTINGS_PATH": str(tmp_path / "system.json")}
+    ctx = providers.LaunchContext("agent", Profile("test", "", "gemini", ""), "work",
+                                  cwd=str(tmp_path), coding_mode="unattended", own_worktree=True, coding_env=env)
+    monkeypatch.setattr(providers_install, "found", lambda _: "/vendor/bin/gemini")
+    monkeypatch.setattr(providers_install, "probe_version", lambda _: "0.74.1")
+    monkeypatch.setattr(git, "out", lambda *_: "")
+    monkeypatch.setattr(git, "exclude_name", lambda *_: None)
+    monkeypatch.setattr(git, "checkout_lock", lambda *_: nullcontext())
+    with pytest.raises(ComplianceError):
+        providers.get_provider("gemini").command(ctx)
+    assert not (tmp_path / ".gemini/brindle-trust.json").exists()
 
 
 def test_gemini_refuses_consent_from_a_repo_profile(tmp_path, monkeypatch, user_setup):

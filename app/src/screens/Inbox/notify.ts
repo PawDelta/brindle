@@ -24,7 +24,7 @@ const MESSAGE_KINDS = new Set(["chat_mention", "chat_direct", "chat_thread_reply
 
 const STOPPED_WORK = new Set([
   "permission", "question", "paused", "waiting", "credentials", "failed", "login", "setup",
-  "plan_paused", "provider_switch", "handover", "plan_offer", "review", "review_requested",
+  "plan_paused", "plan_revision_requested", "provider_switch", "handover", "plan_offer", "review", "review_requested",
   "changes_requested", "github_review", "access_requested", "pr_ready", "pr_failed", "merge_failed", "job_incident",
   "local_model_running",
 ]);

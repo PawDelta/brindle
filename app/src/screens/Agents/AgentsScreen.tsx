@@ -455,7 +455,7 @@ export function AgentsScreen({ client, onNavigate }: AgentsScreenProps) {
         <section className={`${notice} mb-s2 mt-s1 flex flex-wrap items-center gap-s1`} aria-label="What’s changed" data-testid="migration">
           <b>What’s changed</b>
           <span className="min-w-0 flex-[1_1_220px] text-[13px] text-ink-2">
-            Brindle now selects models automatically. Your existing pins stay in place. Review the Models table if you want to add a rule. No action is required.
+            Brindle now selects models automatically. Your existing pins stay in place, and a size you locked uses only its own models until you save a new rule for it. Review the Models table if you want to add a rule. No action is required.
           </span>
           <button type="button" className={quiet} disabled={busy} onClick={() => void dismissNotice()}>
             Dismiss

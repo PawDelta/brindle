@@ -16,6 +16,7 @@ from brindle.service import inbox
 from brindle.service.dto import InboxItemDTO, PersonDTO, WaitingApprovalDTO
 from test_plans import asked
 from plan_drafts import waiting_draft
+from test_plan_versions import REPO, ROOT, building, clock, plan  # noqa: F401 - fixtures
 
 _REAL_SIGNIN_CHECK = signin_pause.check
 
@@ -1926,3 +1927,26 @@ def test_need_user_naming_an_open_card_question_repeats_nothing(db, repo, monkey
     else:
         routes_actions.goal_plan_offer(db, {}, {"root": "r1", "accept": False, "offer": offer})
     assert ask(ref)
+
+
+def test_plan_revision_request_is_the_plans_one_card_until_answered(db, plan, clock, monkeypatch):  # noqa: F811
+    from brindle import plan_ownership, plan_revision_requests
+    from brindle.approval_sources import PERSON_IN_APP
+
+    building(db, clock)
+    ready = InboxItemDTO(kind=plan_ownership.SHIP_READY, reason="ready to ship?", plan_id=plan, agent_id=ROOT,
+                         root_id=ROOT, workspace_id="ws1", request_id="")
+    monkeypatch.setattr(plan_ownership, "ship_inbox_items",
+                        lambda _db, repo, _me: [ready] if repo in (None, REPO) else [])
+
+    def cards(repo=None):
+        return [(i.kind, i.request_id) for i in inbox.items(db, repo) if i.root_id == ROOT]
+
+    before = cards()
+    asked_for = plan_revision_requests.request(db, db.get_agent(ROOT), plan, 1, 1, "The API can't filter by org.")
+    assert cards() == cards(REPO) == [(inbox.PLAN_REVISION, asked_for["id"])]
+    assert cards("/another/repo") == []
+    with patch.object(identity_lock, "locked_by", lambda root_id: root_id == ROOT):
+        assert cards() == []
+    plan_revision_requests.resolve(db, ROOT, asked_for["id"], 1, 1, False, approval=PERSON_IN_APP)
+    assert cards() == before == [(ready.kind, "")]

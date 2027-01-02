@@ -329,7 +329,7 @@ def resolve_offer(db: DB, params: dict, body: dict) -> Any:
 
 @_json
 def session_plan_revision_request(db: DB, request: Request) -> Any:
-    """The builder's open request to revise the plan it is building, or null."""
+    """The builder's open requests to revise the plans it is building, one for each plan that asks."""
     from brindle import plan_revision_requests
 
     return plan_revision_requests.current(db, request.path_params["id"])

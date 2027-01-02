@@ -105,8 +105,8 @@ def test_second_review_fills_its_slot_with_an_available_model(db, repo, branch, 
     assert len(started) == (3 if checks else 2)
     first, second = sorted((a for a in started if a.id not in dead), key=lambda a: db.review_slot(a.id))
     assert all(a.provider == "claude" for a in started)
-    # Whichever launches second gives way, even a primary queued on the same profile.
-    assert load_profile(first.profile).model != load_profile(second.profile).model
+    # Whichever launches second gives way, unless the reviewer is locked.
+    assert (load_profile(first.profile).model == load_profile(second.profile).model) is checks
     sha = gates.head(ws)
     db.add_review(ws.id, sha, first.id, True, "approved")
     assert pipeline.second_review_pending(db, cfg, worker, ws)
