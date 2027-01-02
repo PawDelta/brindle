@@ -169,6 +169,7 @@ describe("NewSession", () => {
     };
     setup(daemon);
     fireEvent.change(await screen.findByLabelText("What should brindle work on?"), { target: { value: "Project A work" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Session runs on:/ })).toHaveProperty("disabled", false));
     fireEvent.click(screen.getByRole("button", { name: /^Session runs on:/ }));
     fireEvent.click(screen.getByRole("menuitemradio", { name: /^Claude Code/ }));
     fireEvent.click(await startButton());
