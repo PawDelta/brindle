@@ -831,6 +831,11 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
                                     c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=?",
                                               (json.dumps(asdict(approval)), aid, LAUNCH_BILLING))
                                 _approve_exclusions(db, new.id, excluding)
+                        elif excluding := _excluding(db, new, db.get_workspace(new.workspace_id)).get(new.provider):
+                            # Excluded since: only a fresh preview can show the person that.
+                            if by_agent:
+                                _refuse_excluded(to_provider, excluding)
+                            raise agents.AgentError("Routing changed for this provider. Review it and select a provider again.")
                         return _complete(db, old.id, new)
             if row["state"] not in ("switching", "failed"):
                 raise agents.AgentError("the session's earlier provider switch needs reconciliation")
@@ -897,8 +902,13 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
             routes = _worker_routes(db, root_id, to_provider, paid_workers)
             check_exclusions()    # the routes skip this provider's exclusions, and the pause took time
             _ensure_source_owner(claim)
+
+            def final_routes():
+                check_exclusions()    # starting the successor took time too
+                return routes
+
             new = provider_switch.handover_supervisor(db, live, ws, to_provider, now, pause_old=False,
-                                                      fresh=True, before_release=stage_successor, worker_routes=routes)
+                                                      fresh=True, before_release=stage_successor, worker_routes=final_routes)
         except Exception:
             with db.tx() as c:
                 c.execute("DELETE FROM session_switches WHERE root_id=? AND new_root_id IS NULL "

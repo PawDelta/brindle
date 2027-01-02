@@ -344,8 +344,11 @@ def test_continue_interrupted_handover_requires_recovery_from_either_id(db, repo
     for result in results:
         assert result.exit_code != 0 and "brindle switch codex --session root" in result.output
     config.set_repo(str(repo), "exclude_providers", ["codex"])    # the person finishes the switch knowing this
-    cli.switch_session_cmd("root", "codex", session_switch.recovery_billing_revision(db, "root", "codex", NOW))
-    assert not launched    # an agent can't
+    for seen in ("the original", session_switch.recovery_billing_revision(db, "root", "codex", NOW)):
+        cli.switch_session_cmd("root", "codex", seen)    # an agent can't
+    with pytest.raises(agents.AgentError, match="Review it"):    # nor an app form opened before it was excluded
+        session_switch.switch(db, "root", "codex", NOW, expected_per_token=False, billing_revision="the original")
+    assert not launched
     result = runner.invoke(cli.app, ["switch", "codex", "--session", "root"])
     assert result.exit_code == 0, result.output
     assert launched == [successor]
@@ -731,12 +734,14 @@ def test_person_can_switch_to_a_provider_excluded_from_routing(db, repo, world, 
         "An agent's switch could move an attached repo's worker to a provider excluded while it waited to claim")),
     pytest.param("pause", marks=pytest.mark.variant(
         "An agent's switch could move an attached repo's worker to a provider excluded during the pause")),
+    pytest.param("transfer", marks=pytest.mark.variant(
+        "An agent's switch could move an attached repo's worker to a provider excluded while its successor started")),
 ])
 def test_attached_repo_exclusion_needs_the_person(db, repo, world, tmp_path, monkeypatch, moment):
     from contextlib import contextmanager
     from dataclasses import replace
 
-    from brindle import config
+    from brindle import config, milestone_gate
 
     ws = _session(db, repo)
     attached = tmp_path / "attached"
@@ -749,7 +754,7 @@ def test_attached_repo_exclusion_needs_the_person(db, repo, world, tmp_path, mon
     command = session_switch.self_switch_command(db, "root", "codex", NOW)
     monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
     monkeypatch.setattr(agents, "_launch", launch)
-    lock, pause = agents.delivery_lock, session_switch._pause_tree
+    lock, pause, landing = agents.delivery_lock, session_switch._pause_tree, milestone_gate.landing_owner_lock
 
     def exclude():
         config.set_repo(str(attached), "exclude_providers", ["codex"])
@@ -760,15 +765,24 @@ def test_attached_repo_exclusion_needs_the_person(db, repo, world, tmp_path, mon
             exclude()
             yield
 
+    @contextmanager
+    def transferring(root_id):
+        with landing(root_id):
+            exclude()
+            yield
+
     with monkeypatch.context() as m:
         if moment == "claim":
             m.setattr(agents, "delivery_lock", waited)
-        else:
+        elif moment == "pause":
             m.setattr(session_switch, "_pause_tree", lambda *args: (pause(*args), exclude()))
+        else:
+            m.setattr(milestone_gate, "landing_owner_lock", transferring)
         cli.switch_session_cmd(*command[-3:])
-    assert (db.get_agent("root").status == "paused") == (moment == "pause")
+    assert (db.get_agent("root").status == "paused") == (moment != "claim")
     assert db.get_agent("worker").provider == "claude"
-    assert not db.conn.execute("SELECT 1 FROM session_switches WHERE new_root_id IS NOT NULL").fetchone()
+    assert db.get_agent("worker").parent_id == "root"
+    assert not db.conn.execute("SELECT 1 FROM session_switches WHERE state!='failed'").fetchone()
     [codex] = [t for t in session_switch.targets(db, "root", NOW) if t["provider"] == "codex"]
     assert codex["available"] and codex["excluded"]
     with pytest.raises(agents.AgentError, match="excluded"):
