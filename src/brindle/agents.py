@@ -4364,6 +4364,7 @@ class Closing:
     recorded: dict[str, tuple[str, str]] = field(default_factory=dict)  # agent id: (status before, recorded)
     subagents_ended: dict[str, float] = field(default_factory=dict)  # agent id: when its subagents were ended
     restart_claim: str | None = None    # the root's restart claim the pause dropped (supervisor_state.cancel)
+    cut_off: bool = False               # whether the pause recorded its chat's work cut off (_note_cut_off)
 
     def windows(self, db: DB, owners: dict[str, str]) -> list[str]:
         """The agents' panes to close, each with its window: only those on
@@ -4405,6 +4406,7 @@ def _record_pause(db: DB, root_id: str) -> Closing:
     agents, paused, sessions = tree(db, root_id), [], set()
     recorded: dict[str, tuple[str, str]] = {}
     subagents_ended: dict[str, float] = {}
+    cut_off = False
     for a in agents:
         ws = db.get_workspace(a.workspace_id)
         if ws:
@@ -4412,7 +4414,7 @@ def _record_pause(db: DB, root_id: str) -> Closing:
         # Its own SubagentStop hooks will never fire once its process stops.
         subagents_ended[a.id] = db.end_native_subagents(a.id)
         status = "done" if finished_reporting(a) else "paused"
-        _note_cut_off(db, a)
+        cut_off |= _note_cut_off(db, a)
         db.set_status(a.id, status)
         if a.status != status:
             recorded[a.id] = (a.status, status)
@@ -4421,7 +4423,7 @@ def _record_pause(db: DB, root_id: str) -> Closing:
     root = db.get_agent(root_id)
     root_ws = db.get_workspace(root.workspace_id) if root else None
     return Closing(root_id, agents, paused, sessions, root_ws.tmux_session if root_ws else None,
-                   root_ws.repo_root if root_ws else None, recorded, subagents_ended, claim)
+                   root_ws.repo_root if root_ws else None, recorded, subagents_ended, claim, cut_off)
 
 
 def _unrecord_pause(db: DB, closing: Closing) -> None:
@@ -4436,6 +4438,8 @@ def _unrecord_pause(db: DB, closing: Closing) -> None:
         db.reopen_native_subagents(agent_id, ended_at)
     if closing.restart_claim is not None:
         supervisor_state.restore(db, closing.root_id, closing.restart_claim)
+    if closing.cut_off:
+        db.set_mark(closing.root_id, CUT_OFF, None)
 
 
 def _paused(db: DB, closing: Closing, key: str | None = None) -> None:
@@ -4919,13 +4923,16 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
 
             provider = get_provider(a.provider)
             ref = a.session_ref or None
-            carry_on = None
             with (provider_homes.using(a.provider, a.config_home) if a.config_home is not None
                   else nullcontext()):      # where its CLI kept the conversation
-                if ref and not _can_resume(db, provider, a, ref):
+                record = None
+                if provider.name == "codex":
+                    ref, record = _codex_conversation(db, a, ws)
+                elif ref and not _can_resume(provider, a, ref):
                     ref = None  # nothing was ever said in it, or its CLI can't: start that agent fresh
-                if ref and a.id == root_id:
-                    carry_on = _carry_on_prompt(db, a)
+                elif provider.name == "claude" and (path := transcript_file(a)):
+                    record = Path(path)
+            carry_on = _carry_on_prompt(db, a, record) if ref and a.id == root_id else None
             note = _fix_round_note(db, a)
             recovering_native = provider.name == "native" and db.mark(a.id, NATIVE_RECOVERY) is not None
             prompt = None if ref or recovering_native else _fresh_start_prompt(db, a, ws, provider, RESUME_NOTE + note)
@@ -5175,41 +5182,46 @@ def _needs_a_turn(db: DB, a: Agent) -> bool:
 CUT_OFF = "cut-off"   # mark: what a session's chat must be told once resumed, having been stopped at work
 
 
-def _note_cut_off(db: DB, a: Agent) -> None:
+def _note_cut_off(db: DB, a: Agent) -> bool:
     """Record whether ``a``, about to be marked paused, is a session's chat
     stopped at work: in the middle of a turn (at a permission prompt too,
     which a restart takes away), or with background work that stops with it.
     One paused already keeps what its pause recorded, and one that stopped
     again before it took in what it was to be told (launch_health.accepted)
-    is still to be told that."""
+    is still to be told that. Whether this call recorded it."""
     if a.parent_id is not None or a.mode != "interactive" or a.status == "paused" or db.mark(a.id, CUT_OFF):
-        return
+        return False
     wait = db.get_agent_wait(a.id) if a.status == "waiting" else None
     told = None
     if wait is not None:    # a job's or a declared wait outlives the restart, and wakes it as before
         told = BACKGROUND_LOST.format(what=wait.description) if wait.kind == "background" else None
     elif a.status in ("processing", "waiting"):
         told = SUPERVISOR_CONTINUE
-    db.set_mark(a.id, CUT_OFF, told)
+    if told:
+        db.set_mark(a.id, CUT_OFF, told)
+    return told is not None
 
 
-def _carry_on_prompt(db: DB, root: Agent) -> str | None:
-    """What a session's chat resumed onto its conversation is told, if it was
-    stopped at work (CUT_OFF). Nothing when a queued message starts its next
+def _carry_on_prompt(db: DB, root: Agent, record: Path | None) -> str | None:
+    """What a session's chat resumed onto its conversation (kept in
+    ``record``) is told, if it was stopped at work (CUT_OFF). Nothing when a
+    queued message, brindle's or the person's (brindle.chat), starts its next
     turn, nor when the person had interrupted that turn themselves: no Stop
     hook follows an interrupt, so the status alone can't tell."""
+    from brindle import chat
+
     told = db.mark(root.id, CUT_OFF)
-    return told if told and not db.pending_count(root.id) and not _interrupted_by_person(db, root) else None
+    if not told or db.pending_count(root.id) or chat.queue_snapshot(db, root.id):
+        return None
+    return None if _interrupted_by_person(root, record) else told
 
 
-def _interrupted_by_person(db: DB, agent: Agent) -> bool:
+def _interrupted_by_person(agent: Agent, record: Path | None) -> bool:
     """Whether ``agent``'s conversation ends at the person's own interrupt, as
     Claude Code and Codex record one. False for a CLI whose record doesn't say."""
     from brindle import supervisor_state
 
-    path = (_codex_rollout(db, agent) if agent.provider == "codex"
-            else transcript_file(agent) if agent.provider == "claude" else None)
-    for entry in reversed(supervisor_state._tail_entries(Path(path)) if path else []):
+    for entry in reversed(supervisor_state._tail_entries(record) if record else []):
         if agent.provider == "codex":
             event = entry.get("payload")
             if entry.get("type") == "event_msg" and isinstance(event, dict) and event.get("type") in (
@@ -5226,18 +5238,39 @@ def _interrupted_by_person(db: DB, agent: Agent) -> bool:
     return False
 
 
-def _can_resume(db: DB, provider, a: Agent, ref: str) -> bool:
+def _codex_conversation(db: DB, a: Agent, ws: Workspace) -> tuple[str | None, Path | None]:
+    """The Codex session ``a`` resumes and its rollout, looked for in the home
+    its pane runs with (a profile can name its own); (None, None) to start
+    fresh. A chat stopped in its first turn may have no id recorded yet, as
+    no hook has to run before that turn ends: then the one conversation begun
+    in its folder since its launch, if there is only one."""
+    from brindle import usage
+
+    try:
+        home = _effective_window_env(a, ws).get("CODEX_HOME")
+    except Exception:  # noqa: BLE001 - its launch meets the same problem, and tells it
+        log.debug("brindle: couldn't read agent %s's environment", a.id, exc_info=True)
+        home = None
+    where = Path(home) if home else None
+    if a.session_ref:
+        rollout = usage.find_codex_rollout(a.session_ref, None, 0, where)
+        return (a.session_ref, rollout) if rollout and not usage.codex_subagent(rollout) else (None, None)
+    if not db.mark(a.id, CUT_OFF):
+        return None, None
+    begun = usage.codex_conversations(ws.path, float(db.mark(a.id, LAUNCHED_MARK) or a.created_at), where)
+    if len(begun) != 1:
+        return None, None
+    db.update_agent(a.id, session_ref=begun[0][0])     # the next restart finds it by this
+    return begun[0]
+
+
+def _can_resume(provider, a: Agent, ref: str) -> bool:
     """``provider.can_resume(ref)``, answered for a Claude agent from the
     transcript its hooks recorded (``transcript_path``) when that is ref's own
     file in the projects folder Claude's check looks in. That check lists every
     project folder: 1,820 on one machine, 0.01 s on a quiet interpreter but
     1.5-2 s of a daemon start's resume, its lookups queued behind the threads
-    busy beside it. For a Codex agent, from the file its hooks named."""
-    if provider.name == "codex":
-        from brindle import usage
-
-        rollout = _codex_rollout(db, a)
-        return rollout is not None and not usage.codex_subagent(rollout)
+    busy beside it."""
     path = a.transcript_path
     if provider.name == "claude" and path and os.path.basename(path) == f"{ref}.jsonl":
         projects = os.path.join(providers.claude_config_dir(), "projects")
@@ -10783,33 +10816,13 @@ def turn_succeeded(db: DB, agent: Agent, upstream: str | None = None) -> None:
 TURN_NOTIFY = ("codex-notify", "turn-notify")
 
 
-CODEX_ROLLOUT = "codex-rollout"   # mark: the file Codex keeps this agent's conversation in, as its hooks name it
-
-
 def _note_codex_session(db: DB, agent: Agent, payload: dict) -> None:
     """Record the conversation a Codex tool hook fired in, from its first
     tool call on: the notify command names it only once a turn has ended. A
-    sub-agent's hook gives the chat's session id, but its own file."""
-    sid, path = payload.get("session_id"), payload.get("transcript_path")
-    if not isinstance(sid, str) or not sid:
-        return
-    if sid != agent.session_ref:
+    sub-agent's hook gives the chat's session id too."""
+    sid = payload.get("session_id")
+    if isinstance(sid, str) and sid and sid != agent.session_ref:
         db.update_agent(agent.id, session_ref=sid)
-    if isinstance(path, str) and path and not _subagent_of(payload) and path != db.mark(agent.id, CODEX_ROLLOUT):
-        db.set_mark(agent.id, CODEX_ROLLOUT, path)
-
-
-def _codex_rollout(db: DB, agent: Agent) -> Path | None:
-    """The file of ``agent``'s Codex conversation: the one its hooks named,
-    whatever home its profile runs it with, else the one under brindle's."""
-    from brindle import usage
-
-    ref, named = agent.session_ref, db.mark(agent.id, CODEX_ROLLOUT)
-    if not ref:
-        return None
-    if named and named.endswith(f"-{ref}.jsonl") and os.path.isfile(named):
-        return Path(named)
-    return usage.find_codex_rollout(ref, None, 0)
 
 
 def _codex_side_thread(thread, answer=None) -> bool:

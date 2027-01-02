@@ -1614,27 +1614,44 @@ CODEX_ESC = [{"type": "event_msg", "payload": {"type": "task_started"}},
     ("claude", "waiting", "pause", [CUT_TOOL], "background", "npm test"),   # its result would never arrive
     ("claude", "waiting", "pause", [CUT_TOOL], "job", None),        # brindle's own job outlives the restart
     ("claude", "processing", "pause", [CUT_TOOL], "message", None),     # a queued message starts its turn
+    ("claude", "processing", "pause", [CUT_TOOL], "typed", None),       # so does one the person queued in the app
+    ("claude", "processing", "refused", [CUT_TOOL], None, None),    # that pause stopped nothing; its turn then ended
+    ("codex", "processing", "pause", CODEX_ESC[:1], "no hook", "middle of a turn"),     # its first turn, unnamed so far
     ("claude", "processing", "pause", CLAUDE_ESC, None, None),      # Esc, then closed: theirs to restart
     ("codex", "processing", "pause", CODEX_ESC, None, None),
 ])
 def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path, provider, status, cut, record,
                                                  more, says):
-    from brindle import launch_health
+    from datetime import datetime, timezone
+
+    from brindle import chat, launch_health
+    from brindle.service.dto import ChatMessageDTO
 
     monkeypatch.setattr(providers.ClaudeCode, "can_resume", staticmethod(lambda ref: True))
     monkeypatch.setattr(procs, "stop", lambda ids, *a, **kw: 0)
     add(db, root, "boss", status=status)
-    transcript = tmp_path / "rollout-2027-01-01T00-00-00-sess-boss.jsonl"
-    transcript.write_text("".join(json.dumps(entry) + "\n" for entry in record))
     if provider == "claude":
+        transcript = tmp_path / "sess-boss.jsonl"
         db.update_agent("boss", task="", transcript_path=str(transcript))
-    else:   # still in its first turn, in a home of its profile's: only its tool hook has named the conversation
+    else:   # still in its first turn, in a home its profile names
+        home = tmp_path / "profile-home"
+        monkeypatch.setattr(agents, "_effective_window_env", lambda *a, **kw: {"CODEX_HOME": str(home)})
+        transcript = home / "sessions" / time.strftime("%Y/%m/%d") / "rollout-1-sess-boss.jsonl"
+        transcript.parent.mkdir(parents=True)
+        record = [{"type": "session_meta", "payload": {
+            "id": "sess-boss", "cwd": root.path, "source": "cli",
+            "timestamp": datetime.now(timezone.utc).isoformat()}}, *record]
         db.update_agent("boss", provider=provider, task="", session_ref=None)
-        agents._codex_pre_tool_hook(db, "boss", {"session_id": "sess-boss", "transcript_path": str(transcript),
-                                                 "tool_name": "Bash", "tool_input": {"command": "ls"}})
+        if more != "no hook":
+            agents._codex_pre_tool_hook(db, "boss", {"session_id": "sess-boss", "tool_name": "Bash",
+                                                     "tool_input": {"command": "ls"}})
+    transcript.write_text("".join(json.dumps(entry) + "\n" for entry in record))
     if more == "message":
         db.enqueue("boss", "the person's next message", None)
-    elif more:
+    elif more == "typed":
+        monkeypatch.setattr(chat, "_live_agent", lambda db_, aid: db_.get_agent(aid))
+        chat.enqueue(db, "boss", ChatMessageDTO(text="the person's next message"))
+    elif more in ("background", "job"):
         with db.tx() as c:
             c.execute("INSERT INTO agent_waits (agent_id, kind, description, since, last_progress_at, last_output_at) "
                       "VALUES ('boss', ?, 'npm test', 1, 1, 1)", (more,))
@@ -1651,6 +1668,12 @@ def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path
     if cut == "pause":
         pause()
         pause()     # again, as the app quits
+    elif cut == "refused":
+        with monkeypatch.context() as m, pytest.raises(procs.Unlisted):
+            m.setattr(procs, "stop", mock.Mock(side_effect=procs.Unlisted("can't list")))
+            agents.pause(db, "boss", stop_local_models=False)
+        db.set_status("boss", "idle")
+        pause()
     agents.resume(db, "boss", settle=cut == "crash")
     (ref, prompt), = launched
     assert ref == "sess-boss" and (says in prompt if says else prompt is None)
