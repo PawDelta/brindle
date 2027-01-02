@@ -540,7 +540,7 @@ it("holds the build while a reply is still in its box, unless it asks brindle, a
   const { sent, box } = await replying();
 
   fireEvent.change(box, { target: { value: "One more thing." } });
-  expect(screen.queryByTestId("plan-approve")).toBeNull();
+  expect(screen.getByTestId("plan-approve").dataset.state).toBe("blocked");
   fireEvent.change(box, { target: { value: "@brindle why?" } });
   expect(screen.getByTestId("plan-approve")).toBeTruthy();
   fireEvent.change(box, { target: { value: "One more thing." } });

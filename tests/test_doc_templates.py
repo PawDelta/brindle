@@ -172,7 +172,7 @@ def library(monkeypatch):
 
     fake = FakeLibrary()
     monkeypatch.setattr(license, "current", lambda **kw: SimpleNamespace(
-        org_id="o1", features=frozenset({shared_docs.TEAM_FEATURE})))
+        sub="owner", org_id="o1", features=frozenset({shared_docs.TEAM_FEATURE})))
     monkeypatch.setattr(doc_templates.ProStore, "_call", lambda self, method, path, body=None: fake(method, path, body))
     return fake
 

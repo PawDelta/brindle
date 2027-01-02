@@ -1561,13 +1561,23 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set | None, shared_c
             for r in rows if r["id"] not in hidden and not identity_lock.locked_by(r["root_id"])]
 
 
-def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
-    """Place saved plans in the Library with their repo, a never-shared one's phase once it is approved
+def _in_sharing_org(org_id: str | None) -> bool:
+    """Whether the account is signed in to the org the plan was shared from (shared_docs._not_its_sharer):
+    in another, its Library is another one. A share older than its org column is matched by account alone."""
+    from brindle.pro import shared_docs
+
+    if org_id is None:
+        return True
+    ent = shared_docs.signed_in()
+    return ent is not None and ent.org_id == org_id
+
+
+def _with_plan_repos(db: DB, docs: list[dict], repo: str | None, *, versions: Any = None) -> list[dict]:
+    """Place saved plans in the Library with their repo, approval history, a never-shared one's phase once approved
     (``plan_phase``; ``plan_version``: its latest version here, which Mark shipped names) and any delete
     action, omitting empty closed drafts. ``copy_rev``: the saved copy's Library revision holding that version,
-    absent when it isn't known to hold it."""
-    from brindle import identity_lock, plans
-    from brindle.plan_ownership import saved_rev
+    absent when it isn't known to hold it. ``versions``: the versions the Library just listed for one document."""
+    from brindle import identity_lock, plan_ownership, plans
     from brindle.pro import shared_docs
 
     if not docs:
@@ -1576,10 +1586,14 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
                if isinstance(s := d.get("source"), dict) and s.get("kind") == "goal"
                and isinstance(s.get("ref"), str) and isinstance(s.get("session"), str)}
     rows = db.conn.execute(
-        "SELECT p.id, p.root_id, p.state, p.rev, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused,"
+        "SELECT p.id, p.root_id, p.state, p.rev, p.origin, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused, s.org_id,"
         " p.library_doc_id, p.rev>0 AND a.id IS NULL AS retained,"
+        " (SELECT json_group_array(json_object('version', version, 'rev', rev))"
+        " FROM plan_versions WHERE plan_id=p.id) AS local_versions,"
         " (SELECT state FROM plan_versions pv WHERE pv.plan_id=p.id ORDER BY version DESC LIMIT 1) AS phase,"
+        " json_extract(s.review, '$.latest_version') AS library_latest,"
         " (SELECT MAX(version) FROM plan_versions pv WHERE pv.plan_id=p.id) AS version,"
+        " json_extract(s.review, '$.versions') AS library_versions,"
         " s.plan_id IS NOT NULL OR EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=p.library_doc_id) AS sharing"
         " FROM plans p"
         " JOIN visuals v ON v.id=p.id LEFT JOIN plan_shares s ON s.plan_id=p.id"
@@ -1592,12 +1606,13 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
         {"docs": json.dumps([d["doc_id"] for d in docs]), "refs": json.dumps(list({ref for ref, _ in sources.values()}))},
     ).fetchall()
     hidden = plans.hidden_kept_plans(db, [r["id"] for r in rows])
+    # Select the same origin as the reader before refusing a hidden or inaccessible copy.
+    links = [r for r in rows if r["shared_id"]]
     rows = [r for r in rows if r["id"] not in hidden]
     approved = {(r["id"], r["root_id"]): r for r in rows if r["state"] == "approved"}
     filed = {r["library_doc_id"]: r for r in approved.values() if r["library_doc_id"]}
     account = shared_docs.account() if any(r["retained"] for r in approved.values()) else None
     empty_closed = {(r["id"], r["root_id"]) for r in rows if r["state"] == "closed" and r["rev"] == 0}
-    links = [r for r in rows if r["shared_id"]]
     owner = None
     if links:
         try:
@@ -1617,14 +1632,30 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
         if row and row["shared_id"] == doc_id:
             row = None
         origin = shared.get(doc_id)
-        if origin and not origin["access_refused"]:
+        if origin and origin["id"] not in hidden and not origin["access_refused"]:
             row = origin
         if row and not identity_lock.locked_by(row["root_id"]):
             d = dict(d, plan_repo=row["repo_root"])
+            # A shared author's reader and its archive links use this plan's approval numbers.
+            # The Library may only know the document revision, or count withdrawn asks too.
+            if row is origin:
+                # A list response can omit the grants _designs_marked looks for. Open
+                # the plan reader even before the separate design detail read arrives.
+                d["kind"] = "design"
+                # An older Library names no versions: then the author's own are all there is.
+                # A history of only withdrawn versions names no latest, and still says which numbers are gone.
+                rows_there = versions if versions is not None else json.loads(row["library_versions"] or "[]")
+                named = (d.get("latest_version") or row["library_latest"] or row["origin"] is not None
+                         or row["state"] == plan_ownership.TAKEN or shared_docs.numbered_versions(rows_there))
+                own = json.loads(row["local_versions"])
+                if own and named:
+                    own = plan_ownership.shown_versions(db.conn, row["id"], own, versions)
+                if own and _in_sharing_org(row["org_id"]):
+                    d["local_versions"] = sorted(own, key=lambda v: v["version"], reverse=True)
             if row["shared_id"] is None and row["phase"] in (plans.V_APPROVED, plans.V_BUILDING, plans.V_SHIPPED):
                 # `shown_plan_id`: of two copies here, the one whose phase and version the row shows.
                 d.update(shown_plan_id=row["id"], plan_phase=row["phase"], plan_version=row["version"])
-                if (rev := saved_rev(db, row["id"])) is not None:
+                if (rev := plan_ownership.saved_rev(db, row["id"])) is not None:
                     d["copy_rev"] = rev
             if (row["state"] == "approved" and row["retained"] and not row["sharing"] and not _listed_plan_shared(d)
                     and (d.get("scope") or {}).get("id", account) == account):
@@ -1755,7 +1786,10 @@ def analysis_docs(db: DB, request: Request) -> Any:
                                                                    scope=scope, query=query), expected=expected)
         if not isinstance(got.get("docs"), list):
             return got
-        docs = _designs_marked(local_library.with_archives(got["docs"]))
+        listed = [d for d in got["docs"] if isinstance(d, dict) and isinstance(d.get("doc_id"), str)]
+        docs = _designs_marked(local_library.with_archives(listed))
+        if local_drafts_allowed and (archived or q.get("drafts") == "true"):
+            docs = _with_plan_repos(db, docs, _repo(request))
         if archived and local_drafts_allowed:
             return dict(got, docs=_archived_plan_listing(db, docs, query.get("session"), scoped=True))
         return dict(got, docs=_archive_listing(db, docs, archived))
@@ -2016,6 +2050,13 @@ def analysis_doc(db: DB, request: Request) -> Any:
     task_doc_id = doc_id
     if kept is None:
         got = docs_api("GET", f"/analysis-docs/{quote(doc_id, safe='')}", repo=repo)
+        # Request panels read a single document without first loading the Library list.
+        if isinstance(got, dict):
+            design = got.get("design") or {}
+            linked = _with_plan_repos(db, [{"doc_id": doc_id, "latest_version": design.get("latest_version")}], repo,
+                                      versions=design.get("versions"))
+            if linked and "local_versions" in linked[0]:
+                got = dict(got, local_versions=linked[0]["local_versions"])
     else:
         scope = own_scope(repo)
         got = local_library.view(kept, scope)

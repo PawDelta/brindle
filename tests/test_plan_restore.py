@@ -4,6 +4,7 @@ import shutil
 import threading
 from contextlib import closing, contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from starlette.testclient import TestClient
@@ -283,7 +284,7 @@ def test_a_kept_plan_stays_where_it_was_kept_and_never_remakes_a_deleted_project
 
 
 def test_restore_refuses_a_plan_with_a_cached_review_lock(db, session, monkeypatch):
-    monkeypatch.setattr(shared_docs, "account", lambda store=None: "owner")
+    monkeypatch.setattr(shared_docs, "signed_in", lambda store=None: SimpleNamespace(sub="owner", org_id="org"))
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, "## Plan\n\nOriginal.", plan_id=waiting_draft(db))["id"]
@@ -461,7 +462,9 @@ def test_live_restore_names_the_librarys_revision_not_the_local_number(db, parts
     # Sharing it again makes a new Library document that reuses the numbers: the old links don't match it.
     old = shared_docs.link(db, pid)
     assert (shared_docs.library_rev(db, {**old, "local_rev": 0}, 3), old["doc_id"]) == (2, DOC)
-    db.conn.execute("DELETE FROM plan_shares WHERE plan_id=?", (pid,))
+    assert shared_docs.release_deleted(db, [DOC]) == [pid]
+    assert shared_docs.save_owed(db, **net) == 0
+    assert shared_docs.link(db, pid) is None
     library.draft = None
     again = "doc_2"
     for key, route in list(backend.routes.items()):     # the new document answers as the first did

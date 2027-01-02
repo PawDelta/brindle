@@ -150,12 +150,25 @@ def test_migration_gives_existing_plans_their_versions(tmp_path):
         c.execute("ALTER TABLE plans DROP COLUMN library_doc_id")
         c.execute("ALTER TABLE plan_revisions DROP COLUMN discarded_at")
         c.execute("ALTER TABLE plan_shares DROP COLUMN reviewers_wanted")
+        c.execute("ALTER TABLE plan_library_saves DROP COLUMN local_version")
+        c.execute("ALTER TABLE plan_library_saves DROP COLUMN accepted_version")
+        for name in ("insert", "update"):
+            c.execute(f"DROP TRIGGER plan_share_revs_{name}")
+        c.execute("ALTER TABLE plan_share_revs DROP COLUMN version")
+        c.execute("CREATE TRIGGER plan_share_revs_update AFTER UPDATE OF doc_id, remote_rev, local_rev ON plan_shares BEGIN"
+                  " INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)"
+                  " VALUES (NEW.plan_id, NEW.doc_id, NEW.local_rev, NEW.remote_rev)"
+                  " ON CONFLICT (plan_id, doc_id, local_rev) DO UPDATE SET remote_rev=excluded.remote_rev; END")
+        c.execute("CREATE TRIGGER plan_share_revs_delete AFTER DELETE ON plan_shares BEGIN"
+                  " DELETE FROM plan_share_revs WHERE plan_id=OLD.plan_id; END")
         add = ("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, decision, created_at,"
                " updated_at) VALUES (?, 'boss', ?, '', '[]', '[]', ?, ?, 1, 9)")
         c.execute(add, ("built", 3, "approved", json.dumps({"rev": 3, "at": 5})))
         c.execute(add, ("frozen", 4, "open", None))
         c.execute(add, ("writing", 1, "open", None))
         c.execute(add, ("reviewed", 2, "open", None))
+        c.execute("INSERT INTO plan_library_saves (plan_id, owner, local_rev, remote_rev)"
+                  " VALUES ('built', 'me', 3, 1), ('writing', 'me', 1, 1)")
         # The frozen plan's local r4 is the Library's r2.
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev, local_rev, review)"
                   " VALUES ('frozen', 'doc1', 'me', 2, 4, ?)", (json.dumps({"draft": {"frozen": 2}}),))
@@ -174,8 +187,24 @@ def test_migration_gives_existing_plans_their_versions(tmp_path):
     assert versions("built") == [(1, 3, "building", 5, 5, None)]
     assert versions("frozen") == [(1, 4, "asking", 9, None, 2)]
     assert versions("writing") == []
+    # The saved text stands, but no old save sent its version's number: that one is still to be saved.
+    assert [tuple(r) for r in db.conn.execute(
+        "SELECT plan_id, local_rev, remote_rev, local_version FROM plan_library_saves ORDER BY plan_id")] == [
+        ("built", 3, 1, None), ("writing", 1, 1, None)]
     assert versions("reviewed") == [(1, 2, "asking", 9, None, 1)]     # its pending sign-offs still count
     assert db.conn.execute("SELECT library_doc_id FROM plans WHERE id='frozen'").fetchone()[0] == "doc1"
+    # A process running the old schema can reinstall its trigger after the column migration.
+    db.conn.execute("CREATE TRIGGER plan_share_revs_delete AFTER DELETE ON plan_shares BEGIN"
+                    " DELETE FROM plan_share_revs WHERE plan_id=OLD.plan_id; END")
+    db.conn.close()
+    db = DB(path)
+    # A version's numbered Library revision outlasts a later link of its text and the share itself.
+    with db.tx() as c:
+        c.execute("UPDATE plan_share_revs SET version=1 WHERE plan_id='frozen'")
+        c.execute("UPDATE plan_shares SET remote_rev=5 WHERE plan_id='frozen'")
+        c.execute("DELETE FROM plan_shares WHERE plan_id='frozen'")
+    assert [tuple(r) for r in db.conn.execute("SELECT doc_id, local_rev, remote_rev, version FROM plan_share_revs"
+                                              " WHERE plan_id='frozen'")] == [("doc1", 4, 2, 1)]
     db.conn.close()
 
 
@@ -281,7 +310,7 @@ def test_a_discarded_drafts_reviewers_are_not_asked_to_sign_the_version(db, plan
 def test_a_freeze_made_by_the_person_on_a_teammates_words_is_asked_by_the_person(db, plan, clock, monkeypatch):
     from brindle import plan_docs
 
-    monkeypatch.setattr(shared_docs, "account", lambda store=None: "me")
+    monkeypatch.setattr(shared_docs, "signed_in", lambda store=None: SimpleNamespace(sub="me", org_id="org"))
 
     review = {"rev": 2, "reviewers": [], "policy_reviewers": [], "sign_offs": [], "draft": {"frozen": None}}
     with db.tx() as c:          # a live draft whose Library r2 is this plan's r1
@@ -766,6 +795,9 @@ def test_a_teammates_approval_notifies_the_author_once_per_version_and_approver(
     lib = VersionedLibrary(backend, newer=True)
     asking(db, pid, lib, net, [{"sub": "u_a"}])
     author = "user_1"       # the signed-in account the share is owned by
+    # Count an earlier withdrawal on the Library only. Its current approval is
+    # numbered 2 there and 1 in this plan's existing local version history.
+    lib.versions.insert(0, {"rev": 1, "state": "withdrawn"})
 
     def notices():
         return [(i.plan_version, i.from_person.sub, i.visual_id, i.kind)
@@ -795,6 +827,7 @@ def test_a_teammates_approval_notifies_the_author_once_per_version_and_approver(
     assert progress() == ["another_doc"]        # the notice says it; the feed's row would say it twice
     # While the plan's "Signed off" card shows, it stands for the approval that made the plan ready.
     told = plans.approval_inbox_items(db, None, author)
+    assert told[0].request_id == "1:u_a"
     ready = InboxItemDTO(kind=inbox_team.SIGNED, reason="", doc=doc)
     assert inbox._not_the_final(told, [ready]) == []
     assert inbox._not_the_final(told, []) == told

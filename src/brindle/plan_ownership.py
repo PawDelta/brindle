@@ -531,9 +531,10 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
         try:
             _insert_import(c, vid, doc_id, new, title, root_id, repo_root, me, plan_docs.TEAMMATE + author, now,
                            decision=decision, origin=origin)
+            version = plans._next_version(c, vid, view["rev"], view.get("versions"))
             c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at,"
-                      " built_at, library_rev) VALUES (?,1,1,'building',?,?,?,?,?)",
-                      (vid, plan_docs.TEAMMATE + author, now, now, now, view["rev"]))
+                      " built_at, library_rev) VALUES (?,?,1,'building',?,?,?,?,?)",
+                      (vid, version, plan_docs.TEAMMATE + author, now, now, now, view["rev"]))
             _link_share(db, c, vid, doc_id, me, view, org_id)
             # The author's votes, as a teammate's: a PERSON vote is this person's own, which a sync sends
             # under their account (_send_votes). The picks the build follows are the verdict's. The
@@ -542,7 +543,7 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
             voter = plan_docs.PERSON if author == me else plan_docs.TEAMMATE + author
             c.executemany("INSERT INTO plan_votes (plan_id, decision_id, voter, option_id, rev, at)"
                           " VALUES (?,?,?,?,1,?)", [(vid, d, voter, o, now) for d, o in picks.items()])
-            plan_docs.record_event(c, vid, f"built:{build.get('at')}", "built", me, now, rev=1, version=1)
+            plan_docs.record_event(c, vid, f"built:{build.get('at')}", "built", me, now, rev=1, version=version)
             held = json.loads(c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (vid,)).fetchone()[0])
             review = {**held, **{k: ownership.get(k) for k in ("owner", "assigned", "build")},
                       **{k: ownership[k] for k in ("moved", "last_move") if k in ownership}}
@@ -809,6 +810,177 @@ def _content(view: dict) -> dict:
         return shared_docs._readable(content)
     except RuntimeError as e:
         raise ServiceError("unreadable", str(e), 422) from e
+
+
+def _held_versions(c, plan_id: str) -> dict[int, int | None]:
+    """``{version: Library revision}`` of the versions this copy holds: the revision frozen for it, else
+    the one its text was shared as (a version asked for before the share), else None."""
+    return {r["version"]: r["library_rev"] for r in c.execute(
+        "SELECT v.version, COALESCE(v.library_rev, m.remote_rev) AS library_rev FROM plan_versions v"
+        " LEFT JOIN plan_shares s ON s.plan_id=v.plan_id"
+        " LEFT JOIN plan_share_revs m ON m.plan_id=v.plan_id AND m.doc_id=s.doc_id AND m.local_rev=v.rev"
+        " WHERE v.plan_id=?", (plan_id,))}
+
+
+def library_numbered(c, plan_id: str, versions: Any = None) -> bool:
+    """Whether the Library's approval numbers and history are plan ``plan_id``'s, over this copy's own:
+    the one answer for numbering a version, listing them and opening one (``_history``)."""
+    return _history(c, plan_id, versions)[0]
+
+
+def _history(c, plan_id: str, versions: Any = None) -> tuple[bool, dict[int, int], set[int]]:
+    """``(library_numbered, {version: revision} the Library lists, the versions only this copy has)``.
+
+    The Library numbers the plan once it names a version of it, or when the plan's text came from there
+    (imported or recovered) or it is or was with another holder. A version only this copy has is one
+    whose text and number the Library doesn't name, numbered below the Library's latest: a number both
+    have is the Library's, and one above would pass for the plan's latest version. ``versions``: the
+    Library's list as just read, else as the last sync kept it."""
+    from brindle.pro import shared_docs
+
+    p = c.execute("SELECT s.review, p.origin IS NOT NULL OR p.state=? OR EXISTS"
+                  " (SELECT 1 FROM plan_history_events e WHERE e.plan_id=p.id AND e.kind=?) OR EXISTS"
+                  " (SELECT 1 FROM plan_revisions r WHERE r.plan_id=p.id AND r.rev=1 AND r.source=?) AS theirs"
+                  " FROM plans p LEFT JOIN plan_shares s ON s.plan_id=p.id WHERE p.id=?",
+                  (TAKEN, RETURNED, IMPORT, plan_id)).fetchone()
+    if p is None:
+        return False, {}, set()
+    if versions is None:
+        versions = _loads(p["review"]).get("versions")
+    rows = shared_docs.numbered_versions(versions)
+    listed = {v["version"]: v["rev"] for v in rows if v.get("state") != shared_docs.WITHDRAWN}
+    if p["theirs"]:
+        return True, listed, set()
+    texts, numbers = {v["rev"] for v in rows}, {v["version"] for v in rows}      # withdrawn ones too
+    return bool(rows), listed, {
+        version for version, rev in _held_versions(c, plan_id).items()
+        if rev not in texts and version not in numbers and (not listed or version < max(listed))}
+
+
+def shown_versions(c, plan_id: str, local: list[dict], versions: Any = None) -> list[dict] | None:
+    """The ``{version, rev}`` rows to list for plan ``plan_id`` over the Library's own list, or None
+    when that list is whole. ``local``: this copy's rows, all there is to show unless
+    ``library_numbered``. A copy with versions of its own gets both computers' in one list, each number
+    once, as ``library_version`` opens it: the Library's (``rev`` is then the Library's), and this copy's
+    where only it has that version."""
+    numbered, listed, own = _history(c, plan_id, versions)
+    if not numbered:
+        return local
+    if not own:
+        return None
+    return [{"version": version, "rev": rev} for version, rev in listed.items()] + [
+        v for v in local if v["version"] in own]
+
+
+def _sharer(repo: str):
+    """``(client, store, entitlement)`` of one sign-in to read the Library with, as the plan's
+    repository allows it (its air-gap setting applies before any credential is read)."""
+    from brindle import airgap, config, keystore
+    from brindle.daemon.routes_actions import upstream_error
+    from brindle.pro import analysis_docs as ad
+    from brindle.pro import auth
+
+    config.load_repo_config(repo)
+    try:
+        client, store = (None, None) if airgap.enabled() else ad._session()
+        return client, store, ad.require_entitlement(store)
+    except (RuntimeError, auth.AuthError, keystore.KeychainReadBlocked) as e:
+        raise upstream_error(e) from e
+
+
+def library_version(db, p: dict, version: int, held: dict | None) -> dict | None:
+    """Version ``version`` of plan ``p`` as the Library has it, unless this copy's own row ``held`` is that
+    version: ``{rev, state, title}`` and its text (``_content``). None when ``held`` answers for it. One
+    this copy doesn't hold, or numbered above all the last sync knew of (all of them, if it kept no list),
+    is asked for: that number may have been approved on another computer since. Not one a private save
+    from here gave the Library under that number, or a privately numbered version after a complete
+    sync with a Library that does not support version numbers.
+
+    A number the Library lists is only ever that version's own text: anything else is refused, never
+    replaced by a local version of the same number. One withdrawn there isn't opened. It is asked for
+    the account and org that shared the plan, while the document stands for this copy and that account
+    wasn't refused, before and after."""
+    from brindle.pro import shared_docs
+
+    share = db.conn.execute("SELECT doc_id, review FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL",
+                            (p["id"],)).fetchone()
+    if share is None:
+        return None
+
+    def numbers(view: dict) -> list[dict]:
+        return shared_docs.numbered_versions(view.get("versions"))
+
+    def listed(view: dict) -> dict[int, dict]:
+        """The rows that name this version, by revision."""
+        return {v["rev"]: v for v in numbers(view)
+                if v["version"] == version and v.get("state") != shared_docs.WITHDRAWN}
+
+    def withdrawn(view: dict) -> bool:
+        """Whether this number, which ``view`` doesn't list, was withdrawn from another text, or the
+        text held here as it was, and not asked for again since."""
+        row = shared_docs.library_version(numbers(view), held_rev)
+        return (row is not None and row.get("state") == shared_docs.WITHDRAWN
+                or any(v["version"] == version and (v["rev"] != held_rev or v.get("state") == shared_docs.WITHDRAWN)
+                       for v in numbers(view)))
+
+    missing = ServiceError("not_found", f"this plan has no version {version}", 404)
+    kept = _loads(share["review"])
+    known, held_rev = set(listed(kept)), _held_versions(db.conn, p["id"]).get(version)
+    if held is not None:
+        from brindle import plans
+
+        # A freeze after the last sync may already have a different number in the Library.
+        # Only a private ask can rely on an older Library's complete, unnumbered response.
+        if (held["library_rev"] is None and not any(k in kept for k in shared_docs.VERSION_KEYS)
+                and type(kept.get("rev")) is int
+                and plans._review_rows(kept) is not None and not library_numbered(db.conn, p["id"])):
+            return None
+        # The Library counts on from its highest number, withdrawn ones too, so it never gives out one it
+        # passed by. With no list kept, it is asked: text frozen there may have another number.
+        passed = version <= max((v["version"] for v in numbers(kept)), default=0)
+        if not known and withdrawn(kept):
+            raise missing
+        # Saved there from here, under this very number, which the Library never gives another text.
+        saved = db.conn.execute("SELECT 1 FROM plan_share_revs WHERE plan_id=? AND doc_id=? AND local_rev=?"
+                                " AND version=?", (p["id"], share["doc_id"], held["rev"], version)).fetchone()
+        # A share to an older Library keeps no number there: its text went from here, and no list has been
+        # read since that could give this number to another one.
+        unnumbered = (not any(k in kept for k in shared_docs.VERSION_KEYS) and not library_numbered(db.conn, p["id"])
+                      and db.conn.execute(
+                          "SELECT 1 FROM plan_share_revs m JOIN plan_library_saves s ON s.plan_id=m.plan_id"
+                          " WHERE m.plan_id=? AND m.doc_id=? AND m.local_rev=? AND s.local_version IS NOT NULL"
+                          " AND s.accepted_version IS NULL AND s.remote_rev IS NOT NULL",
+                          (p["id"], share["doc_id"], held["rev"])).fetchone())
+        if known == {held_rev} or not known and (passed or saved or unnumbered):
+            return None
+    unreadable = ServiceError("unreadable", f"the Library's version {version} can't be read here", 422)
+    client, store, ent = _sharer(p["visual"]["repo_root"])
+
+    def require_bound() -> None:
+        row = shared_docs.plan_share_for_doc(db.conn, share["doc_id"], ent.sub, allow_retained=True)
+        if row is None or row["plan_id"] != p["id"] or shared_docs._not_its_sharer(row, ent) is not None:
+            raise missing
+
+    require_bound()
+    view = _read_design(share["doc_id"], client=client, store=store)
+    rows = listed(view)
+    if held is not None and (set(rows) == {held_rev} or not rows and not known and not withdrawn(view)):
+        return None
+    if not rows:
+        raise missing
+    if len(rows) > 1:
+        raise unreadable
+    [(rev, row)] = rows.items()
+    text = _read_design(share["doc_id"], f"/revisions/{rev}", client=client, store=store)
+    markdown = text.get("markdown")
+    if text.get("rev", rev) != rev or not (text.get("sections") or isinstance(markdown, str) and markdown.strip()):
+        raise unreadable
+    content = _content(text)
+    require_bound()
+    current = version == view.get("latest_version") and row.get("state") in ("asking", "approved")
+    title = text.get("title")
+    return {**content, "rev": rev, "state": row["state"] if current else "archived",
+            "title": shared_docs.mask(title) if isinstance(title, str) else None}
 
 
 def _apply(db, doc_id: str, block: dict, *, asked: dict[str, int] | None = None, client=None, store=None) -> None:
@@ -2724,13 +2896,14 @@ def saved_rev(db, plan_id: str) -> int | None:
     """The Library's revision of never-shared plan ``plan_id``'s latest version, as saved from here; None
     when its saved copy isn't known to hold that version (older, or not saved from here), or stands for
     another copy of the plan here (``_local``), which the Library's mark would go on."""
+    from brindle.pro import shared_docs
+
     doc_id = db.conn.execute("SELECT library_doc_id FROM plans WHERE id=?", (plan_id,)).fetchone()["library_doc_id"]
     if doc_id is None or _local(db, doc_id) != plan_id:
         return None
     latest = db.latest_plan_version(plan_id)
-    saved = db.conn.execute("SELECT local_rev, remote_rev FROM plan_library_saves WHERE plan_id=?",
-                            (plan_id,)).fetchone()
-    if latest is None or saved is None or saved["local_rev"] != latest["rev"]:
+    saved = shared_docs._saved(db, plan_id)
+    if latest is None or not shared_docs._holds_target(saved, (latest["rev"], latest["version"])):
         return None
     return saved["remote_rev"]
 
@@ -3423,9 +3596,10 @@ def _adopt(db, c, p: dict, view: dict, new: dict, block: dict, at: float) -> tup
     plan_docs.insert_revision(c, p["id"], rev, author, IMPORT, new["lede"], new["sections"], new["markdown"],
                               new["decisions"], new["split"], new["ask"], [s["id"] for s in new["sections"]], at,
                               title=title)
+    version = plans._next_version(c, p["id"], view["rev"], view.get("versions"))
     c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at, built_at,"
-              " library_rev) SELECT ?, 1 + COALESCE(MAX(version), 0), ?, ?, ?, ?, ?, ?, ? FROM plan_versions"
-              " WHERE plan_id=?", (p["id"], rev, plans.V_BUILDING, author, at, at, at, view["rev"], p["id"]))
+              " library_rev) VALUES (?,?,?,?,?,?,?,?,?)",
+              (p["id"], version, rev, plans.V_BUILDING, author, at, at, at, view["rev"]))
     # The verdict and votes of the text it replaces are not this one's: the author's picks are, as in import_plan.
     writer = author.removeprefix(plan_docs.TEAMMATE)
     me = c.execute("SELECT owner FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()["owner"]

@@ -149,12 +149,15 @@ it("the Library has one row per plan, at its latest version, and counts it once"
   expect(latestRows(docs.slice(0, 3)).map((d) => d.id)).toEqual(["cloud-3"]);
 });
 
-it("a plan's earlier versions are Archived, newest first; a plan with none yet is a Draft; a newer version the detail hasn't reached is flagged", () => {
+it("shows the active approval number and keeps earlier versions archived, newest first", () => {
   const doc = ofPlan("p", "v_p", 1);
   const withVersions = (...states: Parameters<typeof versions>) => ({ design: { versions: versions(...states), latest_version: states.length } }) as DesignRecord;
   expect(versionLine(doc, withVersions("archived", "archived", "asking"))).toMatchObject({ latest: 3, newerPending: false, archived: [{ version: 2 }, { version: 1 }] });
   // A withdrawn ask never became a version anyone read: it is not shown as one.
   expect(versionLine(doc, withVersions("archived", "withdrawn", "approved")).archived.map((v) => v.version)).toEqual([1]);
+  const sentBack = { design: { latest_version: 2, versions: versions("archived", "approved", "withdrawn", "withdrawn") } } as DesignRecord;
+  expect(versionLine({ ...doc, latest_version: 4 }, sentBack)).toMatchObject({ latest: 2, newerPending: false, archived: [{ version: 1 }] });
+  expect(versionLine({ ...doc, latest_version: 2 }, withVersions("withdrawn", "withdrawn"))).toMatchObject({ latest: null, archived: [] });
   expect(versionLine(doc, { design: null })).toEqual({ latest: null, newerPending: false, archived: [] });
   expect(versionLine(doc, withVersions("asking")).archived).toEqual([]);
   // The list says Version 3 but the detail read stops at 2.
@@ -162,6 +165,69 @@ it("a plan's earlier versions are Archived, newest first; a plan with none yet i
   expect(versionLine({ ...doc, latest_version: 2 }, withVersions("archived", "approved")).newerPending).toBe(false);
   // Before any detail, the list's own number is the version.
   expect(versionLine({ ...doc, latest_version: 4 }, undefined)).toMatchObject({ latest: 4, newerPending: false });
+  // The author's reader opens local approval numbers, even when the Library counts differently.
+  const local = { ...doc, latest_version: 7, local_versions: [{ version: 6, rev: 7 }, { version: 5, rev: 6 }] };
+  expect(versionLine(local, { design: { latest_version: 7, versions: [] } })).toEqual({
+    latest: 6, newerPending: false, archived: [{ version: 5, rev: 6, state: "archived" }],
+  });
+  // A handed-off copy uses the Library's newer approval and history instead of stale local versions.
+  const handedOff: DesignRecord = {
+    design: {
+      latest_version: 7,
+      versions: [
+        { version: 5, rev: 6, state: "archived" },
+        { version: 6, rev: 7, state: "archived" },
+        { version: 7, rev: 8, state: "approved" },
+      ],
+      ownership: { author: { id: "u_author" }, owner: { id: "u_teammate" }, can: {} },
+    },
+  };
+  expect(versionLine(local, handedOff)).toEqual({
+    latest: 7,
+    newerPending: false,
+    archived: [
+      { version: 6, rev: 7, state: "archived" },
+      { version: 5, rev: 6, state: "archived" },
+    ],
+  });
+  // The author still holding the build doesn't undo the plan handoff.
+  const ownership = owned("claimed");
+  ownership.owner.id = "u_teammate";
+  expect(versionLine(local, { design: { ...handedOff.design, ownership } }).latest).toBe(7);
+});
+
+it("a teammate building the author's plan keeps local-only archives alongside Library versions", () => {
+  const ownership = owned("claimed");
+  ownership.build.by = { id: "u_builder", name: "Lee" };
+  const record: DesignRecord = { design: { ownership, latest_version: 4, versions: [
+    { version: 2, rev: 3, state: "archived" }, { version: 4, rev: 6, state: "approved" },
+  ] } };
+  // Local revision 3 and Library revision 3 are different texts.
+  const doc = { ...ofPlan("p", "v_p", 1), latest_version: 4,
+    local_versions: [{ version: 4, rev: 6 }, { version: 2, rev: 3 }, { version: 1, rev: 3 }] };
+  expect(versionLine(doc, record).archived.map(v => v.version)).toEqual([2, 1]);
+  // The list predates the Library's new approval.
+  expect(versionLine({ ...doc, local_versions: doc.local_versions.slice(1) }, record))
+    .toMatchObject({ latest: 4, archived: [{ version: 2, rev: 3 }] });
+  // Matching numbers alone don't establish that this is the same history.
+  const stale = doc.local_versions.map(v => v.version === 2 ? { ...v, rev: 2 } : v);
+  expect(versionLine({ ...doc, local_versions: stale }, record).archived).toEqual([
+    { version: 2, rev: 3, state: "archived" },
+  ]);
+});
+
+it("a read detail's local numbers replace the list row's, its having none included", async () => {
+  const doc = { ...ofPlan("p", "v_p", 1), latest_version: 8, local_versions: [{ version: 6, rev: 7 }, { version: 5, rev: 6 }] };
+  const design = { latest_version: 8, versions: [7, 8].map((version) => ({ version, rev: version + 1, state: "archived" as const })) };
+  const records = await loadRecords({ doc: async () => ({ design }) as never }, [doc]);
+  expect(versionLine(doc, records.get(doc.id))).toMatchObject({ latest: 8, archived: [{ version: 7 }] });
+  // Copies of one plan are ranked by Library numbers, not by the local ones a detail carries.
+  const copies = [doc, { ...ofPlan("older", "v_p", 2), latest_version: 7 }];
+  expect(latestRows(copies, new Map([[doc.id, { design, local_versions: doc.local_versions }]])).map((d) => d.id)).toEqual(["p"]);
+  // A copy numbered only on this computer never beats one the Library numbered.
+  const shared = { ...ofPlan("shared", "v_p", 1), latest_version: 1 };
+  const localOnly = { ...ofPlan("local", "v_p", 2), local_versions: [{ version: 3, rev: 3 }] };
+  expect(latestRows([localOnly, shared]).map((d) => d.id)).toEqual(["shared"]);
 });
 
 it("the sidebar groups folders by the repo each was made for, newest first, and folders of an unknown repo by their scope", () => {

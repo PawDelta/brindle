@@ -11,7 +11,7 @@ import { checkBaseline, DaemonError } from "../api/errors";
 import { LIVE_RELOAD } from "../api/liveProtocol";
 import type { DesignShareLink, LibraryPerson, PeopleQuery, ShareAccess, ShareAccessLevel, ShareLinkScope, SharedDesign } from "../api/client";
 import type { DesignReaderClient, LiveReview, LiveReviewHandlers } from "../screens/Session/Visuals/readerClient";
-import { can, content, sharedDesign, type View } from "./libraryView";
+import { approvalNumber, can, content, sharedDesign, type View } from "./libraryView";
 import { compare, timeline } from "./revisions";
 
 /* The header the site's CSRF token travels in, on every request that writes. */
@@ -432,7 +432,7 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
         // The signers as the daemon sends them (pro/live_docs.py): every signer's account id, this
         // account's too, in signOffs, and the optional ones again in optionalSignOffs.
         version: pinned === null ? null : {
-          id: pinned, writers, snapshot: str(draft.snapshot) ? draft.snapshot : "",
+          id: pinned, approvalNumber: approvalNumber(view, pinned), writers, snapshot: str(draft.snapshot) ? draft.snapshot : "",
           signOffs: signs.map((s) => s.sub as string),
           optionalSignOffs: signs.filter((s) => s.optional).map((s) => s.sub as string),
         },

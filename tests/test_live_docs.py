@@ -10,6 +10,7 @@ import json
 import secrets
 import sqlite3
 import threading
+from types import SimpleNamespace
 
 import loro
 import pytest
@@ -716,7 +717,7 @@ def test_edits_made_while_disconnected_are_sent_from_the_outbox_on_reconnect_aft
 def shared_plan(db, session, monkeypatch):
     from brindle.pro import shared_docs
 
-    monkeypatch.setattr(shared_docs, "account", lambda store=None: "alice")   # signed in as who shared it
+    monkeypatch.setattr(shared_docs, "signed_in", lambda store=None: SimpleNamespace(sub="alice", org_id="org"))
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, REVISION["lede"], sections=[{"id": "body", "title": "Body", "markdown": "World"}], plan_id=waiting_draft(db))["id"]

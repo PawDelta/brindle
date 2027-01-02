@@ -20,6 +20,7 @@ export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
 /* What the Library reads from a design's detail. */
 export type DesignRecord = Pick<AnalysisDocDetail, "design" | "tasks" | "threads" | "decisions" | "verdict" | "work_item" | "can_edit" | "can_comment">
   & Partial<Pick<AnalysisDocDetail, "scope" | "shared_with" | "plan_phase" | "as_built">>
+  & { local_versions?: AnalysisDoc["local_versions"] | null }
   /* A never-shared plan being built or marked shipped, from its listed draft (it has no detail) or saved copy. */
   & { local?: "building" | "shipped"; /* Its last read failed for now: this is what the one before said. */ stale?: boolean };
 /* The five stages a design reaches, in order: the board's columns. */
@@ -79,13 +80,6 @@ const planOf = (doc: AnalysisDoc): string | null => (doc.source?.ref?.startsWith
 export const isPlanDoc = (doc: AnalysisDoc, record?: DesignRecord | null): boolean =>
   planOf(doc) !== null || !!doc.plan_repo || !!doc.draft || versionLine(doc, record).latest !== null;
 
-/* The newest version a design's own detail has reached, or undefined before its first. */
-function shownVersion(record?: DesignRecord | null): number | undefined {
-  const design = record?.design;
-  const nums = [design?.latest_version, ...(design?.versions ?? []).map((v) => v.version)].filter((n): n is number => typeof n === "number" && n > 0);
-  return nums.length ? Math.max(...nums) : undefined;
-}
-
 /* The newest version the server's list says a document has. */
 const listedVersion = (doc: AnalysisDoc) => (doc.latest_version && doc.latest_version > 0 ? doc.latest_version : undefined);
 
@@ -101,27 +95,64 @@ export interface VersionLine {
 /* Where a plan stands in its versions: the one row's "Version N" (or "Draft"), whether a newer one
    hasn't arrived in the detail yet, and the earlier versions kept under it. */
 export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): VersionLine {
-  const shown = shownVersion(record);
-  const listed = listedVersion(doc);
+  const versions = record?.design?.versions ?? [];
+  const withdrawn = new Set(versions.filter(v => v.state === "withdrawn").map(v => v.version));
+  const active = [record?.design?.latest_version, ...versions.map(v => v.version)]
+    .filter((n): n is number => typeof n === "number" && n > 0 && !withdrawn.has(n));
+  const shown = active.length ? Math.max(...active) : undefined;
+  const listNumber = listedVersion(doc);
+  const listed = listNumber !== undefined && !withdrawn.has(listNumber) ? listNumber : undefined;
   const latest = shown ?? listed ?? null;
   const newerPending = shown !== undefined && listed !== undefined && listed > shown;
-  const archived = (record?.design?.versions ?? [])
-    .filter((v) => latest !== null && v.version < latest && v.state !== "withdrawn")
-    .sort((a, b) => b.version - a.version);
-  return { latest, newerPending, archived };
+  const ownership = record?.design?.ownership;
+  const author = ownership?.author?.id;
+  const owner = ownership?.owner?.id;
+  const builder = ownership?.build?.by?.id;
+  const handedOff = author && owner && owner !== author;
+  const builtByOther = author && builder && builder !== author;
+  // A read detail has the newer word on local numbers, "none" (null) too: the list's can be from a cache.
+  const local = record?.local_versions === undefined ? doc.local_versions : record.local_versions;
+  if (local?.length && (latest === null || (!handedOff && !builtByOther))) {
+    const [current, ...earlier] = local;
+    return { latest: current.version, newerPending: false, archived: earlier.map(v => ({ ...v, state: "archived" })) };
+  }
+  const archived = versions.filter(v => latest !== null && v.version < latest && v.state !== "withdrawn");
+  // A build claim alone leaves the author's local-only archives readable. The daemon's
+  // merged list can predate this detail, so require the same Library numbers and revisions.
+  if (builtByOther && !handedOff && latest !== null && !newerPending && local?.[0]?.version === latest) {
+    const merged = new Map(local!.map(v => [v.version, v.rev]));
+    const matches = versions.every(v => v.state === "withdrawn"
+      ? !merged.has(v.version) : merged.get(v.version) === v.rev);
+    if (matches && versions.some(v => v.version === latest)) {
+      // Local-only rows use this machine's revisions, which can coincide with Library revisions.
+      const numbers = new Set(versions.map(v => v.version));
+      for (const v of local!) {
+        if (v.version < latest && !numbers.has(v.version)) archived.push({ ...v, state: "archived" });
+      }
+    }
+  }
+  return { latest, newerPending, archived: archived.sort((a, b) => b.version - a.version) };
 }
 
 /* The plan's documents collapsed to one, the one at its latest version (the newest when tied); a
    document that is not a plan stays as it is. Order is kept. */
 export function latestRows(docs: AnalysisDoc[], records: ReadonlyMap<string, DesignRecord> = new Map()): AnalysisDoc[] {
-  const version = (d: AnalysisDoc) => versionLine(d, records.get(d.id)).latest ?? 0;
+  // Compare Library copies by their Library numbers: one numbered only on this computer counts apart, so it never
+  // beats them. A local number labels the winning row.
+  const rank = ({ local_versions, ...doc }: AnalysisDoc): [number, number] => {
+    const record = records.get(doc.id);
+    const library = versionLine(doc, record && { ...record, local_versions: null }).latest;
+    return library === null ? [0, local_versions?.[0]?.version ?? 0] : [1, library];
+  };
   const changed = (d: AnalysisDoc) => d.updated_at ?? d.created_at ?? 0;
   const best = new Map<string, AnalysisDoc>();
   for (const d of docs) {
     const plan = planOf(d);
     if (!plan) continue;
     const kept = best.get(plan);
-    if (!kept || version(d) > version(kept) || (version(d) === version(kept) && changed(d) > changed(kept))) best.set(plan, d);
+    if (!kept) { best.set(plan, d); continue; }
+    const [a, b] = [rank(d), rank(kept)];
+    if ((a[0] - b[0] || a[1] - b[1] || changed(d) - changed(kept)) > 0) best.set(plan, d);
   }
   return docs.filter((d) => {
     const plan = planOf(d);
@@ -198,7 +229,12 @@ export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pi
     return rest;
   };
   const [got, work] = await Promise.all([
-    Promise.all(saved.map((d) => readDoc(d.id).then(async (x): Promise<DesignRecord> => ({ design: await design(x), tasks: x.tasks, plan_phase: x.plan_phase, as_built: x.as_built, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, scope: x.scope, shared_with: x.shared_with }), (error) => {
+    Promise.all(saved.map((d) => readDoc(d.id).then(async (x): Promise<DesignRecord> => ({
+      design: await design(x), tasks: x.tasks, plan_phase: x.plan_phase, as_built: x.as_built,
+      threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item,
+      can_edit: x.can_edit, can_comment: x.can_comment, scope: x.scope, shared_with: x.shared_with,
+      local_versions: x.local_versions ?? null,
+    }), (error) => {
       if (temporaryPlanReadFailure(error)) unavailable?.(d.id);
       return null;
     }))),

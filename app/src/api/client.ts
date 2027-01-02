@@ -981,6 +981,7 @@ interface WireMentions {
 
 interface WireListedDoc {
   doc_id: string;
+  local_versions?: Pick<DesignVersion, "version" | "rev">[];
   draft?: LocalPlanDraft;
   local_plan_id?: string;
   archived?: boolean;
@@ -989,7 +990,7 @@ interface WireListedDoc {
   plan_repo?: string;
   local_only?: boolean;
   version?: number;
-  latest_version?: number;
+  latest_version?: number | null;
   title?: string;
   summary?: string;
   kind?: string;
@@ -1029,6 +1030,8 @@ export interface LocalPlanDraft {
 
 export interface AnalysisDoc {
   id: string;
+  /** Newest first, in the author's local reader. */
+  local_versions?: Pick<DesignVersion, "version" | "rev">[];
   /** Stage captured when a chat draft links this document. */
   chat_stage?: string;
   draft?: LocalPlanDraft;
@@ -1069,7 +1072,7 @@ export interface AnalysisDoc {
   category?: string;
   version?: number;
   /* The plan's newest frozen version (Version N), when the server counts them: absent before its first. */
-  latest_version?: number;
+  latest_version?: number | null;
   created_at?: number;
   updated_at?: number;
   created_by?: string;
@@ -2116,7 +2119,11 @@ export interface LiveDocState {
   author: string;
   lock: "sign_off" | "author_offline" | null;
   version: {
+    /* The frozen Library revision used by review requests, and its approval number when known. */
     id: number;
+    approvalNumber?: number | null;
+    /* This computer's own number for the version it holds at that revision, null when it holds none. */
+    localVersion?: number | null;
     writers: string[];
     signOffs: string[];
     /* Signers whose approval is optional, when sent by the daemon. */

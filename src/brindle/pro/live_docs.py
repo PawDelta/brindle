@@ -206,17 +206,27 @@ def _frozen_version(db: DB, doc_id: str, frozen: Any, review: dict | None = None
     nobody else is credited here."""
     if not frozen:
         return None
+    from brindle import plan_ownership
+    from brindle.pro import shared_docs as sd
+
     if review is not None:
-        from brindle.pro.shared_docs import remember_live_review
-
-        remember_live_review(db, doc_id, review)
-    if review is None:
-        from brindle.pro.shared_docs import account, plan_share_for_doc
-
-        share = plan_share_for_doc(db.conn, doc_id, account())
+        plan_id = sd.remember_live_review(db, doc_id, review)
+    else:
+        share = sd.live_share(db.conn, doc_id, sd.signed_in())
+        plan_id = share["plan_id"] if share is not None else None
         review = json.loads(share["review"]) if share is not None and share["review"] else {}
     rev = frozen if isinstance(frozen, int) and not isinstance(frozen, bool) else review.get("rev")
     rev = rev if isinstance(rev, int) else 0
+    versions = review.get("versions")
+    number = None
+    if plan_id is None or plan_ownership.library_numbered(db.conn, plan_id, versions):
+        number = sd.approval_number(versions, rev)
+    if number is None and plan_id is not None:
+        version = db.conn.execute(
+            "SELECT version FROM plan_versions WHERE plan_id=? AND library_rev=? ORDER BY version DESC LIMIT 1",
+            (plan_id, rev)).fetchone()
+        if version is not None:
+            number = version["version"]
     replica = _replica(db, doc_id)
     sections: dict[str, str] = {}
     writers: list[str] = []
@@ -234,7 +244,14 @@ def _frozen_version(db: DB, doc_id: str, frozen: Any, review: dict | None = None
                     writers.append(who)
     sign_offs = [s for s in review.get("sign_offs") or []
                  if isinstance(s, dict) and isinstance(s.get("sub"), str) and s.get("rev") == rev]
-    return {"id": rev, "writers": writers, "signOffs": [s["sub"] for s in sign_offs],
+    # The version this copy holds at that revision, by its own number: what a press here would act on.
+    held = None if plan_id is None else db.conn.execute(
+        "SELECT MAX(v.version) FROM plan_versions v LEFT JOIN plan_shares s ON s.plan_id=v.plan_id"
+        " LEFT JOIN plan_share_revs m ON m.plan_id=v.plan_id AND m.doc_id=s.doc_id AND m.local_rev=v.rev"
+        # Or the share's head: the same local text, frozen as a new revision, which a numbered link doesn't follow.
+        " WHERE v.plan_id=? AND (v.library_rev=? OR m.remote_rev=? OR (s.remote_rev=? AND s.local_rev=v.rev))",
+        (plan_id, rev, rev, rev)).fetchone()[0]
+    return {"id": rev, "approvalNumber": number, "localVersion": held, "writers": writers, "signOffs": [s["sub"] for s in sign_offs],
             "optionalSignOffs": [s["sub"] for s in sign_offs if s.get("optional") is True],
             "snapshot": _b64(SharedDoc.new(sections).export_snapshot())}
 
@@ -661,10 +678,10 @@ def _file_offline(db: DB, doc_id: str) -> int:
     each is forgotten only once all of it stands there. One that can't be
     filed now (the plan is approved, a secret in it, ...) stays for the next
     pass. Returns how many are left."""
-    from brindle.pro.shared_docs import account, plan_share_for_doc
+    from brindle.pro.shared_docs import live_share, signed_in
     from brindle.service.errors import ServiceError
 
-    share = plan_share_for_doc(db.conn, doc_id, account())
+    share = live_share(db.conn, doc_id, signed_in())
     edits = db.conn.execute("SELECT * FROM live_doc_offline WHERE doc_id=? ORDER BY n", (doc_id,)).fetchall()
     if share is None:
         return len(edits)

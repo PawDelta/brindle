@@ -659,12 +659,31 @@ def _latest_version(c, plan_id: str) -> dict | None:
     return dict(row) if row else None
 
 
-def _next_version(c, plan_id: str) -> int:
-    """Allocate above live and withdrawn version numbers, using the caller's write transaction."""
-    return c.execute(
+def _next_version(c, plan_id: str, library_rev: int | None = None, versions: list | None = None) -> int:
+    """Plan ``plan_id``'s next version number, read on the caller's write transaction: above every
+    live and withdrawn one here, and the number the Library gave its private copy. Where the
+    Library numbers the plan (``library_numbered``, or the caller passes its view's ``versions``),
+    it is the number listed for the exact ``library_rev``, unless that one was withdrawn or is
+    used here; else above every number listed, withdrawn too."""
+    local = c.execute(
         "SELECT 1 + MAX(COALESCE((SELECT MAX(version) FROM plan_versions WHERE plan_id=?), 0),"
-        " COALESCE((SELECT version FROM plan_version_watermarks WHERE plan_id=?), 0))",
-        (plan_id, plan_id)).fetchone()[0]
+        " COALESCE((SELECT version FROM plan_version_watermarks WHERE plan_id=?), 0),"
+        " COALESCE((SELECT accepted_version FROM plan_library_saves WHERE plan_id=?), 0))",
+        (plan_id, plan_id, plan_id)).fetchone()[0]
+    from brindle import plan_ownership
+    from brindle.pro import shared_docs
+
+    if versions is None:
+        if not plan_ownership.library_numbered(c, plan_id):
+            return local
+        share = c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+        versions = json.loads(share["review"] or "{}").get("versions") if share else None
+    number = shared_docs.approval_number(versions, library_rev)
+    if (number is not None and number >= local
+            and shared_docs.library_version(versions, library_rev).get("state") != shared_docs.WITHDRAWN):
+        return number
+    return max([local, *(v["version"] + 1 for v in versions or []
+                         if isinstance(v, dict) and type(v.get("version")) is int)])
 
 
 def _candidate(c, p: dict, rev: int) -> dict:
@@ -675,8 +694,9 @@ def _candidate(c, p: dict, rev: int) -> dict:
     if latest is not None and latest["rev"] == rev:
         return latest
     share = c.execute("SELECT local_rev, remote_rev FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
-    return {"version": _next_version(c, p["id"]), "rev": rev, "state": V_ASKING, "library_rev": None,
-            "draft": True, "asked_library_rev": share["remote_rev"] if share and share["local_rev"] == rev else None}
+    asked = share["remote_rev"] if share and share["local_rev"] == rev else None
+    return {"version": _next_version(c, p["id"], asked), "rev": rev, "state": V_ASKING, "library_rev": None,
+            "draft": True, "asked_library_rev": asked}
 
 
 def _refuse_decided_version(c, p: dict, rev: int) -> None:
@@ -2946,7 +2966,7 @@ def _record_ask(db: DB, plan_id: str, rev: int, library_rev: int | None, asked_b
             return landed["version"], False
         # Read again under the write lock: a revision or another ask may have landed meanwhile.
         _check_draft(db, _row(db, plan_id), rev)
-        version = _next_version(c, plan_id)
+        version = _next_version(c, plan_id, library_rev)
         plan_docs.keep(c, plan_docs.revision(db, plan_id))      # a version points at a stored revision
         _insert_ask(c, plan_id, version, rev, asked_by, at, library_rev)
         return version, True
@@ -3046,7 +3066,8 @@ def record_library_freeze(db: DB, plan_id: str, asked_by: str, *, now: float | N
         p = c.execute("SELECT id, root_id, rev, state FROM plans WHERE id=?", (plan_id,)).fetchone()
         share = c.execute("SELECT remote_rev, local_rev, review FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL",
                           (plan_id,)).fetchone()
-        draft = json.loads(share["review"] or "{}").get("draft") if share is not None else None
+        review = json.loads(share["review"] or "{}") if share is not None else {}
+        draft = review.get("draft")
         if p is None or p["state"] != "open" or not isinstance(draft, dict):
             return None
         frozen, latest = draft.get("frozen"), _latest_version(c, plan_id)
@@ -3070,7 +3091,7 @@ def record_library_freeze(db: DB, plan_id: str, asked_by: str, *, now: float | N
             # which is who last wrote the text: a person asking on a teammate's words is the person.
             froze = c.execute("SELECT actor FROM plan_history_events WHERE plan_id=? AND event_key=?",
                               (plan_id, f"freeze:{frozen}")).fetchone()
-            _insert_ask(c, plan_id, _next_version(c, plan_id), p["rev"],
+            _insert_ask(c, plan_id, _next_version(c, plan_id, frozen), p["rev"],
                         froze["actor"] if froze else asked_by, at, frozen)
             outcome = "asked"
     bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=plan_id, rev=p["rev"])
@@ -3544,8 +3565,7 @@ def approval_inbox_items(db: DB, repo_root: str | None, me: str | None) -> list:
     signed off, read from the plan's kept history (plan_history_events, which the Library sync
     and the live channel write: shared_docs._record_signatures). A notice stays until the
     person dismisses it: through Build, a later version and a sign-off the Library withdrew.
-    ``request_id`` (``<version>:<approver>``) is what a dismissal is kept under
-    (service.inbox._dismiss_key)."""
+    The notice and its dismissal key use the same local approval number as the author's reader."""
     from brindle import plan_docs
     from brindle.service.dto import InboxItemDTO, PersonDTO
 
