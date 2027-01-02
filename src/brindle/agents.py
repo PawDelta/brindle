@@ -5203,16 +5203,18 @@ def _carry_on_prompt(db: DB, root: Agent, record: Path | None) -> str | None:
     """What a session's chat resumed onto its conversation (kept in
     ``record``) is told, if it was stopped at work (CUT_OFF). Messages queued
     for it change nothing: they waited for that turn to end, and its end still
-    releases them. Nothing when the person had interrupted that turn
-    themselves: no Stop hook follows an interrupt, so the status alone can't
-    tell."""
+    releases them. Nothing when its record shows that turn had ended, which
+    the status can lag: the person interrupted it (no Stop hook follows), or
+    it was complete (background work it left running is still lost)."""
     told = db.mark(root.id, CUT_OFF)
-    return told if told and not _interrupted_by_person(root, record) else None
+    ended = _turn_end(root, record) if told else None
+    return None if ended == "interrupted" or (ended == "complete" and told == SUPERVISOR_CONTINUE) else told
 
 
-def _interrupted_by_person(agent: Agent, record: Path | None) -> bool:
-    """Whether ``agent``'s conversation ends at the person's own interrupt, as
-    Claude Code and Codex record one. False for a CLI whose record doesn't say."""
+def _turn_end(agent: Agent, record: Path | None) -> str | None:
+    """How the last turn in ``agent``'s conversation ended: "interrupted" by
+    the person, as Claude Code and Codex record it, or "complete", which only
+    Codex's says outright. None while it runs, or for a CLI whose record doesn't say."""
     from brindle import supervisor_state
 
     for entry in reversed(supervisor_state._tail_entries(record) if record else []):
@@ -5220,7 +5222,9 @@ def _interrupted_by_person(agent: Agent, record: Path | None) -> bool:
             event = entry.get("payload")
             if entry.get("type") == "event_msg" and isinstance(event, dict) and event.get("type") in (
                     "task_started", "task_complete", "turn_aborted"):
-                return event["type"] == "turn_aborted" and event.get("reason") == "interrupted"
+                if event["type"] == "turn_aborted" and event.get("reason") == "interrupted":
+                    return "interrupted"
+                return "complete" if event["type"] == "task_complete" else None
             continue
         message = entry.get("message")
         if entry.get("type") not in ("user", "assistant") or entry.get("isSidechain") or not isinstance(message, dict):
@@ -5228,8 +5232,8 @@ def _interrupted_by_person(agent: Agent, record: Path | None) -> bool:
         text = supervisor_state._text_of(message.get("content")).lstrip()
         if entry["type"] == "user" and text.startswith(("<command-", "<local-command-")):
             continue    # the /exit that followed it
-        return entry["type"] == "user" and text.startswith("[Request interrupted by user")
-    return False
+        return "interrupted" if entry["type"] == "user" and text.startswith("[Request interrupted by user") else None
+    return None
 
 
 def _codex_conversation(db: DB, a: Agent, ws: Workspace) -> tuple[str | None, Path | None]:

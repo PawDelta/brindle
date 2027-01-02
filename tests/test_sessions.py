@@ -1606,6 +1606,7 @@ CLAUDE_ESC = [{"type": "user", "message": {"role": "user", "content": [
               {"type": "user", "message": {"role": "user", "content": "<command-name>/exit</command-name>"}}]
 CODEX_ESC = [{"type": "event_msg", "payload": {"type": "task_started"}},
              {"type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted"}}]
+CODEX_DONE = [*CODEX_ESC[:1], {"type": "event_msg", "payload": {"type": "task_complete"}}]
 
 
 @pytest.mark.parametrize("provider, status, cut, record, more, says", [
@@ -1619,6 +1620,8 @@ CODEX_ESC = [{"type": "event_msg", "payload": {"type": "task_started"}},
     ("claude", "processing", "finished", [CUT_TOOL], None, None),   # its turn ended as the pause came
     ("claude", "processing", "pause", CLAUDE_ESC, None, None),      # Esc, then closed: theirs to restart
     ("codex", "processing", "pause", CODEX_ESC, None, None),
+    ("codex", "processing", "pause", CODEX_DONE, None, None),   # stopped before its notify said so
+    ("codex", "waiting", "pause", CODEX_DONE, "background", "npm test"),
 ])
 def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path, provider, status, cut, record,
                                                  more, says):
