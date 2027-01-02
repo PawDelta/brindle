@@ -49,6 +49,7 @@ from brindle import (
     session_sync,
     sessions,
     spawn,
+    sweep_timing,
     tmux,
     view,
     workspaces,
@@ -130,6 +131,7 @@ def _json(fn: Callable[[DB, Request], Any], *, reads: bool = False) -> Callable[
     through a DB.reader() (what little it writes goes through
     ``db.writer``) instead of opening a connection of its own."""
     @wraps(fn)
+    @sweep_timing.timed(f"read {fn.__name__}")
     def handler(request: Request) -> JSONResponse:
         from brindle.pro import credentials
 

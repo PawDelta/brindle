@@ -23,7 +23,7 @@ import threading  # noqa: E402
 import time  # noqa: E402
 from typing import Any  # noqa: E402
 
-from brindle import jobs  # noqa: E402
+from brindle import jobs, sweep_timing  # noqa: E402
 from brindle.daemon import peer  # noqa: E402
 
 _launches_lock = threading.Lock()
@@ -116,7 +116,7 @@ def _spawn_daemon_launch(db: DB, job: jobs.Job, owner_agent_id: str) -> jobs.Job
 
     thread: threading.Thread | None = None
     try:
-        thread = _new_launch_thread(_run_launch)
+        thread = _new_launch_thread(sweep_timing.timed("job_launch")(_run_launch))
         holder.append(thread)
         with _launches_lock:
             _launch_threads.add(thread)

@@ -41,7 +41,7 @@ from starlette.routing import Route
 
 from brindle import (active_ping, agents, autopilot, bus, gates, git, identity_lock, knowledge, pidctl, pipeline, preflight,
                      safe_dir, scratch, spawn, tmux, wake_event, workspaces)
-from brindle import session_switch, session_sync
+from brindle import session_switch, session_sync, sweep_timing
 from brindle import sessions as sessions_mod
 from brindle.daemon import session_review as review
 from brindle.daemon import terminal
@@ -101,7 +101,7 @@ def start_job(kind: str, work: Callable[[DB, Job], Any], job: Job | None = None,
         finally:
             db.conn.close()
 
-    _spawn(run)
+    _spawn(sweep_timing.timed(f"job {kind}")(run))
     return job
 
 
@@ -128,6 +128,11 @@ class _Progress(io.TextIOBase):
 
 
 def _call(fn: Action, params: dict[str, str], body: Body) -> Any:
+    name = getattr(getattr(fn, "func", fn), "__name__", "unnamed")      # a partial has no name of its own
+    return sweep_timing.run(f"action {name}", _call_with_db, fn, params, body)
+
+
+def _call_with_db(fn: Action, params: dict[str, str], body: Body) -> Any:
     from brindle.pro import credentials
 
     db = DB()
