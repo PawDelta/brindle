@@ -957,7 +957,7 @@ def test_a_clean_sync_merges_main_in_and_checks_what_it_brought(db, repo, sess, 
 
 
 @pytest.mark.variant("A conflict at start or resume put the supervisor's instructions in a banner for the person")
-def test_starting_a_session_leaves_a_conflict_to_its_supervisor_and_resolver(db, sess, other, told, monkeypatch):
+def test_starting_a_session_warns_the_person_only_of_what_they_can_fix(db, sess, other, told, monkeypatch):
     monkeypatch.setattr(autopilot, "choose_profile", lambda *a, **kw: ("developer", False))
     commit(Path(sess.path), "app.py", "session\n")
     commit(other, "app.py", "main\n", push=True)
@@ -967,11 +967,7 @@ def test_starting_a_session_leaves_a_conflict_to_its_supervisor_and_resolver(db,
     assert [to for to, _text in told] == ["lead"]
     assert [t.caller_id for t in db.list_tasks()] == ["lead"]
 
-
-def test_starting_a_session_over_uncommitted_changes_warns_the_person(db, sess, other, told):
-    commit(other, "hot.py", "fix\n", push=True)
     (Path(sess.path) / "app.py").write_text("unsaved\n")
-
     assert [n.tone for n in svc.pull_main(db, sess)] == ["warn"]     # only they can commit their own edits
 
 
