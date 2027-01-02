@@ -44,7 +44,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import PurePath, PureWindowsPath
 from threading import Lock
 
-from brindle import pidctl, procs
+from brindle import pidctl, procs, sweep_timing
 from brindle.daemon import process_probe
 
 TCP_ONLY = pidctl.WINDOWS       # the daemon has no Unix socket here: its clients and hooks use TCP, with the token
@@ -678,6 +678,7 @@ def _split_owners(panes: dict[str, list[int]], chain: set[int], parents: set[int
     return {aid for aid, pids in panes.items() if any(windows.get(pid) in mine for pid in pids)}
 
 
+@sweep_timing.timed("caller_agents")
 def caller_agents(pid: int) -> set[str]:
     """The live agents (in brindle's database, with a tmux pane brindle owns)
     one of whose pane processes ``pid`` descends from: empty when none, or it

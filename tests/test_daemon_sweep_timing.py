@@ -1,11 +1,12 @@
 import asyncio
 import threading
+from functools import partial
 from types import SimpleNamespace
 
 from starlette.testclient import TestClient
 
 from brindle import debuglog, login_shell_env, spawn, sweep_timing, upgrade
-from brindle.daemon import events, lifecycle, session_review
+from brindle.daemon import events, lifecycle, routes_actions, routes_read, session_review
 from brindle.daemon.app import build_app
 from brindle.db import DB
 from brindle.pro import live_docs, warm_token
@@ -58,6 +59,76 @@ def test_daemon_sweeps_log_slow_runs_and_rank_recent_cpu(monkeypatch, caplog):
 
     clock.advance(wall=300_000)
     assert timings.snapshot() == {}
+
+
+def test_report_counts_requests_their_threads_and_the_cpu_nothing_timed(monkeypatch, db, caplog):
+    clock = Clock()
+    timings = clock.timings()
+    monkeypatch.setattr(sweep_timing, "_timings", timings)
+
+    def busy(*_args):
+        clock.advance(cpu=40, process_cpu=40)
+        return {}
+
+    monkeypatch.setattr(routes_read, "DB", lambda: DB(db.path))
+    monkeypatch.setattr(routes_actions, "DB", lambda: DB(db.path))
+    routes_read._json(busy)(SimpleNamespace(url=SimpleNamespace(path="/v1/busy")))
+    routes_actions._call(partial(busy), {}, {})
+    clock.advance(cpu=5, process_cpu=30)        # the loop's own work, and 25 on a thread nothing times
+    sweep_timing.report()
+    assert {name: row["cpu_ms"] for name, row in timings.snapshot().items()} == {
+        "read busy": 40, "action busy": 40, "event_loop": 5}
+    assert "since_start_cpu_ms=110.0 since_start_untimed_cpu_ms=25.0" in caplog.messages[-1]
+
+    clock.advance(cpu=7, process_cpu=7)         # counted once: a report takes only what came after the last
+    sweep_timing.report()
+    assert timings.snapshot()["event_loop"]["cpu_ms"] == 12
+    assert "since_start_cpu_ms=117.0 since_start_untimed_cpu_ms=25.0" in caplog.messages[-1]
+
+
+def test_report_never_credits_a_long_job_with_more_cpu_than_the_total(monkeypatch, db, caplog):
+    clock = Clock()
+    used = {}       # each thread's own CPU, as thread_time_ns counts it
+    could_end_meanwhile = []
+
+    def process_cpu():
+        if threading.current_thread() is threading.main_thread():       # a report's sample
+            could_end_meanwhile.append(not timings._lock.locked())
+        return clock.process_cpu
+
+    timings = sweep_timing.SweepTimings(wall=lambda: clock.wall, process_cpu=process_cpu,
+                                        cpu=lambda: used.get(threading.get_ident(), 0))
+    monkeypatch.setattr(sweep_timing, "_timings", timings)
+    working, finish = threading.Event(), threading.Event()
+
+    def work(_db, _job):
+        used[threading.get_ident()] = 100_000_000
+        clock.advance(process_cpu=100)
+        working.set()
+        finish.wait()
+
+    workers = []
+
+    def spawn_job(target):
+        workers.append(threading.Thread(target=target, daemon=True))
+        workers[0].start()
+
+    monkeypatch.setattr(routes_actions, "DB", lambda: DB(db.path))
+    monkeypatch.setattr(routes_actions, "_spawn", spawn_job)
+    routes_actions.start_job("long", work)
+    try:
+        working.wait()
+        sweep_timing.report()
+        assert "job long" not in timings.snapshot()
+        clock.advance(wall=600_000)     # the minute that CPU was used in has left the recent totals
+    finally:
+        finish.set()
+        workers[0].join()
+    sweep_timing.report()
+    assert timings.snapshot()["job long"]["cpu_ms"] == 100
+    assert ["since_start_cpu_ms=100.0 since_start_untimed_cpu_ms=100.0" in caplog.messages[0],
+            "since_start_cpu_ms=100.0 since_start_untimed_cpu_ms=0.0" in caplog.messages[1]] == [True, True]
+    assert could_end_meanwhile == [False, False]    # else its row could come with totals from before it
 
 
 def test_watch_records_readiness_on_its_worker_and_meta_exposes_it(monkeypatch):

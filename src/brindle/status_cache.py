@@ -48,7 +48,7 @@ from pathlib import Path
 from stat import S_ISBLK, S_ISCHR, S_ISDIR, S_ISREG
 from typing import NamedTuple
 
-from brindle import git, spawn
+from brindle import git, spawn, sweep_timing
 
 TTL = 300.0  # how often the safety look below the shallow worktree fingerprint runs
 WARM_WORKERS = 8
@@ -1151,6 +1151,7 @@ def warm(pairs: list[tuple[str, str | None]], now: float | None = None) -> None:
     if len(pairs) < 2:
         return
 
+    @sweep_timing.timed("warm_git_status")
     def one(pair: tuple[str, str | None]) -> None:
         try:
             cached_status(pair[0], pair[1], now=now)
