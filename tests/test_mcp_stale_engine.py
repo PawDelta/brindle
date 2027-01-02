@@ -182,6 +182,8 @@ def test_failed_report_is_redelivered_once(db, tmp_path, monkeypatch, finding):
             return "› " + "".join(composer) + "\n" + CODEX_EMPTY_PANE.split("\n", 1)[1]
 
         monkeypatch.setattr(tmux, "capture", screen)
+        # The fake pane keeps the cursor at the end of the text it received.
+        monkeypatch.setattr(tmux, "cursor", lambda *a, **k: (len("› " + "".join(composer)), 0))
         monkeypatch.setattr(inbox, "usable", lambda *a: False)
         piped = False
         for route in ("idle", "submit", "midturn", "codex-submit", "notice"):

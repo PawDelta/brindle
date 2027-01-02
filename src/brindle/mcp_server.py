@@ -1295,8 +1295,8 @@ def _queued_text(t: Task, profile: str, branch: str | None, subagent: bool) -> s
     return (f"Queued task {t.id}: its worker ({profile}) starts in the background"
             + (f" on branch {branch}" if branch else "")
             + (f", once there's room: {t.waiting}." if t.waiting else ", once the machine has room.")
-            + " A message tells you its worker id when it starts, or "
-            f"why it couldn't. list_tasks shows it meanwhile; cancel_task(\"{t.id}\") gives it up, "
+            + " Its result or a launch failure will arrive as a message. "
+            f"list_tasks shows queued work and list_agents shows running workers. cancel_task(\"{t.id}\") gives it up, "
             f"start_now(\"{t.id}\") starts it despite the load. Don't assign it again.")
 
 

@@ -1162,8 +1162,11 @@ def codex_pre_tool_output(decision: Decision | None) -> dict | None:
         decision = Decision("deny", CODEX_PRE_TOOL_UNCHECKED)
     if decision.decision != "deny":
         return None
+    reason = decision.reason
+    if not reason.startswith(("brindle ", "brindle:")):
+        reason = f"brindle: {reason}"
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                   "permissionDecisionReason": f"brindle: {decision.reason}"}}
+                                   "permissionDecisionReason": reason}}
 
 
 def codex_output(decision: Decision) -> dict | None:

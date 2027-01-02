@@ -108,6 +108,7 @@ def test_plan_session_delivery_when_codex_hides_shortcuts_after_lead(db, ws, mon
         sent.append(body)
         progress("body")
         authorize()
+        screen = CODEX_EMPTY_PANE
         progress("submitted")
 
     monkeypatch.setattr(tmux, "capture", lambda *a, **k: screen)
@@ -186,6 +187,41 @@ CODEX_NARROW_PANE = (EMPTY + FOOTER_34 + "\x1b[39m  \x1b[1m←\x1b[0m for agents
                      "\x1b[38;2;196;167;103m1\x1b[39m · \x1b[1mf2\n")
 
 
+@pytest.mark.variant("A combined queue and interrupt hint must not strand a mid-turn message after the lead is typed")
+def test_midturn_delivery_finishes_after_codex_draws_combined_hints(db, ws, monkeypatch):
+    agent = codex_agent(db, ws)
+    message_body = "Continue with the next step"
+    message = db.enqueue(agent.id, message_body, None)
+    screen = CODEX_EMPTY_PANE
+    draft = ""
+    submitted = []
+    body = ""
+
+    def command(name, *args, input=None, authorize=None, **kwargs):
+        nonlocal screen, draft, body
+        if authorize is not None:
+            authorize()
+        if name == "load-buffer":
+            body = input
+        elif name == "send-keys" and args[-1] == "Enter":
+            submitted.append(draft)
+            draft = ""
+            screen = CODEX_EMPTY_PANE
+        elif name == "send-keys":
+            draft += args[-1]
+            screen = (f"\x1b[1m›\x1b[0m {draft}\n\n" + FOOTER_49
+                      + "\x1b[39m  \x1b[1mtab\x1b[0m to queue message · \x1b[1mesc\x1b[0m to interrupt\n")
+        elif name == "paste-buffer":
+            draft += body
+
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: screen)
+    monkeypatch.setattr(tmux, "_tmux", command)
+
+    assert agents.deliver_through(db, agent.id, message)
+    assert len(submitted) == 1 and submitted[0].endswith(message_body)
+    assert not draft and db.message_delivered(message)
+
+
 @pytest.mark.parametrize("screen,blocked,draft,ready", [
     pytest.param(EMPTY + FOOTER_80 + "\x1b[39m  \x1b[1m←\x1b[0m for agents · \x1b[1m?\x1b[0m for shortcuts"
                  "                       ⚠ \x1b[38;2;196;167;103m1 warning\x1b[39m · \x1b[1mf2\x1b[0m to view\n",
@@ -235,7 +271,9 @@ def test_codex_turn_complete_reminds_supervisor_of_unread_mail(db, ws, monkeypat
     db.add_autopilot("c1")
     db.update_autopilot("c1", goal="Ship it")
     held = db.enqueue_held("c1", "Peer update", "peer")
-    assert db.claim_notice("c1")  # The arrival notice has already gone out.
+    claimed = db.claim_notice("c1")
+    assert claimed
+    db.mark_delivered(db.enqueue("c1", agents.unread_notice(db, claimed), None, notice=True))
     monkeypatch.setattr(agents, "pulls_messages", REAL_PULLS)
     monkeypatch.setattr(agents, "is_alive", lambda a, *_: True)
     monkeypatch.setattr(quota, "refresh_codex", lambda: False)

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 from typing import IO, Callable, Iterable, Iterator, cast
+from unicodedata import combining, east_asian_width
 
 from brindle import __version__, spawn, sweep_timing
 
@@ -1258,6 +1259,18 @@ def pane_input(pane: str, server: object = _THIS_SERVER) -> float | None:
         if at == pane and when.isdigit():      # a pane that is gone raised above (Psmux._asked)
             times.append(float(when))
     return max(times) if times else None
+
+
+def display_width(text: str) -> int:
+    """Count the terminal columns of a line of plain text."""
+    return sum(0 if combining(char) else 2 if east_asian_width(char) in "WF" else 1 for char in text)
+
+
+def cursor(pane: str, server: object = _THIS_SERVER) -> tuple[int, int] | None:
+    """The column and row of ``pane``'s cursor on its visible screen, or None
+    when tmux doesn't say. ``server`` as for capture."""
+    at = _tmux("display-message", "-p", "-t", pane, "#{cursor_x}\t#{cursor_y}", server=server).stdout.split()
+    return (int(at[0]), int(at[1])) if len(at) == 2 and all(n.isdigit() for n in at) else None
 
 
 def current_session() -> str | None:
@@ -2703,15 +2716,13 @@ class Psmux(Dialect):
         text (no SGR codes) fills ``width`` and both sides of the break are
         characters of a word or URL. Never a full-width rule. A row that ends in
         a space at the edge stays split."""
-        from unicodedata import combining, east_asian_width
-
         def rule(seen: str) -> bool:
             return len(seen) > 1 and len(set(seen)) == 1 and not seen[0].isalnum()
 
         def wraps(above: str, below: str) -> bool:
             if not above or not below or rule(above) or rule(below):
                 return False
-            columns = sum(0 if combining(c) else 2 if east_asian_width(c) in "WF" else 1 for c in above)
+            columns = display_width(above)
             # a wide character that didn't fit leaves the last column empty
             full = columns >= width - (east_asian_width(below[0]) in "WF")
             return full and bool(self.WRAPS.match(above[-1]) and self.WRAPS.match(below[0]))
