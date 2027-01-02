@@ -939,8 +939,8 @@ def on_session_start(db: DB, ws: Workspace) -> str | None:
         log.exception("brindle: syncing %s at start failed", ws.branch)
         return None
     if out and out.state == "behind":
-        return (f"{ws.path} has uncommitted changes, so brindle didn't bring in the latest "
-                f"{default_branch(ws.repo_root)}. Commit them, and brindle does it at the session's next merge.")
+        return (f"{ws.path} has uncommitted changes, so brindle didn't bring in the latest changes "
+                "from origin. Commit them, and brindle does it at the session's next merge.")
     return out.text if out and out.state == "synced" else None
 
 
