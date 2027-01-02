@@ -5388,13 +5388,17 @@ class DB:
         return self.conn.execute("SELECT MAX(ts) FROM events WHERE root_id=? AND ts<?",
                                  (root_id, before)).fetchone()[0]
 
-    def set_status(self, agent_id: str, status: str, only_if: str | None = None, *, deciding: bool = False) -> None:
-        """``deciding``: said with a 'waiting' that isn't the person's yet (permission_routing.being_decided),
+    def set_status(self, agent_id: str, status: str, only_if: str | None = None, *, deciding: bool = False,
+                   noting: Callable[[], None] | None = None) -> None:
+        """``noting``: run in the same transaction just before, to record what the old status says.
+        ``deciding``: said with a 'waiting' that isn't the person's yet (permission_routing.being_decided),
         so the app doesn't show it as theirs before it reads the row."""
         guard, args = ("", ()) if only_if is None else (" AND status=?", (only_if,))
         # A row already in ``status`` is left as is (its status_since kept),
         # so only a real change is published.
         with self.tx() as c:
+            if noting is not None:
+                noting()
             changed = c.execute(
                 f"UPDATE agents SET {self._STAMP}, status=? WHERE id=? AND status IS NOT ?{guard}",
                 (status, time.time(), status, agent_id, status, *args),

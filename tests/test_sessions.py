@@ -1616,6 +1616,7 @@ CODEX_ESC = [{"type": "event_msg", "payload": {"type": "task_started"}},
     ("claude", "waiting", "pause", [CUT_TOOL], "job", None),        # brindle's own job outlives the restart
     ("claude", "processing", "died", [CUT_TOOL], None, "middle of a turn"),     # with its terminal, as in a reboot
     ("claude", "processing", "closed", [CUT_TOOL], None, "middle of a turn"),
+    ("claude", "processing", "finished", [CUT_TOOL], None, None),   # its turn ended as the pause came
     ("claude", "processing", "pause", CLAUDE_ESC, None, None),      # Esc, then closed: theirs to restart
     ("codex", "processing", "pause", CODEX_ESC, None, None),
 ])
@@ -1655,6 +1656,10 @@ def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path
     if cut == "pause":
         pause()
         pause()     # again, as the app quits
+    elif cut == "finished":
+        with monkeypatch.context() as m:    # between the pause's read of it and its write
+            m.setattr(db, "end_native_subagents", lambda agent_id: db.set_status(agent_id, "idle"))
+            pause()
     elif cut == "died":
         view.record_stopped(db, [db.get_agent("boss")])
     elif cut == "closed":

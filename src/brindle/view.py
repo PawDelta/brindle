@@ -568,9 +568,8 @@ def record_stopped(db: DB, members: list[Agent]) -> None:
         if m.status in ("paused", "done"):
             continue
         db.writer.end_native_subagents(m.id)
-        agents._note_cut_off(db.writer, m)
-        db.writer.set_status(m.id, "done" if m.mode != "interactive" and m.result is not None
-                             else "paused")
+        agents._set_stopped(db.writer, m.id, "done" if m.mode != "interactive" and m.result is not None
+                            else "paused")
 
 
 def _finished(a: Agent) -> bool:

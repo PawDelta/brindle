@@ -4412,8 +4412,7 @@ def _record_pause(db: DB, root_id: str) -> Closing:
         # Its own SubagentStop hooks will never fire once its process stops.
         subagents_ended[a.id] = db.end_native_subagents(a.id)
         status = "done" if finished_reporting(a) else "paused"
-        _note_cut_off(db, a)
-        db.set_status(a.id, status)
+        _set_stopped(db, a.id, status)
         if a.status != status:
             recorded[a.id] = (a.status, status)
         if status == "paused":
@@ -4676,10 +4675,8 @@ def settle_panes(db: DB, agents: list[Agent], *, keep: bool = True) -> set[str]:
         # pane's: one whose pause was cut short before it recorded 'paused' keeps its busy
         # status, and its CLI never stopped all the same.
         db.set_mark(a.id, KEPT_UNSEEN, kept.get(a.id))
-        if status == "paused":
-            _note_cut_off(db, a)    # a crash: no pause recorded it
         if status != a.status:
-            db.set_status(a.id, status)
+            (_set_stopped if status == "paused" else DB.set_status)(db, a.id, status)
             a.status = status
     return set(kept)
 
@@ -4997,7 +4994,7 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
         with guard:
             resumed.append(a)
         if a.id == root_id:
-            if not carry_on:    # else its next stop says whether it is still owed (_note_cut_off)
+            if not carry_on:    # else its next stop says whether it is still owed (_set_stopped)
                 db.set_mark(a.id, CUT_OFF, None)
             # A verdict held for this resume (pipeline._send_back) while the chat was still
             # paused, past the look above. Once this look is over the chat is running, so
@@ -5178,13 +5175,20 @@ def _needs_a_turn(db: DB, a: Agent) -> bool:
 CUT_OFF = "cut-off"   # mark: what a session's chat must be told once resumed, having been stopped at work
 
 
-def _note_cut_off(db: DB, a: Agent) -> None:
-    """Record what ``a``, about to be marked paused, was doing if it is a
+def _set_stopped(db: DB, agent_id: str, status: str) -> None:
+    """Mark an agent stopped (``status``: paused or done) and, in the same
+    transaction, what its chat was doing by then: a turn can end as it is stopped."""
+    db.set_status(agent_id, status, noting=lambda: _note_cut_off(db, agent_id))
+
+
+def _note_cut_off(db: DB, agent_id: str) -> None:
+    """Record what the agent, about to be marked stopped, was doing if it is a
     session's chat: stopped in the middle of a turn (at a permission prompt
     too, which a restart takes away), with background work that stops with
     it, or neither. Every stop says so afresh, except one of a chat already
     paused or still coming up: what it was to be told then, it still is."""
-    if a.parent_id is not None or a.mode != "interactive" or a.status not in ("processing", "waiting", "idle"):
+    a = db.get_agent(agent_id)
+    if a is None or a.parent_id is not None or a.mode != "interactive" or a.status not in ("processing", "waiting", "idle"):
         return
     wait = db.get_agent_wait(a.id) if a.status == "waiting" else None
     told = None
@@ -7602,8 +7606,7 @@ def pause_worker(db: DB, agent: Agent) -> None:
     worktree, branch, queued messages and CLI session stay, and ``resume``
     brings it back."""
     _stop(db, agent)
-    _note_cut_off(db, agent)
-    db.set_status(agent.id, "paused")
+    _set_stopped(db, agent.id, "paused")
 
 
 def _note_reviewer_end(db: DB, agent: Agent, ws: Workspace | None = None) -> None:
@@ -7679,8 +7682,7 @@ def close(db: DB, agent_id: str, panes: dict[str, bool] | None = None) -> Agent:
             _stop(db, agent)
         except procs.Unlisted as exc:
             raise CloseUnconfirmed(f"Could not confirm that agent {agent.id} exited: {exc}") from exc
-        _note_cut_off(db, agent)
-        db.set_status(agent.id, "done" if agent.result is not None else "paused")
+        _set_stopped(db, agent.id, "done" if agent.result is not None else "paused")
     else:
         from brindle import procs
 
