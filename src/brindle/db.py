@@ -5891,10 +5891,11 @@ class DB:
                 self._requeue_tx(c, i, agent_id)
         return True
 
-    def settle_pane_delivery(self, agent_id: str, saved: str) -> bool:
+    def settle_pane_delivery(self, agent_id: str, saved: str, *, ambiguous: bool = False) -> bool:
         """Retire a pane delivery whose window is gone, atomically and only
         if its mark is still ``saved``: sent counts as delivered, unknown is
-        kept unresolved (see ``retain_unresolved``), any other row is queued."""
+        kept unresolved (see ``retain_unresolved``), any other row is queued.
+        ``ambiguous``: the caller found a written body nothing settles: unknown too."""
         state = json.loads(saved)
         with self.tx() as c:
             if not c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='pane-delivery' AND value=?",
@@ -5903,7 +5904,7 @@ class DB:
             if state.get("stage") == "submitted":
                 c.execute("UPDATE inbox SET delivered_at=? WHERE id=? AND agent_id=?",
                           (time.time(), state.get("message_id"), agent_id))
-            elif state.get("turn_started"):
+            elif state.get("turn_started") or state.get("entered") or ambiguous:
                 c.execute("UPDATE inbox SET held=2, delivered_at=NULL WHERE id=? AND agent_id=?",
                           (state.get("message_id"), agent_id))
         return True
@@ -5993,13 +5994,20 @@ class DB:
         return _deliveries_in_flight(self.conn, agent_id)
 
     @staticmethod
-    def _drop_unwritten_pane_mark(c: sqlite3.Connection, agent_id: str, message_id: int) -> None:
+    def _pane_written(state: dict) -> bool:
+        """Whether a pane delivery's mark says something of it may be in the
+        composer: a recorded stage, or a first write begun whose outcome was
+        never recorded ("writing", set just before it: agents._paste_message)."""
+        return state.get("stage") is not None or bool(state.get("writing"))
+
+    @classmethod
+    def _drop_unwritten_pane_mark(cls, c: sqlite3.Connection, agent_id: str, message_id: int) -> None:
         """A claim given up before its first write has nothing left to resume."""
         row = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind='pane-delivery'",
                         (agent_id,)).fetchone()
         if row is not None:
             state = json.loads(row["value"])
-            if state.get("message_id") == message_id and state.get("stage") is None:
+            if state.get("message_id") == message_id and not cls._pane_written(state):
                 c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='pane-delivery'", (agent_id,))
 
     @classmethod
@@ -6250,11 +6258,12 @@ class DB:
 
     NOTICE_TTL = 120.0  # seconds a notice counts as outstanding before another may go
 
-    def claim_notice(self, agent_id: str) -> list[Message] | None:
+    def claim_notice(self, agent_id: str, *, require_queued: bool = False) -> list[Message] | None:
         """The unread messages a new notice should cover, marking them noticed;
         None when there are none, or a notice went out within ``NOTICE_TTL``
         (one covers everything unread, so a later message adds no second one;
-        after that a lost notice is sent again)."""
+        after that a lost notice is sent again). With require_queued, a claim
+        interrupted before its outgoing row was saved doesn't count."""
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             rows = c.execute(
                 "SELECT * FROM inbox WHERE agent_id=? AND held=1 AND delivered_at IS NULL ORDER BY id",
@@ -6264,7 +6273,14 @@ class DB:
                 return None
             last = max((r["noticed_at"] or 0.0) for r in rows)
             if last and time.time() - last < self.NOTICE_TTL:
-                return None
+                # A previous batch can have the same timestamp. Its notice
+                # predates the held rows covered by this claim.
+                if not require_queued or c.execute(
+                    "SELECT 1 FROM inbox WHERE agent_id=? AND id>? AND COALESCE(held,0)=0"
+                    " AND noticed_at>=? LIMIT 1",
+                    (agent_id, max(r["id"] for r in rows if r["noticed_at"] == last), last),
+                ).fetchone():
+                    return None
             c.execute(
                 "UPDATE inbox SET noticed_at=? WHERE agent_id=? AND held=1 AND delivered_at IS NULL",
                 (time.time(), agent_id),
@@ -6278,7 +6294,7 @@ class DB:
         the batch). Separate from claim_notice: a notice that went out when
         the message arrived may have been lost, and the stop is the last chance
         to hand it over before the agent sits idle."""
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             rows = c.execute(
                 "SELECT * FROM inbox WHERE agent_id=? AND held=1 AND delivered_at IS NULL ORDER BY id",
                 (agent_id,),
@@ -6329,7 +6345,14 @@ class DB:
             if _pane_delivery_message(c, agent_id) is None:
                 # Its message is gone (a notice just dropped, typed as far as
                 # its lead): nothing is left to resume, and the queue moves on.
-                c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='pane-delivery'", (agent_id,))
+                # In Codex what was typed is still in the composer, and only the
+                # mark says it is brindle's to take out (agents._erase_retired).
+                # Without its message the mark holds nothing back meanwhile.
+                saved = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind='pane-delivery'",
+                                  (agent_id,)).fetchone()
+                state = json.loads(saved["value"]) if saved else {}
+                if state.get("provider") != "codex" or not self._pane_written(state):
+                    c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='pane-delivery'", (agent_id,))
             return [_load(Message, r) for r in rows]
 
     def message_delivered(self, message_id: int) -> bool:

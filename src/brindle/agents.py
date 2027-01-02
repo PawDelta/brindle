@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field, fields, replace
@@ -5761,6 +5761,8 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     if not person and not remote and runs_process(agent) and is_alive(agent) and pulls_messages(db, agent):
         # Keep the message unread and deliver only a notice, once for everything unread.
         db.enqueue_held(agent.id, body, sender_id)
+        if agent.provider == "codex":
+            return _send_codex_notice(db, agent)
         claimed = db.claim_notice(agent.id)
         if claimed is None:
             return "queued"
@@ -5864,6 +5866,21 @@ def _message_text(db: DB, agent: Agent, body: str, sender_id: str | None, *,
         from brindle.antigravity import format_delivered_message
         text = format_delivered_message(text)
     return text
+
+
+def _send_codex_notice(db: DB, agent: Agent) -> str:
+    """Turn end can recover a missing notice, so never expose a live claim
+    without its queued row. As in _send_message, hand over after commit."""
+    _ensure_message_recipient(db, agent)
+    with nullcontext() if db.conn.in_transaction else db.tx():
+        claimed = db.claim_notice(agent.id)
+        if not claimed:
+            return "queued"
+        text = unread_notice(db, claimed)
+        message_id = db.enqueue(agent.id, text, None, notice=True)
+    if db.conn.in_transaction:
+        return "queued"
+    return _try_hand_over(db, agent, message_id, text, None)
 
 
 def send_system_message_once(db: DB, to_id: str, body: str, claim: Callable[[], bool], *,
@@ -6138,6 +6155,13 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7, *, d
             db.set_status(agent.id, "waiting", only_if=agent.status)
             return "waiting"
         state = "busy" if prompt_answer.pane_busy(screen) else provider.screen_state(screen)
+        if state == "waiting" and provider.styled_input_ready:
+            # Only the colours may show that a composer is back below an answered prompt.
+            try:
+                state = provider.screen_state(tmux.capture(agent.tmux_window, lines=40, escapes=True,
+                                                           server=server_of(agent)))
+            except tmux.TmuxError:
+                return None
         if agent.status == "idle" and state == "busy" and not provider.busy_in_footer(screen):
             state = None
         seen.add(state)
@@ -6356,19 +6380,26 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
                    message_id: int | None = None, resume: str | None = None, *,
                    recheck: Callable[[], bool] | None = None,
                    dispatch: Callable[[], AbstractContextManager] | None = None,
-                   before_write: Callable[[], Callable[[], None] | None] | None = None) -> None:
+                   before_write: Callable[[], Callable[[], None] | None] | None = None,
+                   confirm: bool = True) -> None:
     """Authorize at the transport boundary, after capture/formatting/preparation.
 
     The delivery lock orders messages, but does not serialize sign-in changes.
     Every queued delivery, including notices and later flushes, checks again.
     ``recheck``: one more condition that must hold before each write.
     ``before_write``: as for tmux.paste, once before the first pane write is authorized.
+    ``confirm``: where Enter is no receipt (Provider.confirms_enter), a queued
+    message the CLI isn't seen taking in raises _PasteBlocked, its mark
+    ("entered") left for _resume_pane_delivery. False: the caller watches for that.
     """
     from brindle import identity_lock
 
     server = server_of(agent)
+    provider = get_provider(agent.provider)
+    confirm = confirm and message_id is not None and provider.confirms_enter
     state = {"message_id": message_id, "pane": agent.tmux_window, "server": server,
-             "provider": agent.provider, "body": text, "lead": lead, "stage": resume}
+             "provider": agent.provider, "body": text, "lead": lead, "stage": resume,
+             **({"typed_at": time.time()} if resume is None else {})}
 
     def current():
         fresh = get(db, agent.id)
@@ -6379,7 +6410,51 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
         return fresh
 
     def authorize(write=True):
+        entering = confirm and write and state["stage"] == "body"
+        before = state.get("entered")    # an earlier attempt's Enter, which may yet go in
+        body_before = state.get("body_writing")
+        # The body's writes (load-buffer, paste-buffer): noted before them, so
+        # a process that ends after the paste but before progress("body") leaves
+        # a draft that may be whole, and perhaps sent by hand, never "lead only".
+        body_next = (write and message_id is not None
+                     and (state["stage"] == "lead" or (state["stage"] is None and not state["lead"])))
+        if body_next and not body_before:
+            record(body_writing=True)
+        if entering:
+            # Before the key itself: a process that ends right after it must
+            # not leave a message that may have gone in to be typed again.
+            # Written first: the write can wait behind another writer, and
+            # every check below must judge the pane as it is after that wait.
+            record(entered=True)
+        try:
+            _authorize(write)
+        except BaseException:
+            # Authorization runs before tmux writes, including when the
+            # identity check raises. Retire only the key intent we just added.
+            if entering:     # stopped before this key: what was known before it stands
+                try:
+                    record(entered=bool(before))
+                except _PasteBlocked:
+                    pass
+            if body_next:    # stopped before the body's paste: it never went in
+                try:
+                    record(body_writing=bool(body_before))
+                except _PasteBlocked:
+                    pass
+            raise
+
+    def _authorize(write):
         fresh = current()
+        if write and state["stage"] in ("lead", "body") and message_id is not None and provider.confirms_enter:
+            # Right before the body's paste and before Codex's Enter, and first,
+            # so the input and ownership checks below sample the pane after
+            # this capture: a dialog the CLI raised since the lead or body went
+            # in (an approval mid-turn) would take the paste or the key. The
+            # parser tells a draft quoting an approval's words from a live menu.
+            screen = tmux.capture(fresh.tmux_window, lines=200, escapes=True, server=server_of(fresh))
+            if provider.paste_blocked(screen, False) == "approval":
+                raise _PasteBlocked
+            fresh = current()   # the capture can itself block across a pane or sign-in change
         if message_id is not None and fresh.mode == "interactive":
             if not write:
                 baseline[0] = _pane_input(fresh)
@@ -6404,10 +6479,28 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
                     except _PasteBlocked:
                         pass   # its mark is gone or another's: nothing of this delivery to note
                 raise _PasteBlocked
+        elif confirm:   # a worker's pane isn't guarded, only looked at: an empty composer proves
+            if not write:   # that a message went in only if it was seen there first
+                baseline[0] = _pane_input(fresh)
+            elif state["stage"] == "lead" and resume is None:
+                drawn[0] = _lead_drawn(fresh, state)
+                fresh = current()   # that wait and capture can span a pane or sign-in change
+            elif state["stage"] == "body" and drawn[0]:
+                # Before Enter: an empty composer after it proves the message
+                # went in only if all of it was seen there, not the lead alone.
+                drawn[0] = _partial_composer(fresh, state, "body", untouched=True)
+                fresh = current()
         if resume is not None and state["stage"] == resume:
             if not _partial_composer(fresh, state, resume):
                 raise _PasteBlocked
             current()  # the composer capture can itself block across an identity or pane change
+            if message_id is not None and fresh.mode == "interactive" and _typed_lately(fresh, since=baseline[0]):
+                # A key that reached the pane during that capture: the draft seen may be gone.
+                try:
+                    record(stopped=True)
+                except _PasteBlocked:
+                    pass
+                raise _PasteBlocked
         if recheck is not None and not recheck():
             raise _PasteBlocked
         if dispatch is not None:
@@ -6430,19 +6523,43 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
     def owned():
         # Not if a hook has said the person sent the composer (acknowledged)
         # or a turn began from it since: Enter, or more text, is never brindle's then.
+        # Nor once its message is gone: a notice read meanwhile is obsolete.
         saved = db.mark(agent.id, "pane-delivery")
         if saved is None:
             return not recorded[0]
         mark = json.loads(saved)
         return (mark.get("message_id") == message_id and mark.get("stage") != "submitted"
-                and not mark.get("turn_started"))
+                and not mark.get("turn_started") and db.pane_delivery_holds(agent.id))
 
     def progress(stage):
+        if stage == "submitted" and confirm:
+            return   # tmux took the key; whether the CLI did is looked at below
         state["stage"] = stage
         record()
 
+    def first_write():
+        # Noted before it: a process that ends between typing the lead and
+        # recording it leaves text only this says is brindle's. Not where the
+        # composer can't be read back, as nothing could ever finish it there.
+        # With the pane's input as it was, to tell later whether a key was pressed.
+        read = _composer_screen(agent)
+        if read is None or read[0].composer_text(read[1]) is None:
+            return None
+        record(writing=True, **({} if baseline[0] is _INPUT_UNREAD else {"input": baseline[0]}))
+
+        def unwritten():
+            try:
+                record(writing=False)
+            except _PasteBlocked:
+                pass   # its mark is gone already
+
+        return unwritten
+
     recorded = [resume is not None]
+    if resume is not None and (saved := db.mark(agent.id, "pane-delivery")) is not None:
+        state["input"] = json.loads(saved).get("input")   # as it was when this delivery was first typed
     baseline = [_INPUT_UNREAD]
+    drawn = [resume is not None or agent.mode == "interactive"]   # else authorize would have stopped it
     authorize(write=False)   # the caller's last look just read the screen; note the input it saw
     if resume is not None and message_id is not None:
         # A resumed attempt is live again, before any write: its body (or Enter)
@@ -6451,28 +6568,192 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
     options = {"progress": progress, "resume": resume} if message_id is not None else {}
     if before_write is not None:
         options["before_write"] = before_write
-    tmux.paste(agent.tmux_window, text, lead=lead, server=server,
-               authorize=authorize, **options)
+    elif message_id is not None and resume is None:
+        options["before_write"] = first_write
+    try:
+        tmux.paste(agent.tmux_window, text, lead=lead, server=server,
+                   authorize=authorize, **options)
+        if confirm and state.get("entered"):
+            # Give Codex time to redraw before releasing the processing claim.
+            redraw = processes.Deadline(time.monotonic() + ENTER_TAKEN_WITHIN)
+            while not _taken_in(db, agent, state, lambda: (
+                    drawn[0] and baseline[0] is not _INPUT_UNREAD and _pane_input(agent) == baseline[0])):
+                remaining = redraw.left()
+                if remaining <= 0:
+                    raise _PasteBlocked
+                redraw.wait(min(remaining, 0.05))
+            state["stage"] = "submitted"
+            record()
+    except _PasteBlocked:
+        if message_id is not None and db.get_message(agent.id, message_id) is None:
+            _erase_retired(db, agent, state, drawing=resume is None)
+        raise
     if message_id is not None and resume is None:
         db.mark_delivered(message_id)
         db.set_mark(agent.id, "pane-delivery", None)
 
 
-def _partial_composer(agent: Agent, state: dict, stage: str) -> bool:
+# The redraw grace preserves the claim until Codex has had time to take Enter.
+ENTER_TAKEN_WITHIN = 2.0
+
+
+def _typed_text(state: dict) -> str:
+    """All of what brindle types for a delivery: its lead and its body."""
+    return ((state["lead"].replace("\n", " ") + " ") if state["lead"] else "") + state["body"]
+
+
+def _squeezed(text: str) -> str:
+    return "".join(text.split())
+
+
+def _taken_in(db: DB, agent: Agent, state: dict, unpressed: Callable[[], bool]) -> bool:
+    """Whether the CLI took in a delivery typed whole into its composer: the
+    composer let it go and only brindle's Enter can have done that
+    (``unpressed``: nobody has pressed a key), or the session's own record
+    has it since. Never while the composer may still hold it, whatever a
+    record says: that one can be of another message that reads the same."""
+    from brindle import launch_health
+
+    read = _composer_screen(agent)
+    if read is None:
+        return False
+    provider, screen = read
+    draft = provider.composer_text(screen)
+    if draft is None or provider.paste_blocked(screen, False):
+        return False
+    if provider.paste_blocked(screen, True) is None:
+        return bool(unpressed() or _recorded_input(db, agent, state))
+    shown = _squeezed(draft)
+    if shown.startswith(_squeezed(_typed_text(state))):
+        # Drawn where the composer was, with the turn it started under it.
+        return launch_health._turn_running(provider, screen, "", _typed_text(state))
+    lead = _squeezed(state["lead"] or "")
+    return not (shown.startswith(lead) or lead.startswith(shown)) and bool(_recorded_input(db, agent, state))
+
+
+def _claim_working(db: DB, agent: Agent) -> None:
+    """Mark an idle Codex processing if its "Working" row is right above the
+    composer: a turn no hook announced. Claimed before the look, so that the
+    end of that turn, which can come at any time, is never overwritten."""
+    if (claim := db.claim_idle(agent.id)) is None:
+        return
+    working = False
+    try:
+        if (read := _composer_screen(agent)) is not None:
+            provider, screen = read
+            rows = provider.ANSI_SGR.sub("", screen).splitlines()
+            prompt = max((i for i, row in enumerate(rows) if provider.INPUT_LINE.match(row)), default=0)
+            above = [row for row in rows[:prompt] if row.strip()]
+            working = bool(above and re.fullmatch(r"• Working \([^\n]*[Ee]sc to interrupt\)\s*", above[-1]))
+    finally:
+        if not working:
+            db.unclaim_idle(agent.id, claim)
+
+
+def _recorded_input(db: DB, agent: Agent, state: dict) -> bool | None:
+    """Whether Codex's rollout has this delivery among the inputs it took in
+    since brindle began typing it: exactly, or with what the person typed
+    onto its end before sending it. Not another brindle message that contains it.
+    None if that can't be told: no rollout to read, an input that has all of
+    it further in, as a quote of it would, or one that can be an earlier
+    message with the same words, which Codex records only when it takes it in."""
+    if state.get("stage") is None or (state["stage"] == "lead" and state.get("stopped")):
+        return False   # its body was never written
+    path, since = _codex_rollout(db, agent.id), state.get("typed_at")
+    if path is None or since is None:
+        return None
+    typed = " ".join(_typed_text(state).split())
+    body = " ".join(state["body"].split())
+    # Filter on one word in SQL so a spacing variation cannot hide a twin.
+    word = max(body.split(), key=len, default="")
+    others, twins = set(), []   # brindle's other messages with its body; when those that read the same were sent
+    for r in db.conn.execute("SELECT sender_id, body, created_at, delivered_at, held FROM inbox WHERE agent_id=? "
+                             "AND id<>? AND instr(body, ?)>0", (agent.id, state["message_id"], word)):
+        if body not in " ".join(r["body"].split()):
+            continue
+        text = " ".join(_typed_text({"lead": message_lead(db, agent, r["sender_id"]), "body": r["body"]}).split())
+        others.add(text)
+        if text == typed and (r["held"] == 2 or (r["delivered_at"] is not None and r["held"] != 1)):
+            twins.append(r["created_at"])
+    inputs = _codex_inputs_since(path, min([since, *twins]))
+    if inputs is None:
+        return None
+    said = [(at, text) for at, raw in inputs if typed in (text := " ".join(raw.split()))]
+    if any(text != typed for _, text in said):
+        touched = not _untouched(agent, state)   # else nobody typed anything onto it
+        said = [(at, text) for at, text in said if text == typed or (touched and text not in others)]
+    its = [at for at, text in said if text.startswith(typed)]
+    if any(at >= since for at in its) and len(its) > len(twins):
+        return True
+    return None if any(at >= since for at, _ in said) else False
+
+
+def _codex_rollout(db: DB, agent_id: str) -> Path | None:
+    """The rollout of ``agent_id``'s Codex session, once a hook has named the
+    session: a guess by folder and time could be another session's."""
+    from brindle.usage import find_codex_rollout
+
+    agent = db.get_agent(agent_id)
+    if agent is None or not agent.session_ref:
+        return None
+    return find_codex_rollout(agent.session_ref, None, 0, Path(agent.config_home) if agent.config_home else None)
+
+
+def _partial_composer(agent: Agent, state: dict, stage: str, untouched: bool = False) -> bool:
     """Match the complete known draft, never a substring or transcript echo.
 
     An unsupported, collapsed or changed composer is left to the person.
     Capturing joined lines preserves text across terminal-width wrapping.
+    ``untouched``: the caller itself checks that no key was pressed meanwhile.
     """
     provider = get_provider(agent.provider)
     screen = tmux.capture(agent.tmux_window, lines=200, escapes=True, server=server_of(agent))
-    if provider.paste_blocked(screen, False) or provider.screen_state(screen) == "waiting":
+    # Codex's parser tells a draft quoting an approval from a live one; its
+    # screen_state would stall such a draft behind every later flush.
+    if provider.paste_blocked(screen, False) or (provider.name != "codex" and provider.screen_state(screen) == "waiting"):
         return False
     draft = provider.composer_text(screen)
-    expected = (state["lead"].replace("\n", " ") + " ") if state["lead"] else ""
-    if stage == "body":
-        expected += state["body"]
-    return draft == expected.rstrip()
+    expected = _typed_text(state if stage == "body" else {**state, "body": ""}).rstrip()
+    if draft == expected:
+        return True
+    # A draft the CLI wrapped: a line break the person put there looks the
+    # same, so only with proof that no key was pressed since it was typed.
+    # A body has line breaks of its own, so there it's all of the text, spacing
+    # aside; a worker's composer is brindle's alone.
+    if draft is None or not provider.wraps_draft:
+        return False
+    if stage == "lead":
+        return _wrapped_length(draft, expected) == len(expected) and (untouched or _untouched(agent, state))
+    if agent.provider == "codex" and agent.mode != "interactive" and state.get("stage") == "body":
+        collapsed = _typed_text({**state, "body": f"[Pasted Content {len(state['body'])} chars]"})
+        if _squeezed(draft) == _squeezed(collapsed):
+            return True
+    return (_squeezed(draft) == _squeezed(expected)
+            and (untouched or agent.mode != "interactive" or _untouched(agent, state)))
+
+
+def _wrapped_length(draft: str, text: str) -> int | None:
+    """How much of the single line ``text`` the composer's ``draft`` shows, as
+    a CLI that wraps drafts itself draws it: each further row indented by two
+    spaces, broken at one space or inside a word. None if any of it differs."""
+    at = 0
+    for i, row in enumerate(draft.split("\n")):
+        if i:
+            if not row.startswith("  "):
+                return None
+            row, at = row[2:], at + (text[at:at + 1] == " ")
+        row = row.rstrip()
+        if not row or not text.startswith(row, at):
+            return None
+        at += len(row)
+    return at
+
+
+def _untouched(agent: Agent, state: dict) -> bool:
+    """Whether the pane's input is still what it was when brindle began typing
+    this delivery (kept in its mark). Never when no client shows the pane: one
+    that typed and has gone since leaves nothing to tell."""
+    return state.get("input") is not None and _pane_input(agent) == state["input"]
 
 
 # How long a CLI may take to draw the lead brindle has just typed: agy shows
@@ -6484,16 +6765,94 @@ def _lead_drawn(agent: Agent, state: dict) -> bool:
     """``_partial_composer`` for the lead just typed, once the CLI has drawn
     it. A composer still empty, or holding only the start of the lead, is
     drawing it and is read again (each read a capture) for up to
-    LEAD_DRAWN_WITHIN; anything else in it is someone else's text."""
+    LEAD_DRAWN_WITHIN; anything else in it is someone else's text. The
+    caller checks the pane's input next, for keys pressed meanwhile."""
     provider = get_provider(agent.provider)
     lead = state["lead"].replace("\n", " ").rstrip() if state["lead"] else ""
     end = time.monotonic() + LEAD_DRAWN_WITHIN
-    while not _partial_composer(agent, state, "lead"):
+    while not _partial_composer(agent, state, "lead", untouched=True):
         screen = tmux.capture(agent.tmux_window, lines=200, escapes=True, server=server_of(agent))
         draft = provider.composer_text(screen)
-        drawing = provider.paste_blocked(screen, True) is None or (draft is not None and lead.startswith(draft))
+        drawing = provider.paste_blocked(screen, True) is None or (
+            draft is not None and (lead.startswith(draft)
+                                   or (provider.wraps_draft and _wrapped_length(draft, lead) is not None)))
         if not drawing or time.monotonic() >= end:
             return False
+    return True
+
+
+def _draft_is_whole(agent: Agent, state: dict) -> bool:
+    """Whether the composer shows exactly the one line brindle typed, its lead
+    or its lead and body, with the cursor right behind it: a space or a line
+    break added at its end shows only there, and erasing from anywhere else
+    would leave part of it."""
+    from brindle import prompt_answer
+
+    provider, server = get_provider(agent.provider), server_of(agent)
+    screen = tmux.capture(agent.tmux_window, lines=0, escapes=True, server=server, join=False)
+    at = tmux.cursor(agent.tmux_window, server=server)
+    draft = provider.composer_text(screen)
+    if at is None or draft is None or provider.paste_blocked(screen, False) or provider.screen_state(screen) == "waiting":
+        return False
+    rows = prompt_answer.plain(screen).splitlines()
+    last = provider._draft_bounds(screen, rows)[0] + draft.count("\n")
+    lead = state["lead"].replace("\n", " ") + " "
+    for text in (lead, lead + state["body"]):
+        shown = text.rstrip()
+        if "\n" not in text and (draft == shown or _wrapped_length(draft, shown) == len(shown)):
+            line = rows[last].rstrip() + text[len(shown):]
+            return at == (tmux.display_width(line), last)
+    return False
+
+
+def _erase_retired(db: DB, agent: Agent, state: dict, *, drawing: bool = False) -> bool:
+    """Finish a delivery whose message is gone (a notice read while brindle
+    was typing it: db.read_held). In Codex its text is still in the composer,
+    where it would hold back every later message: taken out, never submitted,
+    and only while it is provably still brindle's (``_draft_is_whole``, and no
+    key pressed since brindle began typing it). Any other draft may be the
+    person's, and the mark stays until they send or clear it. Returns whether
+    the mark was retired, so that the queue can go on. ``drawing``: this
+    process typed the lead only a moment ago, so that no client showing the
+    pane, then as now, is proof enough that nobody has typed."""
+    from brindle import identity_lock
+
+    provider = get_provider(agent.provider)
+    key, lead, stage = provider.erase_line_key, state.get("lead"), state.get("stage")
+    where = (state.get("pane"), state.get("server"), state.get("provider"))
+
+    def left() -> bool:
+        """Whether the composer may still hold it, edited or not (or can't be read past a dialog)."""
+        screen = tmux.capture(agent.tmux_window, lines=200, escapes=True, server=server_of(agent))
+        if provider.paste_blocked(screen, True) is None:
+            return False
+        draft = provider.composer_text(screen)
+        return draft is None or "".join(draft.split()).startswith("".join(lead.split()))
+
+    def unseen() -> bool:
+        return drawing and "input" in state and state["input"] is None and _pane_input(agent) is None
+
+    def authorize() -> None:
+        fresh = get(db, agent.id)
+        identity_lock.ensure(fresh)
+        if ((fresh.tmux_window, server_of(fresh), fresh.provider) != where or not _pane_reachable(db, fresh)
+                or not _draft_is_whole(fresh, state) or not (_untouched(fresh, state) or unseen())):
+            raise _PasteBlocked
+
+    if (key and lead and stage != "submitted" and (stage or state.get("writing"))
+            and (agent.tmux_window, server_of(agent), agent.provider) == where):
+        try:
+            if drawing and stage != "body":
+                _lead_drawn(agent, state)
+            if left():
+                tmux.send_keys(agent.tmux_window, key, server=server_of(agent), authorize=authorize)
+                end = time.monotonic() + LEAD_DRAWN_WITHIN
+                while left():
+                    if time.monotonic() >= end:
+                        return False
+        except (_PasteBlocked, AgentError, tmux.TmuxError):
+            return False   # looked at again by the next flush
+    db.set_mark(agent.id, "pane-delivery", None)
     return True
 
 
@@ -6502,14 +6861,22 @@ def _retire_orphaned_delivery(db: DB, agent: Agent) -> None:
     delivery typed into any other lost its composer: nothing can finish it,
     and left in place its mark would hold the queue for good. One into this
     window is a live delivery, and stays."""
-    for _ in range(3):   # a hook changed the mark meanwhile: read it again
+    for _ in range(3):   # the mark changed (a hook, or its receipt found below): read it again
         saved = db.mark(agent.id, "pane-delivery")
         if saved is None:
             return
         state = json.loads(saved)
         if state.get("pane") == agent.tmux_window and state.get("server") == server_of(agent):
             return
-        if db.settle_pane_delivery(agent.id, saved):
+        confirms = state.get("provider") == agent.provider and get_provider(agent.provider).confirms_enter
+        received = _recorded_input(db, agent, state) if confirms and state.get("stage") != "submitted" else None
+        if received:
+            db.replace_mark(agent.id, "pane-delivery", saved, json.dumps({**state, "stage": "submitted"}))
+            continue
+        # A body written (or whose paste began) with nothing to say whether it went in:
+        # unresolved, as in the same pane (_resume_pane_delivery), never typed into the new one.
+        written = state.get("stage") == "body" or state.get("body_writing")
+        if db.settle_pane_delivery(agent.id, saved, ambiguous=bool(confirms and written and received is None)):
             return
 
 
@@ -6521,8 +6888,7 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
     row = db.conn.execute("SELECT * FROM inbox WHERE id=? AND agent_id=?",
                           (state["message_id"], agent.id)).fetchone()
     if row is None:
-        db.set_mark(agent.id, "pane-delivery", None)
-        return False
+        return _erase_retired(db, agent, state) and _flush_messages(db, agent.id)
     if state["stage"] != "submitted" and _remote_to_shell(agent, row["sender_id"]):
         db.retain_unresolved(row["id"], agent.id)
         return False
@@ -6542,19 +6908,58 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
     if not _pane_reachable(db, agent):
         return False  # another session's pane by now: neither its composer nor its keys are this delivery's
     if state["stage"] != "submitted":
-        stage = "body" if _partial_composer(agent, state, "body") else "lead"
-        if stage == "lead" and (state["stage"] != "lead" or not _partial_composer(agent, state, "lead")):
+        # With no stage recorded, text there is brindle's only once its writing
+        # began: whoever typed it ended before saying so.
+        wrote = state["stage"] is not None or state.get("writing")
+        provider = get_provider(agent.provider)
+        stage = "body" if wrote and _partial_composer(agent, state, "body") else "lead"
+        led = wrote and state["stage"] in ("lead", None) and state["lead"]
+        if stage == "body" and agent.mode == "interactive" and provider.confirms_enter and not _untouched(agent, state):
+            received = _recorded_input(db, agent, state)
+            if received or (received is None and (
+                    state.get("entered") or state.get("input") is not None or _pane_input(agent) is not None)):
+                return False  # the person may have sent and recalled this draft
+        # Resuming after the lead pastes at the cursor: in Codex, whose composer
+        # brindle can place the cursor in (_draft_is_whole), only with it still
+        # right behind the lead and, where the input was saved, no key pressed since.
+        resumable = led and _partial_composer(agent, state, "lead") and (
+            agent.provider != "codex"
+            or (_draft_is_whole(agent, state) and (state.get("input") is None or _untouched(agent, state))))
+        if stage == "lead" and not resumable:
+            if wrote and provider.confirms_enter and _taken_in(
+                    db, agent, state, lambda: state.get("entered") and _untouched(agent, state)):
+                # brindle's Enter, taken in late, or the person's own: even
+                # with its turn still running, the queue goes on.
+                db.mark_delivered(row["id"])
+                db.set_mark(agent.id, "pane-delivery", None)
+                _claim_working(db, agent)
+                _flush_messages(db, agent.id)
+                return True
             if not _composer_settled(agent):
                 return False  # the person's text and this delivery's are still there: theirs to send or clear
-            if state["stage"] != "lead":
+            # A body whose paste began counts as written: it may have gone in whole.
+            if state["stage"] != "lead" or state.get("body_writing"):
                 # Stopped after the body, and the composer is empty with no
                 # turn running. A prompt carrying it would have acknowledged
-                # it (_acknowledge_submitted: Claude Code, OpenCode, Codex), and
+                # it (_acknowledge_submitted: Claude Code, OpenCode; Codex's
+                # record of the session, above), and
                 # agy starting no turn since means nothing went in: cleared,
                 # so the same row goes back in the queue, no second copy made.
                 # Once agy started a turn, sent and cleared-then-replaced look
                 # alike: kept unresolved, neither retyped, offered nor counted.
-                if state.get("turn_started"):
+                # So is a Codex delivery whose Enter was pressed with no record
+                # that it went in, or whose body was typed with no telling.
+                # One reading of Codex's record decides it: the input can be
+                # appended after an earlier look missed it, and then it went in.
+                received = _recorded_input(db, agent, state) if provider.confirms_enter else None
+                if received:
+                    db.mark_delivered(row["id"])
+                    db.set_mark(agent.id, "pane-delivery", None)
+                    _claim_working(db, agent)
+                    _flush_messages(db, agent.id)
+                    return True
+                if (state.get("turn_started") or state.get("entered")
+                        or (provider.confirms_enter and received is None)):
                     db.retain_unresolved(row["id"], agent.id)
                 else:
                     db.set_mark(agent.id, "pane-delivery", None)
@@ -6568,11 +6973,17 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
             if not db.replace_mark(agent.id, "pane-delivery", saved, json.dumps({**fresh, "stage": None})):
                 return False  # a hook changed it meanwhile: the next flush looks again
             stage = None
+        # No hook says a turn began where Enter has to be confirmed: at work from here, as in _flush_pane.
+        claim = db.claim_idle(agent.id) if provider.confirms_enter else None
         try:
             _paste_message(db, agent, state["body"], state["lead"], row["id"], resume=stage,
                            recheck=lambda: _pane_reachable(db, agent))
-        except _PasteBlocked:
-            return False
+        except BaseException as exc:
+            if claim is not None:
+                db.unclaim_idle(agent.id, claim)
+            if isinstance(exc, _PasteBlocked):
+                return False
+            raise
     db.mark_delivered(row["id"])
     db.set_mark(agent.id, "pane-delivery", None)
     return True
@@ -6848,11 +7259,14 @@ def _flush_pane(db: DB, agent_id: str, stranded_before: float | None = None) -> 
         return False
     from brindle import antigravity
     warmup = agent.provider == "antigravity" and antigravity.WARMUP_END in msg.body
+    baseline = None
     try:
         baseline = launch_health.before_delivery(db, agent, msg.body) if not warmup else ""
         lead = message_lead(db, agent, msg.sender_id)
         if _paste_blocked(agent):  # last look, after preparation: a draft may have appeared
             raise _PasteBlocked
+        # A launch's first brief is confirmed like any other: the launch
+        # observer watches whether the CLI started, never whether this row went in.
         _paste_message(db, agent, msg.body, lead, msg.id,
                        recheck=(lambda: _pane_reachable(db, agent)) if recovering else None)
     except BaseException as exc:
@@ -6862,11 +7276,26 @@ def _flush_pane(db: DB, agent_id: str, stranded_before: float | None = None) -> 
             db.withdraw_resent(msg, original)
         db.requeue_claimed(msg.id, agent_id, claim)
         if isinstance(exc, _PasteBlocked):
+            # Its Enter pressed, not yet taken in (a CLI still starting up can be
+            # slow to): the row waits on its receipt (pane-delivery recovery), and
+            # the launch is still watched for having taken it in.
+            if not warmup and baseline is not None and _enter_pressed(db, agent_id, msg.id):
+                launch_health.verify_delivery(db, agent, msg.body, baseline,
+                                              message_lead(db, agent, msg.sender_id))
             return False
         raise
     if not warmup:
         launch_health.verify_delivery(db, agent, msg.body, baseline, message_lead(db, agent, msg.sender_id))
     return True
+
+
+def _enter_pressed(db: DB, agent_id: str, message_id: int) -> bool:
+    """Whether this delivery's pane mark says its Enter was pressed."""
+    saved = db.mark(agent_id, "pane-delivery")
+    if saved is None:
+        return False
+    state = json.loads(saved)
+    return state.get("message_id") == message_id and bool(state.get("entered"))
 
 
 def queue_urgent(db: DB, agent: Agent, body: str) -> int:
@@ -6915,7 +7344,8 @@ def _flush_midturn(db: DB, agent_id: str, any_mode: bool = False) -> bool:
             or not get_provider(agent.provider).types_midturn):
         return False
     try:
-        screen = tmux.capture(agent.tmux_window, lines=40, server=server_of(agent))
+        screen = tmux.capture(agent.tmux_window, lines=40, server=server_of(agent),
+                              escapes=get_provider(agent.provider).styled_input_ready)
     except tmux.TmuxError:
         return False
     if get_provider(agent.provider).screen_state(screen) == "waiting" or _paste_blocked(agent):
@@ -6990,11 +7420,15 @@ def _composer_settled(agent: Agent) -> bool:
 
 
 def _acknowledge_submitted(db: DB, agent_id: str, prompt: str) -> str | None:
-    """A prompt the CLI took in (Claude Code's or OpenCode's prompt-submit,
-    Codex's turn inputs) carrying a delivery whose body is in the composer,
+    """A prompt the CLI took in (Claude Code's or OpenCode's prompt-submit)
+    carrying a delivery whose body is in the composer,
     Enter not yet recorded: it went in, so it is delivered and its mark
     retired. For a stopped delivery return just the person's reply, possibly
-    empty, so the delivered words cannot raise or cancel another grant."""
+    empty, so the delivered words cannot raise or cancel another grant.
+
+    Codex names its inputs only once their turn has ended, and the turn can be
+    an earlier one that took in the same words: they settle nothing. The next
+    flush reads its rollout instead (_recorded_input)."""
     for _ in range(3):   # the mark changed under us (brindle's own write, a hook): read it again
         saved = db.mark(agent_id, "pane-delivery")
         if not saved or not prompt:
@@ -7005,6 +7439,8 @@ def _acknowledge_submitted(db: DB, agent_id: str, prompt: str) -> str | None:
         # recorded (paste-buffer done, progress("body") not yet), and a prompt
         # carrying it is proof it was. The merge keeps "submitted" over that write.
         if state.get("stage") not in ("lead", "body") or not body or body not in prompt:
+            return None
+        if state.get("provider") and get_provider(state["provider"]).confirms_enter:
             return None
         # The mark itself carries it ("submitted": the next flush counts it
         # delivered), so a paste still in flight sees it and presses no
@@ -7231,6 +7667,11 @@ def _notify_report(db: DB, parent: Agent) -> None:
 
     try:
         if _holds_for(db, parent):
+            if parent.provider == "codex":
+                if is_alive(parent):
+                    identity_lock.ensure(get(db, parent.id))
+                    _send_codex_notice(db, parent)
+                return
             claimed = db.claim_notice(parent.id) if is_alive(parent) else None
             if claimed is not None:
                 try:
@@ -10348,8 +10789,16 @@ def _claim_unread_reminder(db: DB, agent: Agent, *, repeat_autopilot: bool) -> s
     ap = db.get_autopilot(agent.id)
     # Use the autopilot wording in Codex only when a goal is configured.
     pilot = ap is not None and ap.enabled and (agent.provider != "codex" or bool(ap.goal))
-    # The arrival notice may have been lost. Claim a separate turn-end reminder.
-    claimed = db.claim_stop_reminder(agent.id, repeat=pilot and repeat_autopilot)
+    # A typed Codex reminder starts another turn. Share the arrival claim so
+    # either path can recover a lost notice once the interval has passed.
+    if agent.provider == "codex":
+        claimed = db.claim_notice(agent.id, require_queued=True)
+        if not claimed and pilot and ap.state == "running" and not db.pending_count(agent.id):
+            # A delivered arrival notice that did not get read cannot wake the
+            # session again. Use the existing rate-limited turn-end reminder.
+            claimed = db.claim_stop_reminder(agent.id)
+    else:
+        claimed = db.claim_stop_reminder(agent.id, repeat=pilot and repeat_autopilot)
     if not claimed:
         return None
     if pilot:
@@ -10542,6 +10991,54 @@ LAUNCHED_MARK = "launched-at"       # when a session's chat was last launched (_
 _ABSORBED_READ_MAX = 32 << 20        # more unread transcript than this at once is skipped, not read
 
 
+def _entries_newest_first(path: str | Path) -> Iterator[dict]:
+    """The entries of a CLI's transcript (at most its last _ABSORBED_READ_MAX bytes); none if unreadable."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - _ABSORBED_READ_MAX))
+            lines = f.read().splitlines()
+    except OSError:
+        return
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            yield entry
+
+
+def _codex_input(entry: dict) -> str | None:
+    """The text of a rollout entry that records an input Codex took in."""
+    message = entry.get("payload") if entry.get("type") == "event_msg" else None
+    text = message.get("message") if isinstance(message, dict) and message.get("type") == "user_message" else None
+    return text if isinstance(text, str) else None
+
+
+def _codex_inputs_since(path: Path, since: float) -> list[tuple[float, str]] | None:
+    """Every input the rollout at ``path`` says Codex took in at or after
+    ``since``, and when, newest first; None if nothing in it can be read, or
+    if the part read (its last _ABSORBED_READ_MAX bytes) ends before reaching
+    ``since``: an input older than that window would be missed, so no answer."""
+    texts, reached = None, False
+    for entry in _entries_newest_first(path):
+        texts = texts or []
+        at = _transcript_time(entry.get("timestamp"))
+        if at is not None and at < since:
+            reached = True
+            break
+        if at is not None and (text := _codex_input(entry)) is not None:
+            texts.append((at, text))
+    if texts is not None and not reached:
+        try:
+            clipped = os.path.getsize(path) > _ABSORBED_READ_MAX
+        except OSError:
+            return None
+        if clipped:
+            return None
+    return texts
+
+
 def _note_staged_prompt(db: DB, agent: Agent, payload: dict) -> None:
     """Confirm app-vouched input from the CLI's transcript before tools run.
     Codex has no prompt-submit hook, and Claude's can be missed; queued input
@@ -10557,25 +11054,11 @@ def _note_staged_prompt(db: DB, agent: Agent, payload: dict) -> None:
     path = payload.get("transcript_path")
     if not isinstance(path, str) or not path:
         return
-    try:
-        with open(path, "rb") as f:
-            f.seek(max(0, os.fstat(f.fileno()).st_size - _ABSORBED_READ_MAX))
-            lines = f.read().splitlines()
-    except OSError:
-        return
-    for line in reversed(lines):
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(entry, dict):
-            continue
+    for entry in _entries_newest_first(path):
         text, mid_turn = None, False
         stamp = entry.get("timestamp")
-        if agent.provider == "codex" and entry.get("type") == "event_msg":
-            message = entry.get("payload")
-            if isinstance(message, dict) and message.get("type") == "user_message":
-                text = message.get("message")
+        if agent.provider == "codex":
+            text = _codex_input(entry)
         elif agent.provider == "claude" and not entry.get("isSidechain"):
             message = entry.get("message")
             attachment = entry.get("attachment")
@@ -11208,11 +11691,12 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
                 if not chat.queue_snapshot(db, agent_id):
                     # Each typed reminder starts a turn, so enforce the interval
                     # even when the supervisor is driving a goal.
-                    reminder = _claim_unread_reminder(db, agent, repeat_autopilot=False)
-                if reminder:
-                    # Flush sends the notice directly, without adding another held message.
-                    db.enqueue(agent_id, reminder, None, notice=True)
-                elif decision := pilot.on_stop(db, agent, payload):
+                    with db.tx() if agent.provider == "codex" else nullcontext():
+                        reminder = _claim_unread_reminder(db, agent, repeat_autopilot=False)
+                        if reminder:
+                            # Flush sends the notice directly, without adding another held message.
+                            db.enqueue(agent_id, reminder, None, notice=True)
+                if not reminder and (decision := pilot.on_stop(db, agent, payload)):
                     try:
                         send_message(db, agent_id, decision["reason"])
                     except AgentError:

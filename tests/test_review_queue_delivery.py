@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from brindle import bus
+from brindle import bus, inbox_team
 from brindle.daemon import lifecycle
 from brindle.daemon.app import build_app
 from brindle.daemon.auth import new_token
@@ -92,6 +92,8 @@ def test_a_request_already_on_the_library_shows_up_on_the_first_pass(db, backend
     the very first watch pass (clock 0), not 30 s later."""
     _save_sign_in(backend)
     _library(backend, monkeypatch, [{"doc_id": "ad_7", "title": "Cloud workers for Pro"}])
+    monkeypatch.setattr(inbox_team, "_seen", {})
+    backend.routes[f"GET {inbox_team.FEED}"] = [(200, {"items": []})]
     _quiet_watch(monkeypatch)
     since = db.conn.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
 
@@ -111,7 +113,9 @@ def test_a_request_already_on_the_library_shows_up_on_the_first_pass(db, backend
                                  wait=wait, clock=lambda: 0.0))
 
     assert [(i.kind, i.doc) for i in inbox._review_items(db, None)] == [("review_requested", "ad_7")]
-    assert [e["kind"] for e in bus.tail(db, since)] == ["review_queue.changed"]
+    kinds = [e["kind"] for e in bus.tail(db, since)]
+    assert kinds.count("review_queue.changed") == 1
+    assert inbox_team.CHANGED in kinds
 
 
 def test_a_request_already_on_the_library_shows_up_right_after_sign_in(db, backend, monkeypatch):
