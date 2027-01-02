@@ -1781,7 +1781,7 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
     from brindle.profiles import existing_profiles, kind_of
 
     pin = session_switch.routing_pin(db, caller_id)
-    cfg = load_repo_config(repo_root)
+    cfg = load_repo_config(repo_root).allowing(session_switch.excluded_choice(db, caller_id, repo_root))
     ctx = _policy_context(db, caller_id, policy)
     model_fields = ctx.get("model_fields")
 

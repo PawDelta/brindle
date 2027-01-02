@@ -2010,6 +2010,8 @@ export interface SwitchProviderTarget {
   per_token: boolean;
   current: boolean;
   available: boolean;
+  /* Excluded from automatic routing: listed, but the person has to pick it. */
+  excluded?: boolean;
 }
 
 /* POST /sessions/{root}/handover (routes_actions.handover_session): `to` is a
@@ -2397,8 +2399,9 @@ export class DaemonClient {
     return this.get<{ targets: SwitchProviderTarget[]; workers: number }>(`/sessions/${encodeURIComponent(root)}/switch-provider`);
   }
 
-  switchProvider(root: string, provider: string, per_token: boolean, billing_revision?: string) {
-    return this.post<{ root_id: string; workers_moved: number }>(`/sessions/${encodeURIComponent(root)}/switch-provider`, { provider, per_token, billing_revision });
+  /* `excluded`: the form showed that this provider is excluded from automatic routing. */
+  switchProvider(root: string, provider: string, per_token: boolean, billing_revision?: string, excluded?: boolean) {
+    return this.post<{ root_id: string; workers_moved: number }>(`/sessions/${encodeURIComponent(root)}/switch-provider`, { provider, per_token, billing_revision, excluded });
   }
 
   /* The new supervisor's session: the goal, milestones, workers and queued

@@ -4334,7 +4334,8 @@ def switch_session_cmd(root_id: str, provider: str, billing_revision: str) -> No
     _outlive_terminal()
     db = _helper_db()
     try:
-        session_switch.switch(db, root_id, provider, time.time(), billing_revision=billing_revision)
+        session_switch.switch(db, root_id, provider, time.time(), billing_revision=billing_revision,
+                              by_agent=True)
     except Exception as exc:
         db.enqueue(root_id, f"Provider switch failed: {mask(str(exc))}", None)
     finally:

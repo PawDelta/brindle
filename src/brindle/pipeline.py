@@ -1080,6 +1080,8 @@ def _fallback_reviewer(cfg: RepoConfig, reviewer: Agent,
         return default, f"using {default} (pinned by reviewer config)"
     from brindle import autopilot, pricing, profiles, review_scope
 
+    if db is not None and worker is not None:
+        cfg = cfg.allowing(session_switch.excluded_choice(db, worker.id, repo_root))
     manual = db is not None and db.manual_token_saving() and not cfg.routing_locked.get("reviewer")
     allow_local = "review.qwen3-coder" in (
         *(canonical(n) for n in cfg.learning_candidates),
@@ -1290,6 +1292,8 @@ def _other_provider_reviewers(db: DB, cfg: RepoConfig, reviewer: Agent, ws: Work
              and a.review_sha == sha and a.result is None and agents.alive_or_starting(a)}
     worker = agents.workspace_worker(db, ws)
     pin = session_switch.routing_pin(db, reviewer.parent_id or (worker.id if worker else None))
+    cfg = cfg.allowing(session_switch.excluded_choice(db, reviewer.parent_id or (worker.id if worker else None),
+                                                      ws.repo_root))
     candidates = agents._reviewer_pool(db, ws, cfg, worker, extra=reviewer.profile,
                                        parent_id=reviewer.parent_id, provider=pin)
     if pin and not candidates.names:
@@ -2252,6 +2256,7 @@ def _resolve_conflict(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig,
                   f"Worker's report:\n{report}"), worker.id)
         return
     task = resolution_task(ws, files, cfg)
+    cfg = cfg.allowing(session_switch.excluded_choice(db, worker.id, ws.repo_root))
     if agents.is_alive(worker):
         # A pane can remain alive while its configured profile cannot run.
         # Queuing it more instructions would leave the conflict unattended.

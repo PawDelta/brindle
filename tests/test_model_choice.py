@@ -1,6 +1,7 @@
 """A model the person names in the app (the sentence rules are in test_routing)."""
 import asyncio
 import dataclasses
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -43,7 +44,7 @@ def test_message_box_words_count_at_the_paste(db, repo, boss, monkeypatch):
 
 
 def test_standing_model_choice(db, repo, boss, monkeypatch, distinct_clock):
-    from brindle import model_choice, providers
+    from brindle import model_choice, providers, session_switch
 
     first = db.get_agent("boss")
     second = dataclasses.replace(first, id="second")
@@ -63,6 +64,13 @@ def test_standing_model_choice(db, repo, boss, monkeypatch, distinct_clock):
     assert f"{profile} (claude) [standing choice]" in mcp_server.list_agent_profiles()
     repo_config(repo, exclude_providers=["claude"])
     assert asyncio.run(mcp_server.assign(profile, "do A", dry_run=True)).startswith("Not started:")
+    # A switch from before the exclusion doesn't override it; the person choosing the excluded provider does.
+    db.conn.execute("INSERT INTO session_provider_pins VALUES (?, 'claude')", (second.id,))
+    assert asyncio.run(mcp_server.assign(profile, "do A", dry_run=True)).startswith("Not started:")
+    db.set_mark(second.id, session_switch.EXCLUDED_CHOICE, json.dumps([str(repo)]))
+    assert asyncio.run(mcp_server.assign(profile, "do A", dry_run=True)).startswith("Dry run")
+    assert f"{profile} (claude) [standing choice]" in mcp_server.list_agent_profiles()
+    db.conn.execute("DELETE FROM session_provider_pins")
     repo_config(repo, exclude_providers=[])
     with pytest.raises(model_choice.ModelChoiceError):
         model_choice.check(db, second.id, str(repo / "other"), profile, None)

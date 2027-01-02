@@ -19,7 +19,7 @@ import time
 import uuid
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -308,7 +308,7 @@ class RepoConfig:
     fable_for_design_only: bool = True
     # Effective tier's origin for doctor and routing-skip diagnostics; not a setting.
     routing_sources: dict[str, str] = field(default_factory=lambda: {k: "DEFAULT_ROUTING" for k in WEIGHTS})
-    exclude_providers: list[str] = field(default_factory=list)  # providers weight routing never picks
+    exclude_providers: list[str] = field(default_factory=list)  # providers brindle never picks by itself; the person can still switch a session to one
     skip_unrunnable: bool = True  # skip models the active provider account cannot run
     make_it_last: bool = True  # use quota forecasts to prefer models for new assignments
     # Kind of work -> whether hosted learning may never override it. Per kind, so a scope can
@@ -341,6 +341,13 @@ class RepoConfig:
 
     def reviewer_is_explicit(self) -> bool:
         return self.reviewer_configured or self.reviewer != "review.claude-sonnet.high"
+
+    def allowing(self, provider: str | None) -> RepoConfig:
+        """This config without ``provider``'s exclusion, for a session the person
+        switched to it while it was excluded (session_switch.excluded_choice)."""
+        if provider not in self.exclude_providers:
+            return self
+        return replace(self, exclude_providers=[p for p in self.exclude_providers if p != provider])
 
     def routing_allows(self, name: str, design_heavy: bool = False, *, standing_fable: bool = False) -> bool:
         """Explicit profile choices bypass this automatic-routing restriction."""

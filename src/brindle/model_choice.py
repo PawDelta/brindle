@@ -359,8 +359,13 @@ def standing_fable(db: DB | None, repo_root: str | None, tier: str | None, agent
     return tier in ("heavy", "advanced") and standing(db, repo_root, "dev.claude-fable", agent_id)
 
 
-def _excluded(cfg: config.RepoConfig, repo_root: str, profile: str) -> bool:
-    return bool(cfg.exclude_providers and profiles.load_profile(profile, repo_root).provider in cfg.exclude_providers)
+def _excluded(db: DB, repo_root: str, provider: str, agent_id: str | None) -> bool:
+    """Whether the repo excludes ``provider`` for ``agent_id``'s session, which the person may have switched to it."""
+    from brindle import session_switch
+
+    cfg = config.load_repo_config(repo_root)
+    return bool(cfg.exclude_providers) and provider in cfg.allowing(
+        session_switch.excluded_choice(db, agent_id, repo_root)).exclude_providers
 
 
 _CLAUDE_HELPER_FAMILY = re.compile(r"claude-(?:\d+(?:-\d+)*-)?(fable|opus|sonnet|haiku)(?:-\d+(?:-\d+)*)?")
@@ -410,7 +415,7 @@ def claude_helper_denial(db: DB, caller_id: str, payload: dict) -> str | None:
     profile = f"dev.claude-{family}"
     if family and repo_root and standing(db, repo_root, profile, caller_id):
         cfg = config.load_repo_config(repo_root)
-        if "claude" in cfg.exclude_providers:
+        if _excluded(db, repo_root, "claude", caller_id):
             return "Claude is excluded in this repo."
         actual = override or model_id
         try:
@@ -434,7 +439,7 @@ def check(db: DB, caller_id: str | None, repo_root: str | None, profile: str | N
     if model is None:
         return False
     if repo_root and standing(db, repo_root, model, caller_id):
-        if _excluded(config.load_repo_config(repo_root), repo_root, model):
+        if _excluded(db, repo_root, profiles.load_profile(model, repo_root).provider, caller_id):
             raise ModelChoiceError(f"{model} is excluded in this repo.")
         return True
     family = model.split(".")[1].removeprefix("claude-").removeprefix("gpt-").replace("-", " ").title()
@@ -476,8 +481,8 @@ def milestone_profile(db: DB, root_id: str, milestone: Milestone, repo_root: str
     if model and db.conn.execute(
             "SELECT 1 FROM agent_milestone_profiles WHERE root_id=? AND title=? AND profile=?",
             (root_id, milestone.title, milestone.profile)).fetchone():
-        cfg = config.load_repo_config(repo_root)
-        if standing(db, repo_root, model, root_id) and not _excluded(cfg, repo_root, model):
+        provider = profiles.load_profile(model, repo_root).provider
+        if standing(db, repo_root, model, root_id) and not _excluded(db, repo_root, provider, root_id):
             return profile, True
         return None, False
     return profile or None, False

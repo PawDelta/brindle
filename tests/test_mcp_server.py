@@ -17,7 +17,7 @@ def test_switch_provider_leaves_the_calling_supervisor_up_for_its_reply(db, repo
                        "processing", "", None, 0))
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
 
-    def move(db, root_id, provider, now, *, billing_revision):
+    def move(db, root_id, provider, now, *, billing_revision, by_agent=False):
         old = db.get_agent(root_id)
         db.add_agent(replace(old, id="replacement", provider=provider))
         db.set_status(root_id, "paused")

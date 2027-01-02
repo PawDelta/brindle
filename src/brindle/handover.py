@@ -315,7 +315,8 @@ def replacement(db: DB, agent: Agent, ws: Workspace, after: list[str], *, provid
     from brindle import agents, autopilot, budget, cascade, model_choice, policy as pol, profiles, provider_homes, session_switch
     from brindle.config import load_repo_config
 
-    cfg = load_repo_config(ws.repo_root)
+    # ``provider``: where a switch is moving the session, which decides on the exclusion itself.
+    cfg = load_repo_config(ws.repo_root).allowing(provider or session_switch.excluded_choice(db, agent.parent_id, ws.repo_root))
     tier = _tier(agent, cfg, ws)
 
     mode = "handoff" if agent.mode == "handoff_detached" else agent.mode

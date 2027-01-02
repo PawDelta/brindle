@@ -15,7 +15,7 @@ it("opens the replacement session after confirming an available provider", async
   const client = new FakeDaemon().client();
   vi.spyOn(client, "switchProviderTargets").mockResolvedValue({
     targets: [
-      { provider: "opencode", workers: 2, installed: true, signed_in: true, percent_left: null, per_token: true, current: false, available: true },
+      { provider: "opencode", workers: 2, installed: true, signed_in: true, percent_left: null, per_token: false, excluded: true, current: false, available: true },
       { provider: "codex", workers: 1, installed: true, signed_in: true, percent_left: 62, per_token: true, billing_revision: "paid-worker", current: false, available: true },
       { provider: "antigravity", workers: 3, installed: true, signed_in: true, percent_left: 0, per_token: true, current: false, available: false },
       { provider: "claude", workers: 0, installed: true, signed_in: true, percent_left: null, per_token: false, current: true, available: true },

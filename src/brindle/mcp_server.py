@@ -2342,10 +2342,10 @@ def list_agent_profiles() -> str:
     IDs are listed for when the person explicitly requests one."""
     db = DB()
     caller, here = _caller(db)
-    from brindle import model_access
+    from brindle import model_access, session_switch
     from brindle.providers import unusable
 
-    cfg = load_repo_config(here.repo_root)
+    cfg = load_repo_config(here.repo_root).allowing(session_switch.excluded_choice(db, _choice_caller(caller), here.repo_root))
     usable = {}
     agent_lines, pinned_lines, model_lines, skipped = [], [], [], []
     for p in list_profiles(here.repo_root):

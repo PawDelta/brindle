@@ -514,7 +514,7 @@ def handover(db: DB, old_root_id: str, dest: Workspace, note: str | None = None,
 def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = None, *,
                 pause_old: bool = True, provider: str | None = None, fresh: bool = False,
                 before_release: Callable[[Agent], None] | None = None,
-                worker_routes=None, offer_id: str | None = None) -> Handover:
+                worker_routes: Callable | None = None, offer_id: str | None = None) -> Handover:
     """Hand a supervisor session to a supervisor running in ``dest``: the
     live one there on ``provider`` (the old session's by default), else a new one.
 
@@ -802,7 +802,7 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
         if _owns_unfinished_goal(db.get_autopilot(new.id)):
             raise agents.AgentError(f"{new.id} acquired an unfinished goal during handover")
         if worker_routes is not None:
-            session_switch.move_paused_workers(db, old_root_id, new.provider, worker_routes)
+            session_switch.move_paused_workers(db, old_root_id, new.provider, worker_routes())
         _hand_over_goal(db, old_root_id, new.id)
         reclaim_work(c, new.id)
         c.execute("INSERT OR REPLACE INTO agent_milestone_profiles SELECT ?,title,profile "
