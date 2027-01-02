@@ -827,6 +827,9 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
                             if expected_per_token is not None and excluding and not shown_excluded:
                                 raise agents.AgentError("Routing changed for this provider. Review it and select a provider again.")
                             with db.tx() as c:
+                                # The probes took time: an exclusion added or removed meanwhile needs a fresh choice.
+                                if set(_excluding(db, new, db.get_workspace(new.workspace_id)).get(to_provider, [])) != set(excluding):
+                                    raise agents.AgentError("Routing changed for this provider. Review it and select a provider again.")
                                 for aid, approval in approvals.items():
                                     c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=?",
                                               (json.dumps(asdict(approval)), aid, LAUNCH_BILLING))
