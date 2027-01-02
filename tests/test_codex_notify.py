@@ -67,6 +67,29 @@ def test_notify_keeps_typed_input_queued_until_cleared(db, ws, monkeypatch, inpu
     assert agents.flush(db, "c1") is False
 
 
+@pytest.mark.variant("what Codex's notify really sends: a sub-agent's turn and the unsaved title writer's reach "
+                     "brindle as the chat's own would, and each ended its turn and took its id")
+@pytest.mark.parametrize("thread, source, answer, own", [
+    ("main", "cli", '{"title": "the page\'s"}', True),
+    ("sub", {"subagent": {"thread_spawn": {}}}, "PEAR", False),
+    ("title", None, '{"title": "Ship the page"}', False),   # written while the first turn runs; not saved
+])
+def test_only_the_chats_own_thread_ends_its_turn_and_names_it(db, ws, monkeypatch, tmp_path, thread, source, answer, own):
+    day = tmp_path / "codex" / "sessions" / "2027" / "01" / "01"
+    day.mkdir(parents=True)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))     # the pane's, whatever home brindle uses
+    monkeypatch.setattr(agents, "flush", lambda *a, **k: False)
+    if source:
+        (day / f"rollout-2027-01-01T00-00-00-{thread}.jsonl").write_text(
+            json.dumps({"type": "session_meta", "payload": {"id": thread, "source": source}}) + "\n")
+    codex_agent(db, ws)
+    db.update_agent("c1", session_ref="earlier")
+    agents.handle_hook(db, "c1", "codex-notify", {"type": "agent-turn-complete", "thread-id": thread,
+                                                  "last-assistant-message": answer})
+    after = db.get_agent("c1")
+    assert (after.session_ref, after.status) == ((thread, "idle") if own else ("earlier", "processing"))
+
+
 def test_plan_session_delivery_when_codex_hides_shortcuts_after_lead(db, ws, monkeypatch):
     from brindle import plans
 

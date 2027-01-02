@@ -4036,6 +4036,21 @@ FIX_ROUND_NOTE = ("\n\nYour branch is in a fix round: fix what the last review o
                   "commit, and call report_result again.")
 LAST_REVIEW_NOTE = "\n\nThe last review said:\n"
 
+# A supervisor's, whose turn a pause or a crash cut off. Carries brindle's tag: nobody typed it.
+SUPERVISOR_CONTINUE = (
+    "[brindle] This session was restarted while you were in the middle of a turn. Nobody asked you "
+    "to stop. Look at what you were doing and carry on from there. Call read_messages for any "
+    "that arrived meanwhile."
+    + INTERRUPTED_CALLS
+)
+
+# A supervisor's, whose turn had ended with work of its own still running: nothing reports back now.
+BACKGROUND_LOST = (
+    "[brindle] This session was restarted, and the background work you had running stopped with it: "
+    "{what}. No result will arrive. If you were waiting for one, check what it got done, start it again "
+    "and carry on. If nothing depends on it, there is nothing to do."
+)
+
 # The same, for an agent whose process was kept through the pause: it was not restarted.
 KEPT_CONTINUE = (
     "brindle paused while you were working and is running again; you were not restarted. "
@@ -4397,7 +4412,7 @@ def _record_pause(db: DB, root_id: str) -> Closing:
         # Its own SubagentStop hooks will never fire once its process stops.
         subagents_ended[a.id] = db.end_native_subagents(a.id)
         status = "done" if finished_reporting(a) else "paused"
-        db.set_status(a.id, status)
+        _set_stopped(db, a.id, status)
         if a.status != status:
             recorded[a.id] = (a.status, status)
         if status == "paused":
@@ -4534,9 +4549,10 @@ def resume(db: DB, root_id: str, *, watch_pane: bool = True,
            prompts: dict[str, str] | None = None, on_chat_up=None) -> list[Agent]:
     """Bring a paused session back: the supervisor and its paused workers
     restart in their own workspaces. Claude Code picks up its previous
-    conversation (--resume); other CLIs restart on their original task. A
-    worker or reviewer is told to carry on (``_needs_a_turn``): resumed
-    conversations otherwise sit at their input box.
+    conversation (--resume), as does any CLI that can (Provider.can_resume);
+    the rest restart on their original task. A worker or reviewer is told to
+    carry on (``_needs_a_turn``), and so is a supervisor stopped at work
+    (``_carry_on_prompt``): resumed conversations otherwise sit at their input box.
     With ``only``, just those agents (if paused) restart. ``prompts``: agent
     id -> the first prompt of a fresh session for it, instead of resuming its
     conversation (brindle.supervisor_state's restart).
@@ -4660,7 +4676,7 @@ def settle_panes(db: DB, agents: list[Agent], *, keep: bool = True) -> set[str]:
         # status, and its CLI never stopped all the same.
         db.set_mark(a.id, KEPT_UNSEEN, kept.get(a.id))
         if status != a.status:
-            db.set_status(a.id, status)
+            (_set_stopped if status == "paused" else DB.set_status)(db, a.id, status)
             a.status = status
     return set(kept)
 
@@ -4896,15 +4912,27 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
                 db.set_status(a.id, "done")
                 return
         with timing.part("provider_prep_s"):
+            from brindle import provider_homes
+
             provider = get_provider(a.provider)
-            ref = a.session_ref if provider.name in ("claude", "antigravity", "opencode", "native") and a.session_ref else None
-            if ref and not _can_resume(provider, a, ref):
-                ref = None  # nothing was ever said in it: start that agent fresh
+            ref = a.session_ref or None
+            with (provider_homes.using(a.provider, a.config_home) if a.config_home is not None
+                  else nullcontext()):      # where its CLI kept the conversation
+                record = None
+                if provider.name == "codex":
+                    ref, record = _codex_conversation(db, a, ws)
+                elif ref and not _can_resume(provider, a, ref):
+                    ref = None  # nothing was ever said in it, or its CLI can't: start that agent fresh
+                elif provider.name == "claude" and (path := transcript_file(a)):
+                    record = Path(path)
+            carry_on = _carry_on_prompt(db, a, record) if ref and a.id == root_id else None
             note = _fix_round_note(db, a)
             recovering_native = provider.name == "native" and db.mark(a.id, NATIVE_RECOVERY) is not None
             prompt = None if ref or recovering_native else _fresh_start_prompt(db, a, ws, provider, RESUME_NOTE + note)
             if ref and not recovering_native and _needs_a_turn(db, a):
                 prompt = HEADLESS_CONTINUE + note   # the same words, for any worker resumed at its input box
+            elif carry_on and not recovering_native:
+                prompt = carry_on
             if prompts and a.id in prompts:
                 ref, prompt = None, prompts[a.id]   # a fresh session, seeded by the caller
         _gate_check()
@@ -4966,6 +4994,8 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
         with guard:
             resumed.append(a)
         if a.id == root_id:
+            if not carry_on:    # else its next stop says whether it is still owed (_set_stopped)
+                db.set_mark(a.id, CUT_OFF, None)
             # A verdict held for this resume (pipeline._send_back) while the chat was still
             # paused, past the look above. Once this look is over the chat is running, so
             # nothing more is held. Only a held one: a done row may be a verdict's on its way
@@ -5140,6 +5170,88 @@ def _needs_a_turn(db: DB, a: Agent) -> bool:
     supervisor."""
     return (a.mode in REPORTING_MODES and not finished_reporting(a)
             and not db.pending_count(a.id) and a.plan_state != "proposed")
+
+
+CUT_OFF = "cut-off"   # mark: what a session's chat must be told once resumed, having been stopped at work
+
+
+def _set_stopped(db: DB, agent_id: str, status: str) -> None:
+    """Mark an agent stopped (``status``: paused or done) and, in the same
+    transaction, what its chat was doing by then: a turn can end as it is stopped."""
+    db.set_status(agent_id, status, noting=lambda: _note_cut_off(db, agent_id))
+
+
+def _note_cut_off(db: DB, agent_id: str) -> None:
+    """Record what the agent, about to be marked stopped, was doing if it is a
+    session's chat: stopped in the middle of a turn (at a permission prompt
+    too, which a restart takes away), with background work that stops with
+    it, or neither. Every stop says so afresh, except one of a chat already
+    paused or still coming up: what it was to be told then, it still is."""
+    a = db.get_agent(agent_id)
+    if a is None or a.parent_id is not None or a.mode != "interactive" or a.status not in ("processing", "waiting", "idle"):
+        return
+    wait = db.get_agent_wait(a.id) if a.status == "waiting" else None
+    told = None
+    if wait is not None:    # a job's or a declared wait outlives the restart, and wakes it as before
+        told = BACKGROUND_LOST.format(what=wait.description) if wait.kind == "background" else None
+    elif a.status != "idle":
+        told = SUPERVISOR_CONTINUE
+    db.set_mark(a.id, CUT_OFF, told)
+
+
+def _carry_on_prompt(db: DB, root: Agent, record: Path | None) -> str | None:
+    """What a session's chat resumed onto its conversation (kept in
+    ``record``) is told, if it was stopped at work (CUT_OFF). Messages queued
+    for it change nothing: they waited for that turn to end, and its end still
+    releases them. Nothing when its record shows that turn had ended, which
+    the status can lag: the person interrupted it (no Stop hook follows), or
+    it was complete (background work it left running is still lost)."""
+    told = db.mark(root.id, CUT_OFF)
+    ended = _turn_end(root, record) if told else None
+    return None if ended == "interrupted" or (ended == "complete" and told == SUPERVISOR_CONTINUE) else told
+
+
+def _turn_end(agent: Agent, record: Path | None) -> str | None:
+    """How the last turn in ``agent``'s conversation ended: "interrupted" by
+    the person, as Claude Code and Codex record it, or "complete", which only
+    Codex's says outright. None while it runs, or for a CLI whose record doesn't say."""
+    from brindle import supervisor_state
+
+    for entry in reversed(supervisor_state._tail_entries(record) if record else []):
+        if agent.provider == "codex":
+            event = entry.get("payload")
+            if entry.get("type") == "event_msg" and isinstance(event, dict) and event.get("type") in (
+                    "task_started", "task_complete", "turn_aborted"):
+                if event["type"] == "turn_aborted" and event.get("reason") == "interrupted":
+                    return "interrupted"
+                return "complete" if event["type"] == "task_complete" else None
+            continue
+        message = entry.get("message")
+        if entry.get("type") not in ("user", "assistant") or entry.get("isSidechain") or not isinstance(message, dict):
+            continue
+        text = supervisor_state._text_of(message.get("content")).lstrip()
+        if entry["type"] == "user" and text.startswith(("<command-", "<local-command-")):
+            continue    # the /exit that followed it
+        return "interrupted" if entry["type"] == "user" and text.startswith("[Request interrupted by user") else None
+    return None
+
+
+def _codex_conversation(db: DB, a: Agent, ws: Workspace) -> tuple[str | None, Path | None]:
+    """The Codex session ``a`` resumes and its rollout, looked for in the home
+    its pane runs with (a profile can name its own); (None, None) to start
+    fresh. Only by the id its own hooks recorded: a conversation merely found
+    in its folder may be one the person started."""
+    from brindle import usage
+
+    if not a.session_ref:
+        return None, None
+    try:
+        env = _effective_window_env(a, ws)
+    except Exception:  # noqa: BLE001 - its launch meets the same problem, and tells it
+        log.debug("brindle: couldn't read agent %s's environment", a.id, exc_info=True)
+        env = {}
+    rollout = usage.find_codex_rollout(a.session_ref, None, 0, Path(providers.codex_home_in(env, ws.path)))
+    return (a.session_ref, rollout) if rollout and not usage.codex_subagent(rollout) else (None, None)
 
 
 def _can_resume(provider, a: Agent, ref: str) -> bool:
@@ -7498,7 +7610,7 @@ def pause_worker(db: DB, agent: Agent) -> None:
     worktree, branch, queued messages and CLI session stay, and ``resume``
     brings it back."""
     _stop(db, agent)
-    db.set_status(agent.id, "paused")
+    _set_stopped(db, agent.id, "paused")
 
 
 def _note_reviewer_end(db: DB, agent: Agent, ws: Workspace | None = None) -> None:
@@ -7574,7 +7686,7 @@ def close(db: DB, agent_id: str, panes: dict[str, bool] | None = None) -> Agent:
             _stop(db, agent)
         except procs.Unlisted as exc:
             raise CloseUnconfirmed(f"Could not confirm that agent {agent.id} exited: {exc}") from exc
-        db.set_status(agent.id, "done" if agent.result is not None else "paused")
+        _set_stopped(db, agent.id, "done" if agent.result is not None else "paused")
     else:
         from brindle import procs
 
@@ -10402,6 +10514,7 @@ def _codex_pre_tool_hook(db: DB, agent_id: str, payload: dict) -> dict:
 
         prompt_answer.settled(db, agent)   # see handle_hook
         launch_health.accepted(db, agent)
+        _note_codex_session(db, agent, payload)
         _note_staged_prompt(db, agent, payload)
     except Exception:  # noqa: BLE001 - bookkeeping never changes the answer
         log.exception("brindle: Codex PreToolUse bookkeeping failed")
@@ -10693,9 +10806,41 @@ def turn_succeeded(db: DB, agent: Agent, upstream: str | None = None) -> None:
 TURN_NOTIFY = ("codex-notify", "turn-notify")
 
 
+def _note_codex_session(db: DB, agent: Agent, payload: dict) -> None:
+    """Record the conversation a Codex tool hook fired in, from its first
+    tool call on: the notify command names it only once a turn has ended. A
+    sub-agent's hook gives the chat's session id too."""
+    sid = payload.get("session_id")
+    if isinstance(sid, str) and sid and sid != agent.session_ref:
+        db.update_agent(agent.id, session_ref=sid)
+
+
+def _codex_side_thread(thread, answer=None) -> bool:
+    """Whether Codex's ``thread`` is one it runs beside the chat's own: a
+    sub-agent's, or the one that writes the chat's title while its first turn
+    runs (never saved, so known by its ``answer``). Its turn end isn't the
+    chat's, nor is its id what the chat resumes by. Asked in Codex's own
+    notify command, whose environment names the home it runs with."""
+    from brindle import usage
+
+    if not isinstance(thread, str) or not thread:
+        return False
+    home = os.environ.get("CODEX_HOME")
+    path = usage.find_codex_rollout(thread, None, 0, Path(home) if home else None)
+    if path is not None:
+        return usage.codex_subagent(path)
+    try:
+        said = json.loads(answer) if isinstance(answer, str) else None
+    except ValueError:
+        return False
+    return isinstance(said, dict) and list(said) == ["title"]
+
+
 def handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | None:
     """Called from ``brindle _hook <event>`` inside the agent's own process tree.
     Returns JSON for Claude Code to read on stdout, or None."""
+    if event == "codex-notify" and _codex_side_thread(payload.get("thread-id"), payload.get("last-assistant-message")):
+        return None
     turn_end = event == "stop" or (event in TURN_NOTIFY and payload.get("type") == "agent-turn-complete")
     before = db.get_agent(agent_id) if turn_end else None
     out = _handle_hook(db, agent_id, event, payload)
@@ -10772,9 +10917,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         answer = permission_request_decision(db, agent, payload, provider="codex")
         try:
             _note_staged_prompt(db, agent, payload)
-            sid = payload.get("session_id")
-            if isinstance(sid, str) and sid and sid != agent.session_ref:
-                db.update_agent(agent_id, session_ref=sid)
+            _note_codex_session(db, agent, payload)
             if answer is None:
                 # Codex has no approval notification event.
                 db.set_status(agent_id, "waiting")

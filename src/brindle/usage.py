@@ -249,6 +249,14 @@ def _rollout_meta(path: Path) -> dict | None:
     return payload
 
 
+def codex_subagent(path: Path) -> bool:
+    """Whether the rollout at ``path`` is a sub-agent's thread, which Codex
+    records as its source, and not a conversation of its own."""
+    meta = _rollout_meta(path)
+    source = meta.get("source") if meta else None
+    return isinstance(source, dict) and "subagent" in source
+
+
 def _rollout_start(path: Path) -> tuple[float | None, str | None] | None:
     """When the rollout at ``path`` started and the real path of its cwd,
     read once per file; None while its first line isn't readable (being

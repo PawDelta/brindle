@@ -2368,6 +2368,7 @@ def _run(main) -> None:
     waiting for) for as long as it runs. The request that wanted it has
     gone, and a sweep runs again at the next start."""
     loop = asyncio.new_event_loop()
+    loop.set_default_executor(sweep_timing.Workers(thread_name_prefix="asyncio"))
     asyncio.set_event_loop(loop)
     try:
         loop.run_until_complete(main)

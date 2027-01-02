@@ -224,10 +224,14 @@ def forget_codex_layer(agent_id: str, keep: Path | None = None) -> None:
             record.unlink()
 
 
+def codex_home_in(env: dict[str, str], cwd: str | None) -> str:
+    """The home a Codex started in ``cwd`` with ``env`` runs with; it reads a relative one from its own folder."""
+    return os.path.abspath(os.path.join(cwd or "", env.get("CODEX_HOME") or codex_home()))
+
+
 def _codex_launch_home(ctx: LaunchContext) -> str:
-    """The home ``ctx``'s Codex runs with; it reads a relative one from its own folder."""
-    env = ctx.coding_env if ctx.coding_env is not None else ctx.profile.env or {}
-    return os.path.abspath(os.path.join(ctx.cwd or "", env.get("CODEX_HOME") or codex_home()))
+    """The home ``ctx``'s Codex runs with."""
+    return codex_home_in(ctx.coding_env if ctx.coding_env is not None else ctx.profile.env or {}, ctx.cwd)
 
 
 def _codex_instructions_layer(ctx: LaunchContext, text: str) -> list[str] | None:
@@ -3551,12 +3555,12 @@ class Codex(Provider):
     @staticmethod
     def can_resume(session_id: str) -> bool:
         """Codex can resume a session by its own id when its rollout file
-        exists under ``$CODEX_HOME/sessions``."""
+        exists under ``$CODEX_HOME/sessions``. Not a sub-agent's, which an
+        older brindle could record as the chat's (agents._codex_side_thread)."""
         from brindle import usage
 
-        if not session_id:
-            return False
-        return usage.find_codex_rollout(session_id, None, 0) is not None
+        path = usage.find_codex_rollout(session_id, None, 0) if session_id else None
+        return path is not None and not usage.codex_subagent(path)
 
     def command(self, ctx: LaunchContext) -> list[str]:
         spec = mcp_server_spec(ctx.agent_id)
@@ -3603,7 +3607,9 @@ class Codex(Provider):
             argv += ["-c", f"model_reasoning_effort={json.dumps(ctx.profile.effort)}"]
         if ctx.resume:
             argv += ["resume", ctx.resume]
-        first = "\n\n".join(p for p in (ctx.initial_prompt, NO_BROWSER_NOTE) if p)
+        # A resumed conversation has the note already: alone, it would start a turn nobody asked for.
+        first = ("\n\n".join(p for p in (ctx.initial_prompt, NO_BROWSER_NOTE) if p)
+                 if ctx.initial_prompt or not ctx.resume else None)
 
         def readable(argv: list[str], path: str) -> list[str]:
             # Codex's sandbox reads any file by default; the person's own

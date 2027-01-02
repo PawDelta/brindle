@@ -263,6 +263,7 @@ def person_route_refusal(refused: str | None, *, named_over_tcp: bool) -> str | 
     return refused
 
 
+@sweep_timing.timed("agent_caller")
 def agent_caller(pid: int) -> str | None:
     """Why process ``pid`` is refused: it belongs to a brindle agent (it or an
     ancestor has BRINDLE_AGENT_ID in its environment, is an agent's CLI or

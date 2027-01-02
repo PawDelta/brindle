@@ -62,6 +62,7 @@ def test_daemon_sweeps_log_slow_runs_and_rank_recent_cpu(monkeypatch, caplog):
     assert timings.snapshot() == {}
 
 
+@pytest.mark.variant("other tests run the wrapped handlers; only this one sees a read or a partial action go uncounted")
 def test_report_counts_requests_their_threads_and_the_cpu_nothing_timed(monkeypatch, db, caplog):
     clock = Clock()
     timings = clock.timings()
@@ -85,6 +86,24 @@ def test_report_counts_requests_their_threads_and_the_cpu_nothing_timed(monkeypa
     sweep_timing.report()
     assert timings.snapshot()["event_loop"]["cpu_ms"] == 12
     assert "since_start_cpu_ms=117.0 since_start_untimed_cpu_ms=25.0" in caplog.messages[-1]
+
+
+@pytest.mark.variant("other tests run work on the daemon's threads; only this one sees it go unnamed")
+def test_daemon_times_a_routes_own_worker_apart_from_what_it_calls(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(sweep_timing, "_timings", clock.timings())
+
+    def own_worker():
+        clock.advance(cpu=40)
+        sweep_timing.run("inner", clock.advance, cpu=3)
+
+    async def request():
+        await asyncio.to_thread(own_worker)
+        await asyncio.to_thread(sweep_timing.run, "named", clock.advance, cpu=2)
+
+    lifecycle._run(request())
+    assert {name: row["cpu_ms"] for name, row in sweep_timing.snapshot().items()} == {
+        f"thread {own_worker.__qualname__}": 40, "inner": 3, "named": 2}
 
 
 @pytest.mark.variant("a job that outlives the recent window and ends between two reports, on its own thread")

@@ -7,8 +7,9 @@ import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from functools import wraps
+from functools import partial, wraps
 
 _MINUTE = 60_000_000_000
 REPORT_INTERVAL = 60.0
@@ -171,6 +172,21 @@ def timed(name: str):
         return measured
 
     return decorate
+
+
+class Workers(ThreadPoolExecutor):
+    """An event loop's default executor, which times whatever ``asyncio.to_thread``
+    hands it, so a route with a worker of its own there needs no timing of its own.
+    The row is named after the function. A timing inside it keeps its own row, and
+    this one the rest. Work on another pool is named only where it is timed itself:
+    a rare route's (the active ping's) is left to the report's untimed CPU."""
+
+    def submit(self, fn, /, *args, **kwargs):
+        # to_thread submits partial(context.run, func, ...), run_in_executor the function itself.
+        func = fn.args[0] if isinstance(fn, partial) and fn.args else fn
+        if func is run:
+            return super().submit(fn, *args, **kwargs)      # it has a name already
+        return super().submit(run, f"thread {getattr(func, '__qualname__', type(func).__name__)}", fn, *args, **kwargs)
 
 
 def snapshot() -> dict[str, dict]:
