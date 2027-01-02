@@ -312,7 +312,11 @@ def test_moved_worker_can_read_instructions_over_the_launch_budget(db, repo, wor
 
 
 def test_continue_interrupted_handover_requires_recovery_from_either_id(db, repo, world, monkeypatch):
+    from brindle import config
+    from brindle.profiles import load_profile
+
     _session(db, repo)
+    monkeypatch.setattr(cli, "_outlive_terminal", lambda: None)
     monkeypatch.chdir(repo)
     monkeypatch.delenv("BRINDLE_AGENT_ID", raising=False)
     monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
@@ -339,9 +343,13 @@ def test_continue_interrupted_handover_requires_recovery_from_either_id(db, repo
     assert not launched
     for result in results:
         assert result.exit_code != 0 and "brindle switch codex --session root" in result.output
+    config.set_repo(str(repo), "exclude_providers", ["codex"])    # the person finishes the switch knowing this
+    cli.switch_session_cmd("root", "codex", session_switch.recovery_billing_revision(db, "root", "codex", NOW))
+    assert not launched    # an agent can't
     result = runner.invoke(cli.app, ["switch", "codex", "--session", "root"])
     assert result.exit_code == 0, result.output
     assert launched == [successor]
+    assert load_profile(autopilot.choose_profile(db, successor, str(repo), weight="medium")[0], str(repo)).provider == "codex"
 
 
 def test_continue_only_resumes_the_session_that_owns_the_work(db, repo, world, monkeypatch):
@@ -655,11 +663,138 @@ def test_pin_routes_both_review_slots_in_worker_workspace(db, setup):
 
     ws, _, _, _ = setup
     db.conn.execute("INSERT INTO session_provider_pins VALUES ('boss', 'codex')")
-    cfg = RepoConfig(review_profile="review.claude-sonnet.high", reviewer_fallbacks=["review.gpt"])
+    db.set_mark("boss", session_switch.EXCLUDED_CHOICE, json.dumps([ws.repo_root]))
+    cfg = RepoConfig(review_profile="review.claude-sonnet.high", reviewer_fallbacks=["review.gpt"],
+                     exclude_providers=["codex"])
     primary = agents._review_slot_profile(db, ws, cfg, None, parent_id=None)
     second = agents._review_slot_profile(db, ws, cfg, "review.claude-sonnet.high",
                                          parent_id="w1", different_from=agents.ReviewIdentity(primary))
     assert [load_profile(name, ws.repo_root).provider for name in (primary, second)] == ["codex", "codex"]
+
+
+@pytest.mark.variant("A provider excluded from automatic routing was missing from the switch list, and its session could start no workers")
+def test_person_can_switch_to_a_provider_excluded_from_routing(db, repo, world, monkeypatch):
+    from dataclasses import replace
+
+    from brindle import config
+    from brindle.db import Agent
+    from brindle.profiles import load_profile
+
+    ws = _session(db, repo)
+    db.add_agent(Agent("worker", ws.id, "developer-sonnet", "claude", "root", "assign", "processing",
+                       "@worker", None, NOW))
+    db.add_agent(Agent("reviewer", ws.id, "review.claude-sonnet.high", "claude", "root", "review", "processing",
+                       "@reviewer", None, NOW))
+    monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli, "_outlive_terminal", lambda: None)
+    command = session_switch.self_switch_command(db, "root", "codex", NOW)
+    config.set_repo(str(repo), "exclude_providers", ["codex"])
+    cli.switch_session_cmd(*command[-3:])    # excluded after the agent asked, before its helper ran
+    assert db.get_agent("root").status != "paused"
+    assert not db.conn.execute("SELECT 1 FROM session_switches").fetchone()
+    monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
+    monkeypatch.setattr(agents, "_launch", launch)
+
+    def routed(caller):
+        return load_profile(autopilot.choose_profile(db, caller, str(repo), weight="medium")[0], str(repo)).provider
+
+    assert routed("root") != "codex"
+    assert {t["provider"]: t["available"] for t in session_switch.targets(db, "root", NOW)}.get("codex")
+    with pytest.raises(agents.AgentError, match="excluded"):    # an agent can't make that choice
+        session_switch.self_switch_command(db, "root", "codex", NOW)
+    [current] = [t for t in session_switch.targets(db, "root", NOW) if t["provider"] == "codex"]
+    cli.switch_session_cmd("root", "codex", current["billing_revision"])    # nor by calling the helper itself
+    assert not db.conn.execute("SELECT 1 FROM session_switches").fetchone()
+    # An app form opened on an older version can't show the exclusion, so it can't override it.
+    assert _send("POST", "/v1/sessions/root/switch-provider", {"provider": "codex", "per_token": False})[0] == 409
+    assert not db.conn.execute("SELECT 1 FROM session_switches").fetchone()
+    moved = session_switch.switch(db, "root", "codex", NOW)
+    assert {db.get_agent(name).provider for name in ("worker", "reviewer")} == {"codex"}
+    assert routed(moved["root_id"]) == "codex"
+    handed = replace(db.get_agent(moved["root_id"]), id="handed")    # the choice follows a later handover
+    db.add_agent(handed)
+    session_switch.transfer_pin(db, moved["root_id"], handed)
+    assert routed("handed") == "codex"
+    other = repo.parent / "other"    # the choice was about this repo's exclusion, not another's
+    other.mkdir()
+    config.set_repo(str(other), "exclude_providers", ["codex"])
+    with pytest.raises(autopilot.AutopilotError):
+        autopilot.choose_profile(db, "handed", str(other), weight="medium")
+
+
+@pytest.mark.parametrize("moment", [
+    pytest.param("claim", marks=pytest.mark.variant(
+        "An agent's switch could move an attached repo's worker to a provider excluded while it waited to claim")),
+    pytest.param("pause", marks=pytest.mark.variant(
+        "An agent's switch could move an attached repo's worker to a provider excluded during the pause")),
+])
+def test_attached_repo_exclusion_needs_the_person(db, repo, world, tmp_path, monkeypatch, moment):
+    from contextlib import contextmanager
+    from dataclasses import replace
+
+    from brindle import config
+
+    ws = _session(db, repo)
+    attached = tmp_path / "attached"
+    attached.mkdir()
+    monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli, "_outlive_terminal", lambda: None)
+    db.add_workspace(replace(ws, id="attached/w", repo_root=str(attached), path=str(attached)))
+    db.add_agent(replace(db.get_agent("root"), id="worker", workspace_id="attached/w", profile="developer-sonnet",
+                         parent_id="root", mode="assign", tmux_window="@worker"))
+    command = session_switch.self_switch_command(db, "root", "codex", NOW)
+    monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
+    monkeypatch.setattr(agents, "_launch", launch)
+    lock, pause = agents.delivery_lock, session_switch._pause_tree
+
+    def exclude():
+        config.set_repo(str(attached), "exclude_providers", ["codex"])
+
+    @contextmanager
+    def waited(agent_id):
+        with lock(agent_id):
+            exclude()
+            yield
+
+    with monkeypatch.context() as m:
+        if moment == "claim":
+            m.setattr(agents, "delivery_lock", waited)
+        else:
+            m.setattr(session_switch, "_pause_tree", lambda *args: (pause(*args), exclude()))
+        cli.switch_session_cmd(*command[-3:])
+    assert (db.get_agent("root").status == "paused") == (moment == "pause")
+    assert db.get_agent("worker").provider == "claude"
+    assert not db.conn.execute("SELECT 1 FROM session_switches WHERE new_root_id IS NOT NULL").fetchone()
+    [codex] = [t for t in session_switch.targets(db, "root", NOW) if t["provider"] == "codex"]
+    assert codex["available"] and codex["excluded"]
+    with pytest.raises(agents.AgentError, match="excluded"):
+        session_switch.self_switch_command(db, "root", "codex", NOW)
+
+
+@pytest.mark.variant("An exclusion removed while an agent's switch was checked became an override of a later exclusion")
+def test_agent_switch_records_no_override(db, repo, world, monkeypatch):
+    from brindle import config
+
+    _session(db, repo)
+    monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli, "_outlive_terminal", lambda: None)
+    monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
+    monkeypatch.setattr(agents, "_launch", launch)
+    command = session_switch.self_switch_command(db, "root", "codex", NOW)
+    config.set_repo(str(repo), "exclude_providers", ["codex"])
+    check = session_switch._targets
+
+    def removed_meanwhile(*args, **kwargs):
+        config.set_repo(str(repo), "exclude_providers", [])
+        return check(*args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(session_switch, "_targets", removed_meanwhile)
+        cli.switch_session_cmd(*command[-3:])
+    new = db.conn.execute("SELECT new_root_id FROM session_switches WHERE root_id='root'").fetchone()["new_root_id"]
+    config.set_repo(str(repo), "exclude_providers", ["codex"])
+    with pytest.raises(autopilot.AutopilotError):
+        autopilot.choose_profile(db, new, str(repo), weight="medium")
 
 
 def test_route_lists_and_switches_to_selected_target(db, repo, monkeypatch):
@@ -819,7 +954,7 @@ def test_cli_moves_the_current_session(db, repo, monkeypatch, inside):
     from dataclasses import replace
 
     ws = _session(db, repo)
-    def move(db, root_id, provider, now, *, billing_revision=None):
+    def move(db, root_id, provider, now, *, billing_revision=None, by_agent=False):
         old = db.get_agent(root_id)
         successor = replace(old, id=f"{old.id}-next", provider=provider)
         db.add_agent(successor)

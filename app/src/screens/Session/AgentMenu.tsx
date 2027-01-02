@@ -556,7 +556,7 @@ function SwitchProviderForm({ client, root, busy, setBusy, onCancel, onDone }: {
     void client.switchProviderTargets(root).then((got) => {
       if (!scope.live) return;
       setChoices(got);
-      setSelected(got.targets.find((target) => target.available && !target.current && !target.per_token)?.provider ?? "");
+      setSelected(got.targets.find((target) => target.available && !target.current && !target.per_token && !target.excluded)?.provider ?? "");
     }, (e) => { if (scope.live) setError(failure(e)); });
     return () => {
       scope.live = false;
@@ -607,6 +607,7 @@ function SwitchProviderForm({ client, root, busy, setBusy, onCancel, onDone }: {
                 <input type="radio" name={group} checked={checked} disabled={disabled || busy} onChange={() => setSelected(target.provider)} className="size-2.5 shrink-0 appearance-none rounded-full border border-ink-3 checked:border-ink-2 checked:bg-ink-2 checked:shadow-[inset_0_0_0_2px_var(--surface-2)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-2" />
                 <span className="flex-1">{name}</span>
                 {target.per_token && <span title="The supervisor or a worker uses per-token billing" className={`${chip} bg-surface-2 text-[10px] text-ink-2`}>per token</span>}
+                {target.excluded && <span title="brindle never picks this provider by itself in a repo this session uses" className={`${chip} bg-surface-2 text-[10px] text-ink-2`}>excluded</span>}
                 {detail && <span className="text-ink-3">{detail}</span>}
               </label>
             );

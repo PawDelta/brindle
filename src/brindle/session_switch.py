@@ -18,6 +18,7 @@ class Target(TypedDict):
     billing_revision: str
     current: bool
     available: bool
+    excluded: bool    # from automatic routing: only the person may pick it
 
 
 class SwitchResult(TypedDict):
@@ -68,6 +69,7 @@ class ApprovedBilling:
 
 
 LAUNCH_BILLING = "provider-switch-launch-billing"
+EXCLUDED_CHOICE = "provider-switch-excluded-choice"
 HANDOVER_OWNER = "provider-switch-handover-owner"
 ABANDONED_STAGE = "provider-switch-abandoned-stage"
 RESUME_MEMBERS = "provider-switch-resume-members"
@@ -157,10 +159,26 @@ def _paid_workers(db: DB, root_id: str, provider: str) -> set[str] | None:
     return paid
 
 
+def _excluding(db: DB, root: Agent, ws: Workspace) -> dict[str, list[str]]:
+    """Each provider excluded by the repos of ``root`` and the workers that move with it (an
+    attached repo has its own list), with those repos: the exclusions only the person can override."""
+    from brindle import agents
+    from brindle.config import load_repo_config
+
+    places = [ws, *(db.get_workspace(a.workspace_id) for a in agents.tree(db, root.id) if worker_can_switch(a))]
+    found: dict[str, list[str]] = {}
+    for repo in sorted({place.repo_root for place in places if place and place.repo_root}):
+        for provider in load_repo_config(repo).allowing(excluded_choice(db, root.id, repo)).exclude_providers:
+            found.setdefault(provider, []).append(repo)
+    return found
+
+
 # Its own read, never a caller's: the claim computes this again to see what changed since the preview.
 @reading_for_routing()
 def _targets(db: DB, root: Agent, ws: Workspace, now: float, *,
-             selected: str | None = None, recovery: bool = False) -> list[tuple[Target, set[str], ApprovedBilling]]:
+             selected: str | None = None, recovery: bool = False) -> list[tuple[Target, set[str], ApprovedBilling, list[str]]]:
+    """Each target with its paid workers, the supervisor's billing and the repos excluding it, all
+    from one read: what a choice approves is what the switch checks and records."""
     from brindle import (
         agents, cloud_login, pane_auth, preflight, provider_homes, provider_switch, providers, quota,
     )
@@ -171,10 +189,11 @@ def _targets(db: DB, root: Agent, ws: Workspace, now: float, *,
         if (selected == root.provider and not recovery) or selected not in provider_switch.SUPERVISOR_PROVIDERS:
             return []
         candidates = (selected,)
-    found: list[tuple[Target, set[str], ApprovedBilling]] = []
+    excluding = _excluding(db, root, ws)
+    found: list[tuple[Target, set[str], ApprovedBilling, list[str]]] = []
     for provider in candidates:
         current = provider == root.provider
-        if not allowed or not provider_switch.target_allowed(provider, cfg, gate):
+        if not allowed or not provider_switch.target_allowed(provider, gate):
             continue
         profile = provider_switch.target_profile(provider, ws.repo_root, gate,
                                                  name=root.profile if current else None,
@@ -210,12 +229,23 @@ def _targets(db: DB, root: Agent, ws: Workspace, now: float, *,
             paid = _paid_workers(db, root.id, provider) if available else set()
         if paid is None:
             available, paid = False, set()
+        repos = excluding.get(provider, [])
         target = Target(provider=provider, installed=installed, signed_in=signed_in,
                         percent_left=max(0.0, 100.0 - window.used) if window else None,
-                        billing_revision=json.dumps([root.id, provider, per_token, sorted(paid)]),
-                        per_token=per_token or bool(paid), current=current and not recovery, available=available)
-        found.append((target, paid, ApprovedBilling(provider, profile.name, per_token)))
+                        # The exclusion too: a choice made before it changed isn't one the person made knowing it.
+                        billing_revision=json.dumps([root.id, provider, per_token, sorted(paid), repos]),
+                        per_token=per_token or bool(paid), current=current and not recovery, available=available,
+                        excluded=bool(repos))
+        found.append((target, paid, ApprovedBilling(provider, profile.name, per_token), repos))
     return found
+
+
+def _approve_exclusions(db: DB, root_id: str, repos: list[str]) -> None:
+    """Record that the person chose this provider although ``repos`` exclude it. Only the person
+    gets here with any: ``switch`` refuses agents."""
+    if repos:
+        known = json.loads(db.mark(root_id, EXCLUDED_CHOICE) or "[]")
+        db.set_mark(root_id, EXCLUDED_CHOICE, json.dumps(sorted({*known, *repos})))
 
 
 def _resume_claim(db: DB, root_id: str):
@@ -245,11 +275,11 @@ def _recovery_choice(db: DB, claim, now: float):
     choices = _targets(db, new, ws, now, selected=new.provider, recovery=True)
     if not choices:
         raise agents.AgentError("The selected provider is unavailable for recovery.")
-    target, paid, billing = choices[0]
+    target, paid, billing, excluding = choices[0]
     pending = {a.id: a.profile for a in members if db.mark(a.id, LAUNCH_BILLING)}
     target["billing_revision"] = "resume:" + json.dumps([target["billing_revision"], sorted(pending.items())])
     return target, {aid: billing if aid == new.id else ApprovedBilling(new.provider, profile, aid in paid)
-                    for aid, profile in pending.items()}
+                    for aid, profile in pending.items()}, excluding
 
 
 def targets(db: DB, root_id: str, now: float) -> list[Target]:
@@ -265,7 +295,16 @@ def targets(db: DB, root_id: str, now: float) -> list[Target]:
     check_ready_to_resume(db, root_id)
     check_may_move(db, root_id)
     root, ws = provider_switch.switch_source(db, root_id, allow_paused=True)
-    return [target for target, _, _ in _targets(db, root, ws, now)]
+    return [target for target, *_ in _targets(db, root, ws, now)]
+
+
+def _refuse_excluded(provider: str, excluded) -> None:
+    """Nothing in an agent's request shows that the person chose this provider."""
+    from brindle import agents
+
+    if excluded:
+        raise agents.AgentError(f"{provider} is excluded from routing in this repo, so only the person can switch to it: "
+                                "Switch provider in the session's menu, or `brindle switch` in their own terminal.")
 
 
 def self_switch_command(db: DB, caller_id: str | None, provider: str, now: float) -> list[str]:
@@ -279,6 +318,7 @@ def self_switch_command(db: DB, caller_id: str | None, provider: str, now: float
     target = next((item for item in targets(db, caller.id, now) if item["provider"] == provider), None)
     if not target or not target["available"]:
         raise agents.AgentError(f"{provider} is unavailable for this session.")
+    _refuse_excluded(provider, target.get("excluded"))
     return [*brindle_invocation(), "_switch-session", caller.id, provider, target["billing_revision"]]
 
 
@@ -495,7 +535,7 @@ def _worker_profile(db, worker, ws, provider):
     if worker.provider == provider:
         return worker.profile
     if worker.mode == "review":
-        return agents._review_choice(db, ws, None, load_repo_config(ws.repo_root),
+        return agents._review_choice(db, ws, None, load_repo_config(ws.repo_root).allowing(provider),
                                      parent_id=worker.parent_id, provider=provider)[0]
     return handover.replacement(db, worker, ws, [], provider=provider)
 
@@ -710,6 +750,7 @@ def transfer_pin(db: DB, old_id: str, new: Agent) -> None:
         return
     db.conn.execute("DELETE FROM session_provider_pins WHERE agent_id=?", (old_id,))
     db.conn.execute("INSERT OR REPLACE INTO session_provider_pins VALUES (?, ?)", (new.id, new.provider))
+    db.set_mark(new.id, EXCLUDED_CHOICE, db.mark(old_id, EXCLUDED_CHOICE))
 
 
 def _finished_switch(db: DB, row, to_provider: str) -> SwitchResult:
@@ -731,7 +772,8 @@ def _finished_switch(db: DB, row, to_provider: str) -> SwitchResult:
 
 
 def switch(db: DB, root_id: str, to_provider: str, now: float, *,
-           expected_per_token: bool | None = None, billing_revision: str | None = None) -> SwitchResult:
+           expected_per_token: bool | None = None, billing_revision: str | None = None,
+           by_agent: bool = False) -> SwitchResult:
     """Claim once per source root. Repeated requests share a result while it is current.
 
     Hand over in the same checkout. The explicit choice consents to per-token
@@ -775,14 +817,17 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
                         # A fresh preview can replace the original launch approvals.
                         if (isinstance(billing_revision, str) and billing_revision.startswith("resume:")
                                 and to_provider == new.provider):
-                            target, approvals = _recovery_choice(db, row, now)
+                            target, approvals, excluding = _recovery_choice(db, row, now)
                             if (not target["available"] or billing_revision != target["billing_revision"]
                                     or expected_per_token not in (None, target["per_token"])):
                                 raise agents.AgentError("Billing changed. Review the transferred session's billing again.")
+                            if by_agent:
+                                _refuse_excluded(to_provider, excluding)
                             with db.tx() as c:
                                 for aid, approval in approvals.items():
                                     c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=?",
                                               (json.dumps(asdict(approval)), aid, LAUNCH_BILLING))
+                                _approve_exclusions(db, new.id, excluding)
                         return _complete(db, old.id, new)
             if row["state"] not in ("switching", "failed"):
                 raise agents.AgentError("the session's earlier provider switch needs reconciliation")
@@ -797,23 +842,32 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
         choices = _targets(db, root, ws, now, selected=to_provider)
         if not choices or not choices[0][0]["available"]:
             raise agents.AgentError("the target provider is unavailable for this session")
-        target, paid_workers, billing = choices[0]
-        # A legacy form with only the aggregate flag can consent to a free switch.
+        target, paid_workers, billing, excluding = choices[0]
+        if by_agent:
+            _refuse_excluded(to_provider, excluding)
+        # A legacy form with only the aggregate flag can consent to a free switch, but it never
+        # showed that the provider is excluded.
         revision_changed = (billing_revision != target["billing_revision"] if billing_revision is not None
-                            else expected_per_token is True)
+                            else expected_per_token is not None and (expected_per_token or bool(excluding)))
         if revision_changed or (expected_per_token is not None and target["per_token"] != expected_per_token):
-            raise agents.AgentError("Billing changed for this provider. Review its billing and select a provider again.")
+            raise agents.AgentError("Billing or routing changed for this provider. Review it and select a provider again.")
         # Eligibility probes can take time. Check the source again before committing to a handover.
         source_owner = (row["source_owner"] if row is not None else None) or signin_pause.recorded_identity(root_id)
         live, live_ws = provider_switch.switch_source(db, root_id, fresh=True, allow_paused=True)
         source = (root.provider, root.profile, root.config_home, ws)
         if (live.provider, live.profile, live.config_home, live_ws) != source:
             raise agents.AgentError("the session changed while checking the target provider")
+
+        def check_exclusions() -> None:
+            if set(_excluding(db, root, ws).get(to_provider, [])) - set(excluding):
+                raise agents.AgentError("Routing changed for this provider. Review it and select a provider again.")
+
         # A message being typed to the source goes in first, as at a quota switch's claim.
         with agents.delivery_lock(root_id), db.tx() as c:
             if row is not None:
                 _release_untransferred(db, row, now)
             check_transfer_source(db, root_id)
+            check_exclusions()    # waiting for the lock can take time
             if db.mark(root_id, sessions.OWNERSHIP_REVISION) != revision:
                 raise agents.AgentError("the source took on new work while checking the target provider")
             claim = c.execute("INSERT INTO session_switches "
@@ -828,6 +882,7 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
             db.conn.execute("INSERT INTO agent_marks VALUES (?, ?, ?)", (new.id, LAUNCH_BILLING, json.dumps(asdict(billing))))
             db.conn.execute("INSERT INTO session_provider_pins (agent_id, provider) VALUES (?, ?) "
                             "ON CONFLICT(agent_id) DO UPDATE SET provider=excluded.provider", (new.id, to_provider))
+            _approve_exclusions(db, new.id, excluding)
 
         try:
             with session_queue_lock(db, root_id, transfer=True):
@@ -835,6 +890,7 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
                 if db.mark(root_id, sessions.OWNERSHIP_REVISION) != revision:
                     raise agents.AgentError("the source took on new work during the pause")
             routes = _worker_routes(db, root_id, to_provider, paid_workers)
+            check_exclusions()    # the routes skip this provider's exclusions, and the pause took time
             _ensure_source_owner(claim)
             new = provider_switch.handover_supervisor(db, live, ws, to_provider, now, pause_old=False,
                                                       fresh=True, before_release=stage_successor, worker_routes=routes)
@@ -879,3 +935,14 @@ def routing_pin(db: DB, caller_id: str | None) -> str | None:
     from brindle import autopilot
 
     return pinned_provider(db, autopilot.root_of(db, caller_id))
+
+
+def excluded_choice(db: DB, caller_id: str | None, repo_root: str | None) -> str | None:
+    """The pinned provider when the person switched the session to it while ``repo_root``
+    excluded it. An exclusion added after a switch, or another repo's, still applies."""
+    from brindle import autopilot
+
+    pin = routing_pin(db, caller_id)
+    if not pin:
+        return None
+    return pin if repo_root in json.loads(db.mark(autopilot.root_of(db, caller_id), EXCLUDED_CHOICE) or "[]") else None

@@ -8193,6 +8193,7 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
     other = different_from.profile if different_from else None
     worker = workspace_worker(db, ws) if profile is None or not parent_id else None
     pin = provider or session_switch.routing_pin(db, parent_id or (worker.id if worker else None))
+    cfg = cfg.allowing(session_switch.excluded_choice(db, parent_id or (worker.id if worker else None), ws.repo_root))
     candidates = _reviewer_pool(db, ws, cfg, worker, profile=profile, preferred_profile=preferred_profile,
                                 extra=other, parent_id=parent_id, provider=pin)
     pool = candidates.names

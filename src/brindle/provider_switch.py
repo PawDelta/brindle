@@ -201,9 +201,8 @@ def target_policy(repo_root: str | None):
     return cfg, gate, not (gate.access.error or (cfg and airgap.enabled(cfg)))
 
 
-def target_allowed(provider: str, cfg, gate) -> bool:
-    return not (cfg and provider in cfg.exclude_providers) and (
-        gate.access.offers_native() if provider == "native" else gate.access.allows(provider))
+def target_allowed(provider: str, gate) -> bool:
+    return gate.access.offers_native() if provider == "native" else gate.access.allows(provider)
 
 
 def target_profile(provider: str, repo_root: str | None, gate, *, name=None, agent_name=None):
@@ -299,7 +298,9 @@ def _targets(current: str, repo_root: str | None, now: float, *, place: Place | 
     ws = replace(agents._preview_workspace(repo_root or "", cwd), tmux_session=tmux_session)
     targets = []
     for provider in SUPERVISOR_PROVIDERS:
-        if provider == current or not target_allowed(provider, cfg, gate) or not usable(provider, repo_root):
+        if provider == current or (cfg and provider in cfg.exclude_providers):
+            continue    # brindle never suggests an excluded provider; the person can still pick it (session_switch)
+        if not target_allowed(provider, gate) or not usable(provider, repo_root):
             continue
         # Judge the identity a supervisor launched with this provider would use,
         # including a configured supervisor choice and the org's managed route.

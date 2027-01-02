@@ -2010,6 +2010,8 @@ export interface SwitchProviderTarget {
   per_token: boolean;
   current: boolean;
   available: boolean;
+  /* Excluded from automatic routing: listed, but the person has to pick it. */
+  excluded?: boolean;
 }
 
 /* POST /sessions/{root}/handover (routes_actions.handover_session): `to` is a
