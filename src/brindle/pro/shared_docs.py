@@ -881,7 +881,8 @@ def _claim_new(db: DB, plan_id: str, owner: str, org_id: str, now: float,
     the Library. A newer claim is still someone's create, or one whose answer
     never came (a timeout), which may yet commit: the second value is None,
     and a share may only look for the document it made, never make one.
-    ``checked``: the :func:`_save_target` the share's checks passed; nothing else is shared."""
+    ``checked``: the :func:`_save_target` the share's checks passed, None for a share on a document the
+    plan had (deleted since, if there is none now); nothing else is shared."""
     with db.tx() as c:
         resumed = c.execute("UPDATE plan_shares SET claimed_at=? WHERE plan_id=? AND doc_id IS NULL AND claimed_at<?",
                             (now, plan_id, now - CLAIM_FOR)).rowcount == 1
@@ -891,7 +892,7 @@ def _claim_new(db: DB, plan_id: str, owner: str, org_id: str, now: float,
         if share["doc_id"] is None:
             # A new approval may have arrived since the checks, or while the private upload was in flight.
             target = _save_target(db, plan_id)
-            if target[0] is not None and checked not in (None, target):
+            if target[0] is not None and checked != target:
                 raise CreateInFlight("this plan changed while it was being shared: share it again")
             saved = _saved(db, plan_id)
             if saved is not None and saved["owner"] == owner:
@@ -960,7 +961,9 @@ def _acknowledged(db: DB, p: dict, cur: dict, doc_id: str, client, store) -> dic
     head = ad.api("GET", _path(doc_id), client=client, store=store)
     version = db.conn.execute("SELECT MAX(version) FROM plan_versions WHERE plan_id=? AND rev=?",
                               (p["id"], cur["rev"])).fetchone()[0]
-    held = _held_save(db, p["id"], cur, version, {"plan_version": version} if version is not None else {}, head)
+    # An older Library took the text without its number, and lists none: the text alone is the save.
+    numbered = version is not None and any(k in head for k in VERSION_KEYS)
+    held = _held_save(db, p["id"], cur, version, {"plan_version": version} if numbered else {}, head)
     if held is None:
         return None
     return {"local_rev": cur["rev"], "local_version": version, "accepted_version": held["accepted_version"],
@@ -1096,13 +1099,19 @@ def _holds_target(save: Any, target: tuple[int | None, int | None]) -> bool:
             and (save["local_rev"], save["local_version"]) == target)
 
 
-def _claim_save(db: DB, plan_id: str, owner: str, now: float, *, sharing: bool = False) -> dict | None:
+def _claim_save(db: DB, plan_id: str, owner: str, now: float, doc_id: str | None, target: tuple, *,
+                sharing: bool = False) -> dict | None:
     """Claim the plan's private save for ``owner``: its save row with ``resumed`` (a claim
     taken over from a save presumed dead, whose create may have landed). None while
     another save holds it (it is respected, never doubled), or when another account's
     Library holds the plan's document. The background pass only saves plans whose workspace
-    still exists; a share saves its plan whatever became of the workspace (``sharing``)."""
+    still exists; a share saves its plan whatever became of the workspace (``sharing``). None too
+    when ``target`` (:func:`_save_target`) or the plan's document ``doc_id`` is no longer the one the
+    save was chosen for: another save may have put a newer version there since."""
     with db.tx() as c:
+        at = c.execute("SELECT library_doc_id FROM plans WHERE id=?", (plan_id,)).fetchone()
+        if at is None or at[0] != doc_id or _save_target(db, plan_id) != target:
+            return None
         # A workspace can disappear or a share can claim the plan after selection.
         guard = "" if sharing else " JOIN agents a ON a.id=p.root_id"
         if not c.execute(f"SELECT 1 FROM plans p{guard} WHERE p.id=?"
@@ -1281,7 +1290,7 @@ def save_private(db: DB, plan_id: str, *, client=None, store=None, now: float | 
         account = _uploading_account(client, store)
         if account is None:
             return None
-    claim = _claim_save(db, plan_id, account.sub, at, sharing=sharing)
+    claim = _claim_save(db, plan_id, account.sub, at, doc_id, (want, version), sharing=sharing)
     if claim is None:
         return None
     p = plans.get(db, plan_id)

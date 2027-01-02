@@ -44,6 +44,8 @@ class Library:
 
     def view(self, doc: dict) -> dict:
         active = doc.get("active") or []
+        if self.legacy:                         # an older Library lists no versions
+            return {**(doc["heads"][-1] if doc["heads"] else {}), "rev": len(doc["heads"])}
         return {**(doc["heads"][-1] if doc["heads"] else {}), "rev": len(doc["heads"]),
                 "latest_version": active[-1] if active else None,
                 "versions": [{"version": n, "rev": rev, "state": "asking" if n in active else "withdrawn"}
@@ -488,17 +490,20 @@ def test_an_ask_another_computer_made_is_not_withdrawn(db, session, library, rea
 @pytest.mark.parametrize("lost", [
     pytest.param(False, marks=pytest.mark.variant("no private save ran first: only the create can number the link")),
     pytest.param(True, marks=pytest.mark.variant("the create is found again: no answered write to number the link")),
+    pytest.param("legacy", marks=pytest.mark.variant("an older Library's head has no number, so the same text went up twice")),
 ])
 def test_a_version_shared_as_its_document_is_made_opens_offline(db, session, library, lost):
     pid = new_plan(db, "v_00000000000a", "First")
     plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
     scope, at = {"kind": "group", "id": "t_1"}, NOW
+    library.legacy = lost == "legacy"
     if lost:
         library.lose_reply = True
         with pytest.raises(auth.TransportError):
             shared_docs.share(db, pid, scope, now=at)
         at += 1 + shared_docs.CLAIM_FOR
     shared_docs.share(db, pid, scope, now=at)
+    assert [len(doc["heads"]) for doc in library.docs.values()] == [1]
     library.down = auth.TransportError("no route to the Library")
 
     assert plan_docs.version_dto(db, pid, 1)["sections"][0]["markdown"] == "First"
@@ -682,6 +687,46 @@ def test_a_first_share_makes_nothing_when_its_draft_is_approved_after_validation
     with pytest.raises(shared_docs.CreateInFlight):
         shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 1)
     assert not library.docs and shared_docs.link(db, pid) is None
+
+
+@pytest.mark.variant("the newer version is saved between choosing what to upload and claiming the upload")
+def test_a_share_never_puts_an_older_version_over_one_saved_meanwhile(db, session, library, monkeypatch):
+    pid = new_plan(db, "v_00000000000a", "Draft")
+    saved = shared_docs.save_private(db, pid, now=NOW)
+    revise(db, pid, 2, "First")
+    plans.ask_for_approval(db, pid, 2, approval=PERSON_IN_APP, now=NOW)
+    claim = shared_docs._claim_save
+
+    def saved_meanwhile(*args, **kwargs):
+        monkeypatch.setattr(shared_docs, "_claim_save", claim)
+        revise(db, pid, 3, "Second")
+        plans.ask_for_approval(db, pid, 3, approval=PERSON_IN_APP, now=NOW + 1)
+        assert shared_docs.save_private(db, pid, now=NOW + 1) == saved
+        return claim(*args, **kwargs)
+
+    monkeypatch.setattr(shared_docs, "_claim_save", saved_meanwhile)
+    with pytest.raises(shared_docs.CreateInFlight):
+        shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 2)
+    assert library.text(saved) == "Second" and not library.docs[saved]["scopes"]
+
+
+@pytest.mark.variant("the share began on a document that was there, so nothing had checked what a new one would hold")
+def test_a_share_whose_document_is_deleted_meanwhile_makes_no_other(db, session, library, monkeypatch):
+    pid = new_plan(db, "v_00000000000a", "First")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW)
+    [old] = library.docs
+    revise(db, pid, 2, "Draft")
+    claim = shared_docs._claim_new
+
+    def deleted_meanwhile(*args, **kwargs):
+        assert shared_docs.release_deleted(db, [old]) == [pid]
+        return claim(*args, **kwargs)
+
+    monkeypatch.setattr(shared_docs, "_claim_new", deleted_meanwhile)
+    with pytest.raises(shared_docs.CreateInFlight):
+        shared_docs.share(db, pid, {"kind": "group", "id": "t_2"}, now=NOW + 1)
+    assert list(library.docs) == [old] and shared_docs.link(db, pid) is None
 
 
 @pytest.mark.variant("the draft that lands as the share starts is checked, and the version it uploads is not")
