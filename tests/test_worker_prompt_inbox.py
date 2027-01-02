@@ -122,6 +122,16 @@ def test_an_escalation_the_repos_checks_allow_is_answered_without_the_person(db,
     assert sent == []                                      # nobody was asked, and no pane was forwarded
 
 
+def test_a_push_with_no_branch_named_stays_the_persons_to_approve_with_the_policy_off(db, codex):
+    pane_for, _, ws = codex
+    pane_for("git push && git status")
+
+    cull.note_stuck(db, time.time(), {})
+
+    # In the Inbox at once, never its supervisor's to answer: it may go to main.
+    assert len(inbox.pending_permissions(db, db.get_agent("w1"))) == 1
+
+
 def test_an_escalation_the_rules_cant_decide_reaches_the_person_as_a_sentence(db, codex):
     pane_for, sent, ws = codex
     command = "/Users/dev/Projects/web/.venv/bin/python -m pytest -q -n 6 tests"

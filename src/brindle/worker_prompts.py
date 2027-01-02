@@ -547,7 +547,7 @@ def _decide(db: DB, agent: Agent, prompt: Prompt):
                                             agents._session_of(db, agent), review_only=review_only)
     if decision.decision == "deny" and cfg.permission_policy != "on":
         # The person turned brindle's rules off: only what they allow answers by itself.
-        decision = permissions.Decision("ask", decision.reason)
+        decision = permissions.Decision("ask", decision.reason, decision.rule)    # its rule may make it the person's alone
     return decision, cfg
 
 
