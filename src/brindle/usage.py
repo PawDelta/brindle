@@ -346,20 +346,6 @@ def find_codex_rollout(session_ref: str | None, cwd: str | None, since: float,
     return best[1] if best else None
 
 
-def codex_conversations(cwd: str, since: float, home: Path | None = None) -> list[tuple[str, Path]]:
-    """(session id, rollout) of each Codex conversation begun in ``cwd`` at or
-    after ``since``, sub-agents' threads left out."""
-    rollouts, want = Rollouts(_codex_sessions(home)), os.path.realpath(cwd)
-    found, day, end = {}, since - 86400, time.time() + 86400     # a day either side: dirs are local dates
-    while day <= end:
-        for started, f in rollouts.started_in(time.strftime("%Y/%m/%d", time.localtime(day)), want):
-            meta = _rollout_meta(f) if started >= since - 1 and not codex_subagent(f) else None
-            if meta and isinstance(meta.get("id"), str):
-                found[f] = meta["id"]
-        day += 86400
-    return [(ref, f) for f, ref in found.items()]
-
-
 def _codex_totals(data: bytes, offset: int, current: Usage) -> tuple[Usage, int]:
     """The latest ``total_token_usage`` (and model) in the complete lines of
     ``data``, read from byte ``offset``; ``current`` if there's none."""

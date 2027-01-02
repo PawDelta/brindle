@@ -1615,14 +1615,11 @@ CODEX_ESC = [{"type": "event_msg", "payload": {"type": "task_started"}},
     ("claude", "waiting", "pause", [CUT_TOOL], "job", None),        # brindle's own job outlives the restart
     ("claude", "processing", "died", [CUT_TOOL], None, "middle of a turn"),     # with its terminal, as in a reboot
     ("claude", "processing", "refused", [CUT_TOOL], None, None),    # that pause stopped nothing; its turn then ended
-    ("codex", "processing", "pause", CODEX_ESC[:1], "no hook", "middle of a turn"),     # its first turn, unnamed so far
     ("claude", "processing", "pause", CLAUDE_ESC, None, None),      # Esc, then closed: theirs to restart
     ("codex", "processing", "pause", CODEX_ESC, None, None),
 ])
 def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path, provider, status, cut, record,
                                                  more, says):
-    from datetime import datetime, timezone
-
     from brindle import launch_health, view
 
     monkeypatch.setattr(providers.ClaudeCode, "can_resume", staticmethod(lambda ref: True))
@@ -1636,15 +1633,10 @@ def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path
         monkeypatch.setattr(agents, "_effective_window_env", lambda *a, **kw: {"CODEX_HOME": str(home)})
         transcript = home / "sessions" / time.strftime("%Y/%m/%d") / "rollout-1-sess-boss.jsonl"
         transcript.parent.mkdir(parents=True)
-        record = [{"type": "session_meta", "payload": {
-            "id": "sess-boss", "cwd": root.path, "source": "cli",
-            "timestamp": datetime.now(timezone.utc).isoformat()}}, *record]
+        record = [{"type": "session_meta", "payload": {"id": "sess-boss", "source": "cli"}}, *record]
         db.update_agent("boss", provider=provider, task="", session_ref=None)
-        if more != "no hook":
-            agents._codex_pre_tool_hook(db, "boss", {"session_id": "sess-boss", "tool_name": "Bash",
-                                                     "tool_input": {"command": "ls"}})
-            other = {**record[0], "payload": {**record[0]["payload"], "id": "theirs"}}     # the person's, in the same folder
-            (transcript.parent / "rollout-1-theirs.jsonl").write_text(json.dumps(other) + "\n")
+        agents._codex_pre_tool_hook(db, "boss", {"session_id": "sess-boss", "tool_name": "Bash",
+                                                 "tool_input": {"command": "ls"}})
     transcript.write_text("".join(json.dumps(entry) + "\n" for entry in record))
     if more in ("background", "job"):
         with db.tx() as c:
@@ -1654,12 +1646,14 @@ def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path
 
     def launch(db_, a, ws, *, prompt, resume, **kw):
         launched.append((resume, prompt))
+        db_.update_agent(a.id, tmux_window=f"%{len(launched)}")
         db_.set_status(a.id, "idle")
 
     def pause():
         agents.pause(db, "boss", stop_procs=False, stop_local_models=False)
 
     monkeypatch.setattr(agents, "_launch", launch)
+    before = db.get_agent("boss")
     if cut == "pause":
         pause()
         pause()     # again, as the app quits
@@ -1675,6 +1669,7 @@ def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path
     (ref, prompt), = launched
     assert ref == "sess-boss" and (says in prompt if says else prompt is None)
     assert not prompt or agents._brindle_input(db, "boss", prompt)    # never taken for the person speaking
+    launch_health.accepted(db, before)      # a late hook of the pane that was stopped
     pause()     # it exited before it took that in
     agents.resume(db, "boss")
     assert launched[1] == launched[0]

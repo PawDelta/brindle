@@ -5001,8 +5001,10 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
         with guard:
             resumed.append(a)
         if a.id == root_id:
-            if not carry_on:
-                db.set_mark(a.id, CUT_OFF, None)    # nothing to tell it; else kept until it takes it in
+            if carry_on:    # kept until a turn hook of this very pane shows it was taken in
+                db.set_mark(a.id, CUT_OFF_TOLD, db.get_agent(a.id).tmux_window)
+            else:
+                db.set_mark(a.id, CUT_OFF, None)
             # A verdict held for this resume (pipeline._send_back) while the chat was still
             # paused, past the look above. Once this look is over the chat is running, so
             # nothing more is held. Only a held one: a done row may be a verdict's on its way
@@ -5180,6 +5182,7 @@ def _needs_a_turn(db: DB, a: Agent) -> bool:
 
 
 CUT_OFF = "cut-off"   # mark: what a session's chat must be told once resumed, having been stopped at work
+CUT_OFF_TOLD = "cut-off-told"   # mark: the pane that was launched being told it
 
 
 def _note_cut_off(db: DB, a: Agent) -> bool:
@@ -5238,27 +5241,19 @@ def _interrupted_by_person(agent: Agent, record: Path | None) -> bool:
 def _codex_conversation(db: DB, a: Agent, ws: Workspace) -> tuple[str | None, Path | None]:
     """The Codex session ``a`` resumes and its rollout, looked for in the home
     its pane runs with (a profile can name its own); (None, None) to start
-    fresh. A chat stopped in its first turn may have no id recorded yet, as
-    no hook has to run before that turn ends: then the one conversation begun
-    in its folder since its launch, if there is only one."""
+    fresh. Only by the id its own hooks recorded: a conversation merely found
+    in its folder may be one the person started."""
     from brindle import usage
 
+    if not a.session_ref:
+        return None, None
     try:
         home = _effective_window_env(a, ws).get("CODEX_HOME")
     except Exception:  # noqa: BLE001 - its launch meets the same problem, and tells it
         log.debug("brindle: couldn't read agent %s's environment", a.id, exc_info=True)
         home = None
-    where = Path(home) if home else None
-    if a.session_ref:
-        rollout = usage.find_codex_rollout(a.session_ref, None, 0, where)
-        return (a.session_ref, rollout) if rollout and not usage.codex_subagent(rollout) else (None, None)
-    if not db.mark(a.id, CUT_OFF):
-        return None, None
-    begun = usage.codex_conversations(ws.path, float(db.mark(a.id, LAUNCHED_MARK) or a.created_at), where)
-    if len(begun) != 1:
-        return None, None
-    db.update_agent(a.id, session_ref=begun[0][0])     # the next restart finds it by this
-    return begun[0]
+    rollout = usage.find_codex_rollout(a.session_ref, None, 0, Path(home) if home else None)
+    return (a.session_ref, rollout) if rollout and not usage.codex_subagent(rollout) else (None, None)
 
 
 def _can_resume(provider, a: Agent, ref: str) -> bool:
