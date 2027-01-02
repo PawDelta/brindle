@@ -44,7 +44,7 @@ class Launches:
             self.peak = max(self.peak, self.under_way)
             self.ticked.notify_all()
             if agent.parent_id is not None or self.chats_overlap:
-                self.ticked.wait_for(lambda: self.peak >= self.width, 2.0)
+                self.ticked.wait_for(lambda: self.peak >= self.width, 5.0)    # a busy Windows runner started 7 of 8 in 2 s
             self.under_way -= 1
             self.launched.append(agent.id)
 
