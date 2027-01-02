@@ -1,9 +1,10 @@
 """service.inbox.items: one row per kind of thing that waits on a person."""
 
 import json
+import re
 import time
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -787,7 +788,7 @@ def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
     visuals.mark_read(db, visual["id"], visual["rev"])
 
     with monkeypatch.context() as pane:
-        pane.setattr(inbox, "_pane_question", lambda a: inbox.prompt_answer.QuestionMenu(
+        pane.setattr(inbox, "_pane_question", lambda a, screen=None: inbox.prompt_answer.QuestionMenu(
             "Which release flow?", [("1", "Tag first"), ("2", "Gate on CI")], None) if a.id == root.id else None)
         assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "visual"]
 
@@ -1516,7 +1517,7 @@ def test_pr_reviewer_does_not_own_the_pr_it_reviews(db, tmp_path, monkeypatch, m
     told = []
     monkeypatch.setattr(git, "head", lambda path: "head1")
     monkeypatch.setattr(status_cache, "read_head", lambda path: "head1")
-    monkeypatch.setattr(session_review, "head_has_session_work", lambda *args: True)
+    monkeypatch.setattr(session_review, "head_has_session_work", lambda *args, **k: True)
     monkeypatch.setattr(workspaces, "refresh_branch", lambda db, ws: ws)
     monkeypatch.setattr(workspaces, "open_pull_requests_at_head", lambda sha, cwd: [pr])
     monkeypatch.setattr(session_review, "_head_cache", {})
@@ -1549,5 +1550,375 @@ class _Done:
         return True
 
 
+MENU = ("Which cache store should I use?\n\n❯ 1. Redis\n  2. SQLite\n  3. Type something.\n\n"
+        "Enter to select · ↑/↓ to navigate · Esc to cancel")
+OTHER_MENU = MENU.replace("cache store", "queue")
+PERMISSION_PANE = (" Bash command\n\n   git push origin main\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No, and "
+                   "tell Claude what to do differently (esc)\n")
+PICKER =" Select a model\n\n ❯ 1. Sonnet\n   2. Opus\n\n Enter to confirm · Esc to exit\n"   # no question menu
 
 
+def _daemon_post(monkeypatch, holds, live, path, body, *, agent=None):
+    """holds.post as the daemon owning ``live`` answers it, through its guard and routes,
+    from a process of ``agent``'s (None: not an agent's, as a sidebar)."""
+    import asyncio
+
+    from starlette.applications import Starlette
+
+    from brindle.daemon import auth, peer
+
+    raw, out = json.dumps(body).encode(), []
+
+    async def receive():
+        return {"type": "http.request", "body": raw, "more_body": False}
+
+    async def send(message):
+        out.append(message)
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+             "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+             "server": ("127.0.0.1", 8123), "client": ("127.0.0.1", 50000),
+             "headers": [(b"content-type", b"application/json")], peer.PEER_PID: 4242}
+    with monkeypatch.context() as daemon:
+        daemon.setattr(holds, "HOLDS", live)
+        daemon.setattr(peer, "agent_caller", lambda pid: f"it belongs to agent {agent}" if agent else None)
+        daemon.setattr(peer, "caller_agents", lambda pid: {agent} if agent else set())
+        asyncio.run(auth.Guard(Starlette(routes=holds.ROUTES), "daemon-token")(scope, receive, send))
+    return out[0]["status"], json.loads(b"".join(m.get("body", b"") for m in out[1:]))
+
+
+def test_open_card_permission_note_keeps_known_local_hold(db, repo, monkeypatch):
+    from brindle import agents, permission_routing, permissions
+    from brindle.daemon import holds
+
+    ws = workspaces.create(db, str(repo), "feat/local-hold").workspace
+    now = time.time()
+    db.add_agent(Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, now))
+    db.add_agent(Agent("w1", ws.id, "developer", "claude", "r1", "assign", "waiting", "@2", None, now))
+    request = permissions.Request("claude", "bash", "Bash", command="npm test")
+    encoded = json.dumps(request.to_dict())
+    for name in ("live", "stale", "replaced", "supervised"):
+        db.add_permission_request("w1", name, encoded, "", None, "supervisor" if name == "supervised" else "hook")
+    local = holds.Holds(clock=lambda: 100.0)
+    local.register("w1", "replaced", "another request's digest", "nonce", 200.0)    # the Inbox shows no card for it
+    local.register("w1", "live", permissions.request_digest(encoded, None), "nonce", 200.0)
+    # Its supervisor's until the hold's own deadline, whatever window the config sets since.
+    local.register("w1", "supervised", permissions.request_digest(encoded, None), "nonce", 200.0, 150.0)
+    monkeypatch.setattr(permission_routing, "_in_supervisors_window", lambda *a: False)
+    monkeypatch.setattr(holds, "HOLDS", local)
+    monkeypatch.setattr(holds, "post", lambda *args: None)
+    assert inbox.card_open(db, "r1", "permission:w1:supervised") is not inbox.CardState.OPEN
+    monkeypatch.setattr(agents, "is_alive", lambda *a, **k: True)
+    told = []
+    monkeypatch.setattr(agents, "send_message", lambda db, to, body, **k: told.append(body))
+    request_id, summary = permission_routing.person_hold(db, db.get_agent("w1"))
+    assert permission_routing.tell_waiting_on_person(db, "w1", summary, request_id=request_id)
+    assert re.findall(r'ref="([^"]+)"', told[0]) == ["permission:w1:live"]
+
+
+@pytest.mark.parametrize("stage", ["head", "since_merge"])
+def test_open_card_pr_git_failure_is_unknown(db, repo, monkeypatch, stage):
+    from brindle import git
+    from brindle.daemon import session_review
+
+    ws = workspaces.create(db, str(repo), "feat/pr-lookup").workspace
+    now = time.time()
+    db.add_agent(Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, now))
+    db.conn.execute("INSERT INTO session_pr_prep (root_id, branch, sha, state, prepared_at) VALUES (?, ?, ?, ?, ?)",
+                    ("r1", ws.branch, "head1", "passed", now))
+    monkeypatch.setattr(git, "head", lambda *args: "head1")
+    monkeypatch.setattr(git, "is_ancestor", lambda *args: True)
+    if stage == "since_merge":
+        db.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at, merged_at) VALUES (?, ?, ?, ?, ?)",
+                        ("r1", ws.branch, "https://github.com/o/r/pull/1", now, now))
+        monkeypatch.setattr(session_review, "new_since_merge", lambda *args: True)
+    rows = [{"id": ws.id, "branch": ws.branch, "agents": [{"id": "r1", "status": "idle"}]}]
+    assert [i for i in inbox.items(db, str(repo), snapshot_rows=rows) if i.kind == "pr_ready"]
+    ref = f"pr_ready:{ws.branch}"
+    assert inbox.card_open(db, "r1", ref) is inbox.CardState.OPEN
+    module, name = (git, "head") if stage == "head" else (session_review, "new_since_merge")
+    monkeypatch.setattr(module, name, Mock(side_effect=git.GitError("checkout unavailable")))
+    assert inbox.card_open(db, "r1", ref) is inbox.CardState.UNKNOWN
+    assert not [i for i in inbox.items(db, str(repo), snapshot_rows=rows) if i.kind == "pr_ready"]
+
+
+@pytest.mark.parametrize("failure", [
+    pytest.param("digest", marks=pytest.mark.variant(
+        "A request changed under its hold is matched by the daemon, not this process.")),
+    "daemon", "capture", "database"])
+def test_open_card_lookup_failure(db, repo, monkeypatch, failure):
+    from brindle import permissions, tmux
+    from brindle.daemon import holds
+
+    ws = workspaces.create(db, str(repo), "feat/lookup").workspace
+    db.add_agent(Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "waiting", "@1", None, time.time()))
+    local = holds.Holds(clock=lambda: 100.0)
+    live = holds.Holds(clock=lambda: 100.0)
+    monkeypatch.setattr(holds, "HOLDS", local)
+    monkeypatch.setattr(inbox, "HOLDS", local)
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: "")
+    request = json.dumps(permissions.Request("claude", "bash", "Bash", command="npm test").to_dict())
+    db.add_permission_request("r1", "req", request, "", None, "hook")
+    ref = "permission:r1:req"
+    if failure == "digest":
+        monkeypatch.setattr(holds, "post", lambda path, body, timeout: _daemon_post(
+            monkeypatch, holds, live, path, body, agent="r1"))
+        live.register("r1", "req", permissions.request_digest(request, None), "nonce", 200.0)
+        assert inbox.card_open(db, "r1", ref)
+        db.conn.execute("UPDATE permission_requests SET request = ? WHERE tool_use_id = ?",
+                        (request.replace("npm test", "npm run build"), "req"))
+        assert inbox.card_open(db, "r1", ref) is inbox.CardState.CLOSED
+        return
+
+    if failure == "daemon":
+        monkeypatch.setattr(holds, "post", lambda *args: None)
+    elif failure == "capture":
+        ref = "prompt:r1:menu"
+        monkeypatch.setattr(holds, "post", lambda *args: (200, {"requests": []}))
+        monkeypatch.setattr(tmux, "capture", Mock(side_effect=tmux.TmuxError("capture failed")))
+    else:
+        monkeypatch.setattr(db, "permission_requests_of", Mock(side_effect=OSError("read failed")))
+    result = inbox.card_open(db, "r1", ref)
+    assert not result and result is inbox.CardState.UNKNOWN
+
+
+@pytest.mark.parametrize(("card", "case"), [
+    pytest.param("permission", None, marks=pytest.mark.variant(
+        "One of several live requests, with one whose hold is gone, is the card its ref names.")),
+    ("worker_menu", None), ("worker_prompt", None), ("plan_offer", None),
+    ("visual", None), ("pr_ready", None),
+    pytest.param("plan_offer", "dismissed", marks=pytest.mark.variant(
+        "A dismissed offer still exists in storage and must allow a new question.")),
+    ("pane_permission", None),
+    pytest.param("plan_offer", "quiet", marks=pytest.mark.variant(
+        "A second card handed over and closed must leave the first card's wait in place.")),
+    ("plan_offer", "lookup_failure"),
+    ("permission", "other_local_hold"),
+    pytest.param("permission", "sidebar_sweep", marks=pytest.mark.variant(
+        "A sweep the daemon refuses to answer must still name the card.")),
+])
+def test_need_user_naming_an_open_card_question_repeats_nothing(db, repo, monkeypatch, card, case):
+    """A supervisor told the person already has a card passes its ref to need_user: one card, not two,
+    and the person's answer on that card settles the question."""
+    from brindle import (agents, autopilot, cull, mcp_server, permission_routing, permissions, plans,
+                         tmux, worker_prompts)
+    from brindle.daemon import holds, routes_actions
+
+    ws = workspaces.create(db, str(repo), "feat/repeat").workspace
+    now = time.time()
+    db.add_agent(Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, now))
+    db.add_agent(Agent("w1", ws.id, "developer", "claude", "r1", "assign", "idle", "@2", None, now))
+    db.add_autopilot("r1")
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "r1")
+    panes = tmux.PaneSnapshot()
+    panes.update({"@1": True, "@2": True})
+    monkeypatch.setattr(tmux, "list_panes", lambda: panes)
+    monkeypatch.setattr(tmux, "window_alive", lambda *a, **k: True)
+    screen = [{"worker_menu": MENU, "worker_prompt": PICKER, "pane_permission": PERMISSION_PANE}.get(card, "")]
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: screen[0])
+    pane_request = None
+    if card == "visual":
+        from brindle import visual_offers
+
+        monkeypatch.setenv("BRINDLE_VISUALS", "1")
+        monkeypatch.setattr(visual_offers, "consume", lambda *args: None)
+        published = mcp_server.publish_visual("Release flow", "<p>Release flow</p>", "Which release flow?",
+                                              [mcp_server.VisualOption(id="tag", label="Tag first"),
+                                               mcp_server.VisualOption(id="gate", label="Gate on CI")])
+        [ref] = re.findall(r'ref="([^"]+)"', published)
+    elif card == "pr_ready":
+        monkeypatch.setattr(inbox, "_opened_pr", lambda *args, **kwargs: ("head1", None))
+        db.conn.execute("INSERT INTO session_pr_prep (root_id, branch, sha, state, prepared_at) VALUES (?, ?, ?, ?, ?)",
+                        ("r1", ws.branch, "head1", "passed", now))
+        ref = f"pr_ready:{ws.branch}"
+    elif card == "plan_offer":
+        monkeypatch.setenv("BRINDLE_VISUALS", "1")
+        monkeypatch.setattr(holds, "app_connected", lambda: True)
+        db.update_autopilot("r1", goal="Ship storage", offer_goal_at=now + 1)   # w1 is an older goal's
+        db.set_milestones("r1", [(f"Step {i}", None, None, None, "web" if i == 0 else None) for i in range(2)])
+        autopilot.consider_plan_offer(db, "r1")
+        offer = plans.open_offer_id(db.get_autopilot("r1").plan_offer)
+        assert offer
+        ref = inbox.offer_ref("r1", offer)
+    else:
+        db.set_status("w1", "waiting")
+        if card == "permission":
+            live = holds.Holds(clock=lambda: 100.0)
+            monkeypatch.setattr(holds, "HOLDS", live)
+            monkeypatch.setattr(inbox, "HOLDS", live)
+            digests = {}
+            for rid, command in (("ask-0", "rm -rf build"), ("ask-1", "git push origin main"), ("ask-2", "npm test")):
+                req = json.dumps(permissions.Request("claude", "bash", "Bash", command=command).to_dict())
+                db.add_permission_request("w1", rid, req, "", None, "hook")
+                digests[rid] = permissions.request_digest(req, None)
+                if rid != "ask-0":    # ask-0's hold is gone (a daemon restart): no card can answer it
+                    live.register("w1", rid, digests[rid], "nonce", 200.0)
+                if rid == "ask-1":
+                    # The supervisor note names the live hold's card (ask-2 comes later).
+                    told = []
+                    monkeypatch.setattr(agents, "send_message", lambda db, to, body, **k: told.append(body))
+                    monkeypatch.setattr(agents, "is_alive", lambda *a, **k: True)
+                    screen[0] = PERMISSION_PANE
+                    # Run outside the daemon: lookup goes through the route with r1's session credentials.
+                    local = holds.Holds(clock=lambda: 100.0)
+                    caller = ["elsewhere" if case == "sidebar_sweep" else "r1"]
+                    if case == "other_local_hold":
+                        local.register("w1", "unrelated", "digest", "nonce", 200.0)
+                        # A newer request nobody can answer: only the daemon's word picks ask-1.
+                        db.add_permission_request("w1", "ask-gone", req, "", None, "hook")
+                    monkeypatch.setattr(holds, "HOLDS", local)
+                    monkeypatch.setattr(holds, "post", lambda path, body, timeout: _daemon_post(
+                        monkeypatch, holds, live, path, body, agent=caller[0]))
+                    if case in ("other_local_hold", "sidebar_sweep"):   # a sidebar sweeps every session, as none's agent
+                        cull.note_stuck(db, time.time(), {})
+                    else:
+                        permission_routing.tell_waiting_on_person(
+                            db, "w1", permissions.Request.from_dict(json.loads(req)).summary(), request_id=rid)
+                    [ref] = re.findall(r'ref="([^"]+)"', told[0])
+                    assert ref == "permission:w1:ask-1"
+                    caller[0] = "r1"
+                    # The daemon answers only about the ids a caller names: it lists no others.
+                    assert holds.live_requests("w1", ["made-up"]) == []
+                    # And only to an agent of w1's own session: another session's learns nothing.
+                    assert _daemon_post(monkeypatch, holds, live, holds.LIVE_PATH,
+                                        {"agent_id": "w1", "request_ids": ["ask-1"]}, agent="elsewhere")[0] == 403
+                    monkeypatch.setattr(holds, "HOLDS", live)
+                    screen[0] = ""
+        elif card == "pane_permission":
+            told = []
+            monkeypatch.setattr(agents, "send_message", lambda db, to, body, **k: told.append(body))
+            monkeypatch.setattr(permission_routing, "supervisor_for", lambda *a: None)
+            assert worker_prompts.route(db, db.get_agent("w1")) == "person"
+            [ref] = re.findall(r'ref="([^"]+)"', told[0])
+            prompt = worker_prompts.current(db, db.get_agent("w1"), screen[0])
+            assert prompt and prompt.kind == "permission"
+            pane_request = prompt.request_id
+        else:
+            # The worker's menu is its supervisor's first: brindle tells the supervisor, the person sees nothing yet.
+            told = []
+            monkeypatch.setattr(agents, "send_message", lambda db, to, body, **k: told.append(body))
+            monkeypatch.setattr(worker_prompts, "_supervisor", lambda *a: db.get_agent("r1"))
+            monkeypatch.setattr(tmux, "send_keys", lambda *a, **k: None)
+            assert worker_prompts.route(db, db.get_agent("w1")) == "supervisor"
+            [ref] = re.findall(r'ref="([^"]+)"', told[0])   # the ref brindle's note gives the supervisor
+    rows = [{"id": ws.id, "branch": ws.branch, "agents": [{"id": a.id, "status": a.status}
+                                                          for a in db.list_agents(ws.id)]}]
+
+    def shown():
+        return [i for i in inbox.items(db, str(repo), snapshot_rows=rows)
+                if i.kind in ("permission", "question", "waiting", "plan_offer", "visual", "pr_ready")]
+
+    def cards():
+        return sorted((i.kind, i.agent_id, i.permission.request_id if i.permission else None) for i in shown())
+
+    own = {"permission": [("permission", "w1", "ask-1"), ("permission", "w1", "ask-2")],
+           "pane_permission": [("permission", "w1", pane_request)],
+           "worker_menu": [("question", "w1", None)], "worker_prompt": [("waiting", "w1", None)],
+           "plan_offer": [("plan_offer", "r1", None)], "visual": [("visual", "r1", None)],
+           "pr_ready": [("pr_ready", "r1", None)]}[card]
+    question = ("question", "r1", None)
+    asked = "Should I go ahead with this?"
+
+    def ask(with_ref):
+        mcp_server.need_user(asked, ref=with_ref)
+        held = autopilot.held(db.get_autopilot("r1"))
+        if held:
+            autopilot.answered(db, "r1", asked_by="r1")   # each ask below starts from no open question
+        return held
+
+    if case == "dismissed":
+        [item] = shown()
+        db.conn.execute("INSERT INTO inbox_dismissed (key) VALUES (?)", (inbox._dismiss_key(item),))
+        assert not cards()
+        assert ask(ref)
+        return
+    if case in ("quiet", "lookup_failure"):
+        db.set_status("w1", "done")
+        db.update_autopilot("r1", state="running")
+        monkeypatch.setattr(agents, "flush", lambda *a, **k: None)
+        if case == "lookup_failure":
+            with monkeypatch.context() as lookup:
+                lookup.setattr(inbox, "dismissed_keys", Mock(side_effect=OSError("lookup failed")))
+                assert ask(ref)
+        assert not ask(ref)
+        if case == "lookup_failure":
+            with monkeypatch.context() as lookup:
+                lookup.setattr(inbox, "dismissed_keys", Mock(side_effect=OSError("lookup failed")))
+                assert autopilot.on_stop(db, db.get_agent("r1"), {}) is None
+        assert not ask(ref)
+        assert autopilot.on_stop(db, db.get_agent("r1"), {}) is None
+        assert cards() == own
+        if case == "quiet":
+            # A second card handed over and then closed leaves the first one's wait in place.
+            card_open = inbox.card_open
+            with monkeypatch.context() as second:
+                second.setattr(inbox, "card_open", lambda db, root, name, **k: (
+                    inbox.CardState.OPEN if name == "visual:r1:other" else card_open(db, root, name, **k)))
+                assert not ask("visual:r1:other")
+            assert autopilot.on_stop(db, db.get_agent("r1"), {}) is None
+        db.add_agent(Agent("w2", ws.id, "developer", "claude", "r1", "assign", "idle", "@3", None, now))
+        db.add_open_item("w2", "r1", "question", "Which files should I update?", now, now)
+        assert autopilot.on_stop(db, db.get_agent("r1"), {})["decision"] == "block"
+        db.set_status("w2", "done")
+        db.update_autopilot("r1", nudged_time=None)
+        routes_actions.goal_plan_offer(db, {}, {"root": "r1", "accept": False, "offer": offer})
+        assert autopilot.on_stop(db, db.get_agent("r1"), {}) is not None
+        if case == "lookup_failure":
+            db.update_autopilot("r1", nudged_time=None)
+            with monkeypatch.context() as lookup:
+                lookup.setattr(inbox, "dismissed_keys", Mock(side_effect=OSError("lookup failed")))
+                decision = autopilot.on_stop(db, db.get_agent("r1"), {})
+                assert decision is not None and decision["decision"] == "block"
+        return
+    if card == "worker_menu":
+        # Handoff rechecks the pane before changing who can answer the prompt.
+        with monkeypatch.context() as pane:
+            pane.setattr(tmux, "capture", Mock(side_effect=[MENU, tmux.TmuxError("capture failed")]))
+            assert inbox.card_open(db, "r1", ref, handed_by="r1") is inbox.CardState.UNKNOWN
+        # Only its supervisor can: the worker naming its own prompt leaves it where it is.
+        assert inbox.card_open(db, "r1", ref, handed_by="w1") is inbox.CardState.CLOSED
+        assert worker_prompts.with_supervisor(db, db.get_agent("w1"))
+    # The card the person has is the question: nothing is asked, and the card shows (a prompt handed to them).
+    assert not ask(ref)
+    assert cards() == own
+    # A ref naming no card the person has (made up, or a request whose hold is gone) asks as usual.
+    stale = ref.rsplit(":", 1)[0] + (":ask-0" if card == "permission" else ":made-up")
+    assert ask(stale)
+    if card == "visual":
+        # Revised to ask something else: the first decision's ref doesn't name it.
+        mcp_server.publish_visual("Release day", "<p>Release day</p>", "Which day?",
+                                  [mcp_server.VisualOption(id="mon", label="Monday"),
+                                   mcp_server.VisualOption(id="tue", label="Tuesday")], visual_id=ref.split(":")[2])
+        assert ask(ref)
+    if card in ("visual", "pr_ready"):
+        [item] = shown()
+        db.conn.execute("INSERT INTO inbox_dismissed (key) VALUES (?)", (inbox._dismiss_key(item),))
+        assert not cards()
+        assert ask(ref)
+        return
+    if card == "worker_menu":
+        # Another menu replaces it in the same spell of waiting: that ref no longer names the person's card.
+        screen[0] = OTHER_MENU
+        assert ask(ref)
+        screen[0] = MENU
+    if card == "pane_permission":
+        screen[0] = ""
+        assert ask(ref)
+        return
+    if card == "worker_prompt":
+        # The same prompt in a newer spell of waiting is another card: the old ref asks as usual.
+        db.set_status("w1", "processing")
+        db.set_status("w1", "waiting")
+        assert ask(ref)
+        return
+    # Once the person answers the card, its ref names nothing open: a later ask is asked.
+    if card == "permission":
+        with monkeypatch.context() as hook:
+            hook.setattr(live, "outcome", lambda request_id: "consumed")   # the hook took the answer
+            inbox.answer_permission(db, "w1", "ask-1", digests["ask-1"], "allow_once")
+    elif card == "worker_menu":
+        [menu] = [i for i in shown() if i.choices]
+        inbox.choose_answer(db, "w1", menu.request_id, choice="1")
+        db.set_status("w1", "processing")
+    else:
+        routes_actions.goal_plan_offer(db, {}, {"root": "r1", "accept": False, "offer": offer})
+    assert ask(ref)

@@ -778,10 +778,19 @@ def note_stuck(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
             done.append(f"told {a.parent_id} that worker {a.id} is waiting on input")
         elif stage == "hook":
             # Its hook's request is the person's now: its supervisor hears that once, structured.
+            # A live hold the person owns has its Inbox card: the note names it, as the hold's own does.
+            if (held := permission_routing.person_hold(db, a)) is not None:
+                if permission_routing.tell_waiting_on_person(db, a.id, held[1], request_id=held[0]):
+                    done.append(f"told {a.parent_id} that worker {a.id} waits on the person")
+                continue
             prompt = worker_prompts.current(db, a, screen)
             pending = agents.pending_permission(db, a.id)
-            body = (worker_prompts.supervisor_note(db, a, prompt) if prompt else f"[brindle] Worker {a.id} is waiting.") \
+            body = (worker_prompts.supervisor_note(db, a, prompt, screen) if prompt else f"[brindle] Worker {a.id} is waiting.") \
                 + (f"\n\n{pending} Only the user can answer it; tell them exactly what is pending." if pending else "")
+            if request := db.hook_permission_request(a.id):
+                # A sidebar can't ask the daemon whether its card is up (holds.live). need_user checks when called.
+                body += (f' If you call need_user about it, pass ref="{permission_routing.card_ref(a, request["tool_use_id"])}":'
+                         " while its card is in their Inbox, no second one is made.")
             if _send_note(db, a, a.status_since or a.created_at, body):
                 done.append(f"told {a.parent_id} that worker {a.id} waits on the person")
         if stage is not None:

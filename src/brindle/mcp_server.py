@@ -340,7 +340,11 @@ def publish_visual(title: str, html: str | None = None, question: str | None = N
     except ServiceError as e:
         raise ToolError(e.message) from e
     action = "Already published" if v.get("replayed") else "Published"
-    asks = " The person's answer arrives as a message." if v["options"] or v["choices"] else ""
+    asks = ""
+    if v["options"] or v["choices"]:
+        ref = f"visual:{v['root_id']}:{v['id']}:{v['rev']}"     # a revision may ask something else
+        asks = (" The person's answer arrives as a message. If you call need_user about this choice, "
+                f'pass ref="{ref}" to use the existing card.')
     return f"{action} {v['id']} r{v['rev']} (brindle://visual/{v['id']}).{asks}"
 
 
@@ -2721,10 +2725,13 @@ def set_goal(goal: str, milestones: list[_GoalMilestone], detail: str | None = N
         if dropped:
             text += "\n\nDropped: " + ", ".join(dropped)
         from brindle import plans
+        from brindle.service import inbox
 
-        if plans.open_offer_id((plans.holding(db, root_id) or {}).get("offer")):   # not an accepted one: nothing new was asked
+        if offer_id := plans.open_offer_id((plans.holding(db, root_id) or {}).get("offer")):   # not an accepted one: nothing new was asked
             text += ("\n\nThis goal looks big, so brindle asked the person whether to plan it first. "
-                     "Workers you assign queue until they answer; you'll get a message either way.")
+                     "Workers you assign queue until they answer; you'll get a message either way. "
+                     "They already have its card in the Inbox: don't ask them again. If you call need_user "
+                     f"about it, pass ref=\"{inbox.offer_ref(root_id, offer_id)}\" so no second card is made.")
         repo_root = found[1].repo_root
         default = load_repo_config(repo_root).default_agent
         stored = {m.title: m.profile for m in db.milestones(root_id)}
@@ -3036,7 +3043,7 @@ def wait_on(pid: int | None = None, until: float | None = None, note: str = "",
 
 @mcp.tool()
 def need_user(question: str = "", answered: bool = False, answer: str = "", choice: bool = False,
-              why_ask_again: str = "") -> str:
+              why_ask_again: str = "", ref: str = "") -> str:
     """Autopilot: a step is blocked on something only the user can resolve (a
     decision, a denied action, an external job stuck on them). Ask them the
     question right after calling this, then keep working on whatever doesn't
@@ -3067,18 +3074,38 @@ def need_user(question: str = "", answered: bool = False, answer: str = "", choi
     Call again with answered=true once they've answered. answer: what they
     chose and why, in their words, for when they didn't type it into this chat
     or the Inbox (a menu in your own CLI). brindle didn't see who gave that
-    one, so it is never reused, and earlier answers like it aren't either."""
+    one, so it is never reused, and earlier answers like it aren't either.
+
+    ref: use the reference from a brindle message or tool response when
+    your question is the decision on that Inbox card. For PR approval in
+    your session, use pr_ready:<branch> with your session's branch name.
+    While the card is open, that card is where the person makes the decision.
+    A question about anything else is asked without ref. With answered=true,
+    ref is the question_ref of the one that was answered."""
     db = DB()
     found = _session(db)
     if isinstance(found, str):
         return found
     asker = os.environ.get("BRINDLE_AGENT_ID") or found[0]
     if answered:
-        if not autopilot.answered(db, found[0], asked_by=asker, answer=answer):
+        named = ref.removeprefix(f"{found[0]}:")
+        if ref and (named == ref or not named):
+            return "That ref isn't a question of this session, so nothing changed."
+        if not autopilot.answered(db, found[0], asked_by=asker, answer=answer, occurrence=named or None):
             if autopilot.inbox_question(db, found[0], asked_only=True) is None:
                 return "There is no open question to acknowledge."
+            if named and named != autopilot.inbox_question(db, found[0], asked_only=True)[0]:
+                return "That question is no longer the open one, so nothing changed."
             return "The current question belongs to another agent. Ask them to confirm the answer."
         return "Noted: the question is answered and autopilot drives again."
+    if ref and autopilot.wait_for_card(db, found[0], ref, asker):
+        if ref.startswith("pr_ready:"):
+            autopilot.tell_when_pr_opens(db, found[0], ref.removeprefix("pr_ready:"), asker)
+            if question.strip():
+                autopilot.bind_question_card(db, found[0], question, asker, ref)
+        return ("Not asked: the person already has that card in their Inbox, so no second card was made. "
+                "Keep working on what doesn't depend on it. If you need to ask them something else, "
+                "call need_user again without ref.")
     if not question.strip():
         return "Give the question you need the user to answer, or answered=true once they have."
     # The asker's own repo, which for a worker in an attached one isn't the session's.
@@ -3100,15 +3127,22 @@ def need_user(question: str = "", answered: bool = False, answer: str = "", choi
                         "and why_ask_again. It authorizes nothing destructive, outward-facing or security-related: "
                         "ask for that without choice=true.")
             memory["note"] = f"You answered this before:\n{earlier}\nWhy that doesn't settle it now: {why}"
-    ref = autopilot.need_user(db, found[0], question, ask=True, asked_by=asker, memory=memory)
-    if ref is None:
+    from brindle.daemon import session_review
+
+    with db.tx():       # with the question: a PR that opens meanwhile is seen here or told to the asker
+        # The PR's card may come later. While one is open, the next card is another PR's.
+        if ref == f"pr_ready:{found[1].branch}" and not session_review._has_open_session_pr(db, found[0], found[1].branch):
+            memory["card_ref"] = ref
+            autopilot.tell_when_pr_opens(db, found[0], found[1].branch, asker)
+        asked = autopilot.need_user(db, found[0], question, ask=True, asked_by=asker, memory=memory)
+    if asked is None:
         if active := autopilot.repeated_inbox_question(db, found[0], question):
-            ref, owner = active
+            asked, owner = active
             if owner != asker and asker != found[0]:
                 return f"Agent {owner} already has this question open and will receive the Inbox answer. Coordinate with them."
-            return f"This question is already open. Use question_ref={ref!r} to present that decision in a choice visual."
+            return f"This question is already open. Use question_ref={asked!r} to present that decision in a choice visual."
         return "No new question was posted. Check the session's current question and prior decisions before proceeding."
-    recorded = f" To present this same decision in a choice visual, pass question_ref={ref!r}."
+    recorded = f" To present this same decision in a choice visual, pass question_ref={asked!r}."
     return ("Noted. Ask the user now, then keep working on what doesn't depend on it; "
             "call need_user(answered=true) once they answer." + recorded)
 
