@@ -684,6 +684,37 @@ def test_a_first_share_makes_nothing_when_its_draft_is_approved_after_validation
     assert not library.docs and shared_docs.link(db, pid) is None
 
 
+@pytest.mark.variant("the draft that lands as the share starts is checked, and the version it uploads is not")
+def test_a_share_checks_the_version_it_uploads_when_a_draft_lands_meanwhile(db, session, library, monkeypatch):
+    pid = new_plan(db, "v_00000000000a", "Too short")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    p = plan_docs._plan(db, pid)
+    revise(db, pid, 2, "Complete")
+
+    def require(db, plan_id, when, sections, *args):
+        if sections[0]["markdown"] != "Complete":
+            raise ServiceError("template", "A section is missing.", 422)
+
+    monkeypatch.setattr(shared_docs.doc_templates, "require", require)
+    with pytest.raises(ServiceError) as refused:
+        shared_docs.ensure_doc(db, p, "t_1", None, client=None, store=None, now=NOW)
+    assert refused.value.code == "template" and not library.docs
+
+
+@pytest.mark.variant("the number was asked for on text the share had already sent, so the Library never heard it")
+def test_a_number_asked_for_while_shared_is_still_owed_after_the_share_is_dropped(db, session, library):
+    pid = new_plan(db, "v_00000000000a", "First")
+    shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW)
+    [doc] = library.docs.values()
+    plans._record_ask(db, pid, 1, None, "person", NOW)      # as an ask with no live draft leaves it
+    with db.tx() as c:
+        shared_docs.drop_share(c, c.execute("SELECT * FROM plan_shares WHERE plan_id=?", (pid,)).fetchone())
+        c.execute("DELETE FROM plan_unshares")
+    assert doc["versions"] == [None]
+    assert shared_docs.save_owed(db, now=NOW + 1) == 1
+    assert doc["active"] == [1]
+
+
 @pytest.mark.parametrize("saved_first", [
     pytest.param(False, marks=pytest.mark.variant("the create itself drops the number")),
     pytest.param(True, marks=pytest.mark.variant("earlier private saves hold the text of each version")),

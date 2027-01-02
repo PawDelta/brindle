@@ -1583,7 +1583,7 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
     checked = None if (pending or {}).get("doc_id") else _save_target(db, p["id"])
     target = None if checked is None else checked[0]
     cur = plan_docs.revision(db, p["id"], target)
-    if target is not None and target != p["rev"]:
+    if cur["sections"] != sections:      # whatever landed since ``p`` was read
         doc_templates.require(db, p["id"], doc_templates.SHARE, cur["sections"], team,
                               folder if isinstance(folder, dict) else destination)
     content = _content(cur)          # a plan the API would refuse takes no claim
@@ -3395,7 +3395,11 @@ def drop_share(c, row) -> None:
         c.execute("UPDATE plan_library_saves SET local_rev=(SELECT local_rev FROM plan_shares WHERE plan_id=?1),"
                   " remote_rev=(SELECT remote_rev FROM plan_shares WHERE plan_id=?1),"
                   " local_version=COALESCE((SELECT MAX(v.version) FROM plan_versions v WHERE v.plan_id=?1 AND v.rev="
-                  " (SELECT local_rev FROM plan_shares WHERE plan_id=?1)), local_version),"
+                  " (SELECT local_rev FROM plan_shares WHERE plan_id=?1)"
+                  # Only one the Library was given: a number asked for on text it already had is still owed.
+                  " AND (v.library_rev IS NOT NULL OR EXISTS (SELECT 1 FROM plan_share_revs m JOIN plan_shares s"
+                  " ON s.plan_id=m.plan_id AND s.doc_id=m.doc_id WHERE m.plan_id=v.plan_id AND m.local_rev=v.rev"
+                  " AND m.version=v.version))), local_version),"
                   " accepted_version=NULLIF(MAX(COALESCE(accepted_version, 0), ?2), 0)"
                   " WHERE plan_id=?1", (row["plan_id"], _delivered_number(c, row)))
     c.execute("DELETE FROM plan_share_threads WHERE plan_id=?", (row["plan_id"],))
