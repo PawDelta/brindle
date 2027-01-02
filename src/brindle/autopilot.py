@@ -65,6 +65,7 @@ GOALS_FILE = "goals.md"
 GOALS_DIR = "goals"          # .brindle/goals/<session id>.md: each session's own goal
 MAX_NUDGES = 3
 NUDGE_BACKOFF = 900.0        # seconds before the same reminder is repeated when nothing has changed
+CARD_CONFIRM_SECONDS = 300.0       # how long a question stays hidden once its PR opened, for its asker to confirm
 QUESTION_REMINDER_DELAY = 3600.0   # seconds before one reminder of an open need_user question
 QUESTION_REMINDER_HEAD = "[brindle autopilot] The question for the user is still open"
 NUDGE_HEAD = "[brindle autopilot] The goal isn't reached yet, and no workers are running."
@@ -2039,7 +2040,9 @@ def resolve_profile(db: DB, caller_id: str, repo_root: str, requested: str | Non
 
 # agent_marks: [occurrence, scope, memory] of the open question; ``memory`` (need_user's) is
 # {"asked_in": the repo_key of the asker's repo, which its answer is kept for (None: it couldn't be
-# told), "choice": whether that may be reused, "note": why it is asked again}.
+# told), "choice": whether that may be reused, "note": why it is asked again,
+# "card_ref": the PR approval that can take over a fallback question, as pr_ready:<branch>,
+# "card_opened_at": when that PR opened, for the asker to confirm it is the answer}.
 _ACTIVE_QUESTION = "inbox-active-question"
 # agent_marks: the question a chat message released, with the person's words since ("complete":
 # whether they include the whole answer) and whose session it was ("owner").
@@ -2123,6 +2126,11 @@ def asked_again(db: DB, root_id: str, occurrence: str) -> str | None:
     return _question_memory(db, root_id, occurrence).get("note")
 
 
+def question_card_ref(db: DB, root_id: str, occurrence: str) -> str | None:
+    """The Inbox card named when this fallback question was asked."""
+    return _question_memory(db, root_id, occurrence).get("card_ref")
+
+
 def _answer_airgap(db: DB, memory: dict) -> bool:
     """Keep the asker's air gap if it held at the question or any part of the reply."""
     from brindle import answer_reuse
@@ -2161,6 +2169,23 @@ def repeated_inbox_question(db: DB, root_id: str, question: str) -> tuple[str, s
     return None
 
 
+def bind_question_card(db: DB, root_id: str, question: str, asker: str, ref: str) -> None:
+    """Attach an open PR card to the asker's existing question without replacing it."""
+    from brindle.service.inbox import question_was_dismissed
+
+    with db.tx() as c:
+        current = repeated_inbox_question(db, root_id, question)
+        if current is None or current[1] != asker:
+            return
+        occurrence, scope = _active_question(db, root_id)
+        agent = db.get_agent(root_id)
+        if agent and not question_was_dismissed(db, agent, occurrence):
+            kept = _question_memory(db, root_id, occurrence)
+            if kept.get("card_ref") != ref:
+                DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([occurrence, scope, {**kept, "card_ref": ref}]))
+                bus.publish(db, "inbox.changed")    # the card shown already stands in for it
+
+
 def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_by: str | None = None,
               memory: dict | None = None) -> str | None:
     """Block autopilot on ``question``. brindle's own blocks (credentials,
@@ -2182,10 +2207,18 @@ def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_b
                 if agent and not question_was_dismissed(db, agent, previous[0]):
                     if active == (previous[0], scope):
                         kept = _question_memory(db, root_id, previous[0])
+                        updated = kept.copy()
+                        if ((ref := (memory or {}).get("card_ref"))
+                                and (previous[1] or root_id) == (asked_by or root_id)):
+                            updated["card_ref"] = ref
+                        if (previous[1] or root_id) == (asked_by or root_id) and updated.pop("card_opened_at", None):
+                            bus.publish(db, "inbox.changed")        # the open PR didn't answer it: shown again
                         if kept.get("choice") and not (memory or {}).get("choice"):
                             # Asked again as possible leave for an action: its answer is no longer reusable.
+                            updated["choice"] = False
+                        if updated != kept:
                             DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION,
-                                           json.dumps([previous[0], scope, {**kept, "choice": False}]))
+                                           json.dumps([previous[0], scope, updated]))
                         return None
                     if active is None:
                         DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([previous[0], scope, memory or {}]))
@@ -2329,6 +2362,155 @@ def wait_ended(db: DB, ap: object, now: float | None = None) -> str | None:
     return message if db.finish_agent_wait(agent_id, w.since, now, message) else None
 
 
+_CARD_WAIT = "autopilot-card-wait"
+
+
+def wait_for_card(db: DB, root_id: str, ref: str, asker: str) -> bool:
+    """Hold Stop nudges while the Inbox card itself is the person's question.
+    A prompt still with its worker's supervisor becomes theirs if that is who asks."""
+    from brindle.service import inbox
+
+    if inbox.card_open(db, root_id, ref, handed_by=asker) is not inbox.CardState.OPEN:
+        return False
+    with db.tx() as c:
+        if ref not in (refs := _card_waits(db, root_id)):
+            DB.set_mark_tx(c, root_id, _CARD_WAIT, json.dumps([*refs, ref]))
+    return True
+
+
+def _card_waits(db: DB, root_id: str) -> list[str]:
+    """The refs of the cards the session waits on: it can hand over several decisions."""
+    return json.loads(db.mark(root_id, _CARD_WAIT) or "[]")
+
+
+def _waiting_for_card(db: DB, root_id: str) -> bool:
+    from brindle.service import inbox
+
+    # A transient lookup failure must not erase the session's wait.
+    closed = {ref for ref in _card_waits(db, root_id)
+              if inbox.card_open(db, root_id, ref) is inbox.CardState.CLOSED}
+    if not closed:
+        return bool(_card_waits(db, root_id))
+    with db.tx() as c:      # only those: another card may have been handed over meanwhile
+        left = [ref for ref in _card_waits(db, root_id) if ref not in closed]
+        DB.set_mark_tx(c, root_id, _CARD_WAIT, json.dumps(left) if left else None)
+    return bool(left)
+
+
+def _asked_on_card(db: DB, root_id: str) -> bool:
+    """Whether an Inbox card stands in for the session's open question (or may: unknown)."""
+    from brindle.service import inbox
+
+    question = inbox_question(db, root_id, asked_only=True)
+    if not question:
+        return False
+    ref = question_card_ref(db, root_id, question[0])
+    return (confirming_pr(db, root_id, question[0])
+            or bool(ref) and inbox.card_open(db, root_id, ref) is not inbox.CardState.CLOSED)
+
+
+def confirming_pr(db: DB, root_id: str, occurrence: str) -> bool:
+    """Whether the question's PR just opened and its asker is still to say if that
+    answers it. Unconfirmed, the question is back in the Inbox after CARD_CONFIRM_SECONDS."""
+    opened = _question_memory(db, root_id, occurrence).get("card_opened_at")
+    return opened is not None and 0 <= time.time() - opened < CARD_CONFIRM_SECONDS
+
+
+def return_unconfirmed_questions(db: DB) -> None:
+    """Every sweep: put back the questions whose asker never said the opened PR
+    answers them, and say so: the app re-reads its Inbox only on an event."""
+    for row in db.conn.execute("SELECT agent_id, value FROM agent_marks WHERE kind = ? AND value LIKE '%card_opened_at%'",
+                               (_ACTIVE_QUESTION,)).fetchall():
+        occurrence, scope, memory = json.loads(row["value"])
+        if "card_opened_at" not in memory or confirming_pr(db, row["agent_id"], occurrence):
+            continue
+        del memory["card_opened_at"]
+        with db.tx() as c:
+            back = c.execute("UPDATE agent_marks SET value = ? WHERE agent_id = ? AND kind = ? AND value = ?",
+                             (json.dumps([occurrence, scope, memory]), row["agent_id"], _ACTIVE_QUESTION, row["value"])).rowcount
+        if back:
+            bus.publish(db, "inbox.changed")
+
+
+# agent_marks: who to tell about a branch's next PR (need_user's pr_ready refs), as [agent, branch, when it
+# asked, the PR's URL once it is open].
+_PR_ASKERS = "pr-askers"
+
+
+def _pr_askers(db: DB, root_id: str) -> list[list]:
+    return json.loads(db.mark(root_id, _PR_ASKERS) or "[]")
+
+
+def _keep_pr_askers(db: DB, root_id: str, askers: list[list]) -> None:
+    DB.set_mark_tx(db.conn, root_id, _PR_ASKERS, json.dumps(askers) if askers else None)
+
+
+def tell_when_pr_opens(db: DB, root_id: str, branch: str, asker: str) -> None:
+    with (nullcontext() if db.conn.in_transaction else db.tx()):
+        askers = _pr_askers(db, root_id)
+        if not any(a == asker and b == branch and url is None for a, b, _, url in askers):
+            _keep_pr_askers(db, root_id, [*askers, [asker, branch, time.time(), None]])
+
+
+def tell_pr_askers(db: DB, root_id: str | None = None) -> None:
+    """Tell those waiting on a branch's PR that it is open. Read from the recorded PRs (``session_prs``),
+    as one opens and every sweep, so neither the path that opened it nor a restart can lose it."""
+    for (root,) in db.conn.execute("SELECT agent_id FROM agent_marks WHERE kind = ? AND agent_id = COALESCE(?, agent_id)",
+                                   (_PR_ASKERS, root_id)).fetchall():
+        with (nullcontext() if db.conn.in_transaction else db.tx()):
+            prs = {r["branch"]: r for r in db.conn.execute(
+                "SELECT branch, url, opened_at, merged_at FROM session_prs WHERE root_id = ? AND url IS NOT NULL", (root,))}
+            askers = _pr_askers(db, root)
+            # The URL is kept first: an asker that is paused may come back to another PR on the branch.
+            for entry in askers:
+                _, branch, since, url = entry
+                if url is None and (pr := prs.get(branch)) and (pr["merged_at"] is None or pr["opened_at"] >= since):
+                    entry[3] = pr["url"]
+            _keep_pr_askers(db, root, askers)
+        for entry in askers:
+            if entry[3]:
+                _tell_pr_asker(db, root, entry)
+
+
+def _tell_pr_asker(db: DB, root_id: str, entry: list) -> None:
+    """Only the asker knows whether an open PR answers them (they may have asked about merging),
+    so a question they posted stays open, out of the Inbox for a while (confirming_pr)."""
+    from brindle import agents, tmux
+
+    asker, branch, _, url = entry
+
+    def asked() -> str | None:
+        question = inbox_question(db, root_id, asked_only=True)
+        if (question and (question[1] or root_id) == asker
+                and question_card_ref(db, root_id, question[0]) == f"pr_ready:{branch}"):
+            return question[0]
+        return None
+
+    occurrence = asked()
+
+    def claim() -> bool:
+        askers = _pr_askers(db, root_id)
+        if entry not in askers:
+            return False
+        _keep_pr_askers(db, root_id, [e for e in askers if e != entry])
+        if occurrence and asked() == occurrence:
+            memory = {k: v for k, v in _question_memory(db, root_id, occurrence).items() if k != "card_ref"}
+            DB.set_mark_tx(db.conn, root_id, _ACTIVE_QUESTION, json.dumps(
+                [*_active_question(db, root_id), {**memory, "card_opened_at": time.time()}]))
+            bus.publish(db, "inbox.changed")
+        return True
+
+    said = f"[brindle] The PR you named in need_user was opened: {url}. That isn't the person's approval of anything else. "
+    said += (f"If it answers your open question, call need_user(answered=true, ref='{root_id}:{occurrence}'). If not (you "
+             "asked about merging it, say), call need_user again with the same question and no ref, which shows it to them again."
+             if occurrence else "Carry on with what waited for it. If you asked about something else (merging it, say), "
+             "call need_user again without ref.")
+    try:
+        agents.send_system_message_once(db, asker, said, claim)
+    except (agents.AgentError, tmux.TmuxError, OSError):    # paused, say: kept for a later sweep
+        log.info("brindle: couldn't tell %s that its PR is open", asker)
+
+
 def held(ap: Autopilot) -> bool:
     """Autopilot waits on the supervisor's open question, and nothing has
     blocked it since (that would have replaced the note)."""
@@ -2342,9 +2524,11 @@ def _release_answered_question(db: DB, root_id: str, *, dismissed: bool = False)
     bus.publish_agent(db, "autopilot.answered", root_id, dismissed=dismissed)
 
 
-def answered(db: DB, root_id: str, *, asked_by: str | None = None, answer: str = "") -> bool:
+def answered(db: DB, root_id: str, *, asked_by: str | None = None, answer: str = "",
+             occurrence: str | None = None) -> bool:
     """The agent says its question is answered. The answer kept is the person's
-    own words when they replied in chat, else ``answer``, the agent's report of it."""
+    own words when they replied in chat, else ``answer``, the agent's report of it.
+    ``occurrence``: only that question, not one asked since."""
     from brindle import signin_pause
 
     with (nullcontext() if db.conn.in_transaction else db.tx()):
@@ -2352,6 +2536,8 @@ def answered(db: DB, root_id: str, *, asked_by: str | None = None, answer: str =
         replied = None if question else _replied_question(db, root_id)
         owner = (question[1] or root_id) if question else replied["asked_by"] if replied else None
         if asked_by not in (None, root_id, owner):
+            return False
+        if occurrence and occurrence != (question[0] if question else replied["occurrence"] if replied else None):
             return False
         if question:
             # Only the agent's report: brindle saw nobody give it, and the question this call
@@ -2473,6 +2659,7 @@ def user_spoke(db: DB, agent: Agent, words: str | None = None, *, complete: bool
     if agent.parent_id is None:
         session_sync.on_session_use(db, agent.id)
     with (nullcontext() if db.conn.in_transaction else db.tx()):
+        DB.set_mark_tx(db.conn, agent.id, _CARD_WAIT, None)     # like the question: a typed answer leaves its card open
         ap = db.get_autopilot(agent.id)
         if ap and ap.state in ("blocked", "stalled"):
             if held(ap):
@@ -4761,7 +4948,8 @@ def on_stop(db: DB, agent: Agent, payload: dict) -> dict | None:
         start = ap.nudged_time or ap.created_at
         if (start is not None and start > 0
                 and now - start >= QUESTION_REMINDER_DELAY
-                and not db.outstanding(agent.id, QUESTION_REMINDER_HEAD)):
+                and not db.outstanding(agent.id, QUESTION_REMINDER_HEAD)
+                and not _asked_on_card(db, agent.id)):
             db.update_autopilot(agent.id, nudged_time=-now)
             reason = (f"{QUESTION_REMINDER_HEAD}: {ap.question}. "
                       "When they have answered, call need_user(answered=true).")
@@ -4778,6 +4966,11 @@ def on_stop(db: DB, agent: Agent, payload: dict) -> dict | None:
     if ms and all(m.status == "passed" for m in ms) and audit_due(ap, cfg, _commit(ws, tracked_only=True)) is None:
         db.update_autopilot(agent.id, state="done")
         return None
+
+    if _waiting_for_card(db, agent.id):
+        # Nothing starts beside an offer to plan first: assigned work queues behind it.
+        planning = any(ref.startswith("plan_offer:") for ref in _card_waits(db, agent.id))
+        return None if planning else _work_beside_question(db, agent, ap)
 
     if ap.external_wait:
         try:
@@ -4830,7 +5023,7 @@ def _work_beside_question(db: DB, agent: Agent, ap: Autopilot) -> dict | None:
     is still open and nothing running will wake it. Which milestone the question
     is about is the supervisor's to say. Once only: a reminder at every stop of a
     waiting chat never ended (#209)."""
-    asked = db.mark(agent.id, _ACTIVE_QUESTION) or ap.question
+    asked = db.mark(agent.id, _ACTIVE_QUESTION) or ap.question or db.mark(agent.id, _CARD_WAIT)
     if (db.mark(agent.id, QUESTION_NUDGED) == asked or ap.external_wait or checking(ap)
             or all(m.status == "passed" for m in db.milestones(agent.id))):
         return None

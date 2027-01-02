@@ -22,6 +22,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from enum import Enum
 from pathlib import Path
 
 from brindle import (agents, autopilot, bus, git, identity_lock, inbox_github, inbox_related, inbox_team, jobs,
@@ -220,7 +221,8 @@ def _sign_in(provider: str) -> InboxActionDTO | None:
     return InboxActionDTO(method="POST", path=f"/v1/providers/{provider}/login") if provider in CLI_NAMES else None
 
 
-def _opened_pr(db: DB, root_id: str, branch: str, path: str, base: str | None = None) -> tuple[str, dict | None]:
+def _opened_pr(db: DB, root_id: str, branch: str, path: str, base: str | None = None, *,
+               strict: bool = False) -> tuple[str, dict | None]:
     """HEAD and the open PR (``{number, title, url}``), preferring the one
     brindle recorded for this branch."""
     from brindle.daemon import session_review
@@ -228,8 +230,10 @@ def _opened_pr(db: DB, root_id: str, branch: str, path: str, base: str | None = 
     try:
         head = git.head(path)       # from the git files: every Inbox read asks, for every session
         opened = (session_review.open_pr_for_head(db, head, path, root_id)
-                  if session_review.head_has_session_work(path, base, head) else None)
+                  if session_review.head_has_session_work(path, base, head) else None)     # yes when git can't say: the card shows then
     except (git.GitError, OSError):
+        if strict:
+            raise
         head, opened = "", None  # An unavailable checkout must not break the rest of the inbox.
     head_missed = opened == {} or session_review.head_pr_known_none(head, path)
     url = session_review.recorded_open_pr_url(db, root_id, branch, head_missed=head_missed)
@@ -319,7 +323,8 @@ def _legacy_pr_dismissed(marker: str | None, item: InboxItemDTO, generation: int
     return old[2] == item.url if item.url else not str(old[2]).startswith(("https://", "http://"))
 
 
-def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict) -> list[InboxItemDTO]:
+def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict, *,
+              strict: bool = False) -> list[InboxItemDTO]:
     """The session's PR as brindle prepared it (routes_actions.prepare_pr),
     until the person opens it: ready for their approval, or its checks failed.
     An open PR already holding the session's HEAD (a supervisor's own
@@ -327,7 +332,7 @@ def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict) ->
     Nothing while its PR has merged, until the branch has commits for its next."""
     from brindle.daemon import session_review
 
-    head, opened = _opened_pr(db, root_id, branch, home.path, home.base_branch)
+    head, opened = _opened_pr(db, root_id, branch, home.path, home.base_branch, strict=strict)
     declined = db.conn.execute("SELECT sha FROM session_pr_declined WHERE root_id = ? AND branch = ?",
                                (root_id, branch)).fetchone()
     problem = _pr_problem(db, root_id, branch, opened)
@@ -369,6 +374,8 @@ def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict) ->
                         db, home, prior["pushed_sha"], prior["forge_head_sha"], prior["local_head_sha"]):
                     return []
             except git.GitError:
+                if strict:
+                    raise
                 return []  # Leave this preparation out until its checkout can be read.
         prep_sha, checks = prep["sha"], prep["state"]
         source = json.dumps([root_id, branch, prior["opened_at"] if prior else None, "prep"])
@@ -508,6 +515,112 @@ def _is_dismissed(item: InboxItemDTO, hidden: set[str]) -> bool:
 
 def _requires_consent(item: InboxItemDTO) -> bool:
     return item.preflight is not None and item.preflight.kind == "consent"
+
+
+def _visible_item(item: InboxItemDTO, hidden: set[str]) -> bool:
+    return _requires_consent(item) or not _is_dismissed(item, hidden)
+
+
+CARD_KINDS = ("permission", "prompt", "plan_offer", "visual", "pr_ready")
+
+
+class CardState(Enum):
+    OPEN = "open"
+    CLOSED = "closed"
+    UNKNOWN = "unknown"
+
+    def __bool__(self) -> bool:
+        """Existing callers only act on confirmed open cards."""
+        return self is CardState.OPEN
+
+
+def offer_ref(root_id: str, offer_id: str) -> str:
+    """need_user's ``ref`` for a session's offer to plan first (``card_open``)."""
+    return f"plan_offer:{root_id}:{offer_id}"
+
+
+def card_open(db: DB, root_id: str, ref: str, *, handed_by: str | None = None) -> CardState:
+    """Check that the named card is still available in this session's Inbox. A PR's is
+    named by its branch (pr_ready:<branch>): whichever commit it is prepared at, it is one decision.
+    ``handed_by``: the agent leaving the decision to the person. A worker's prompt still with
+    its supervisor becomes the person's only by that supervisor's word."""
+    from brindle.daemon import holds
+
+    kind, _, target = ref.partition(":")
+    owner, _, token = (root_id, "", target) if kind == "pr_ready" else target.partition(":")
+    if kind not in CARD_KINDS or not owner or not token:
+        return CardState.CLOSED
+    try:
+        agent = db.get_agent(owner)
+        if (agent is None or view.past_worker(agent) or identity_lock.locked_by(owner)
+                or autopilot.root_of(db, owner) != root_id):
+            return CardState.CLOSED
+        hidden = dismissed_keys(db)
+        if kind in ("plan_offer", "visual", "pr_ready"):
+            if owner != root_id:
+                return CardState.CLOSED
+            if kind == "plan_offer":
+                candidates = (item for item in _plan_offer_items(db, None, root_id=owner) if item.request_id == token)
+            elif kind == "visual":
+                visual_items, _ = _visual_items(db, None, set())
+                candidates = (item for item in visual_items if item.root_id == owner and f"{item.visual_id}:{item.visual_rev}" == token
+                              and item.visual_kind == "visual" and item.visual_has_choice)
+            else:
+                home = db.get_workspace(agent.workspace_id)
+                if home is None or home.branch != token:
+                    return CardState.CLOSED
+                link = {"agent_id": owner, "workspace_id": agent.workspace_id, "root_id": root_id}
+                pr_items = _pr_items(db, root_id, home.branch, home, link, strict=True)
+                candidates = (item for item in pr_items if item.kind == "pr_ready")
+            # PR production can migrate old dismissal keys.
+            if kind == "pr_ready":
+                hidden = dismissed_keys(db)
+            return CardState.OPEN if any(_visible_item(item, hidden) for item in candidates) else CardState.CLOSED
+        if _closed(agent):
+            return CardState.CLOSED
+        rows = [r for r in db.permission_requests_of(owner) if r["channel"] in ("hook", "supervisor")]
+        if kind == "permission":
+            for row in rows:
+                if row["tool_use_id"] != token:
+                    continue
+                digest = permissions.request_digest(row["request"], row["suggestions"])
+                live = holds.live_request_ids(owner, [token], rows={token: [digest, row["channel"]]})
+                if live is None:
+                    return CardState.UNKNOWN
+                if token in live:
+                    item = InboxItemDTO(kind="permission", reason="asks permission", agent_id=owner,
+                                        permission=PermissionDTO(via="hook", request_id=token))
+                    return CardState.OPEN if _visible_item(item, hidden) else CardState.CLOSED
+        if agent.status != "waiting" or not agent.tmux_window:
+            return CardState.CLOSED
+        live = holds.live_request_ids(owner, [r["tool_use_id"] for r in rows])
+        if live is None:
+            return CardState.UNKNOWN
+        if live:
+            return CardState.CLOSED
+        screen = tmux.capture(agent.tmux_window, lines=60, server=agents.server_of(agent))
+        if kind == "prompt":
+            prompt = worker_prompts.current(db, agent, screen)
+            if prompt is None or worker_prompts.card_token(agent, prompt, screen) != token:
+                return CardState.CLOSED
+            if worker_prompts.with_supervisor(db, agent) and (
+                    handed_by is None or handed_by != agent.parent_id or not worker_prompts.escalate(db, agent, prompt.request_id, strict_capture=True)):
+                return CardState.CLOSED
+        link = {"agent_id": owner, "workspace_id": agent.workspace_id, "root_id": root_id}
+        a = {"id": owner, "status": agent.status, "waiting_on": db.get_agent_wait(owner)}
+        for item in _agent_attention_items(db, agent, a, {}, link, {}, {},
+                                           reconcile_requests=False, screen=screen):
+            if not _visible_item(item, hidden):
+                continue
+            if kind == "permission" and item.permission and item.permission.request_id == token:
+                return CardState.OPEN
+            if kind == "prompt" and (item.kind == "waiting" or (
+                    item.kind == "question" and (item.request_id or "").split(":", 1)[0] == token)):
+                return CardState.OPEN
+    except Exception:  # noqa: BLE001 - an interrupted check is inconclusive
+        log.info("brindle: couldn't tell whether card %s is open", ref, exc_info=True)
+        return CardState.UNKNOWN
+    return CardState.CLOSED
 
 
 def question_was_dismissed(db: DB, agent: Agent, occurrence: str) -> bool:
@@ -672,6 +785,61 @@ def dismiss_item(db: DB, value: dict) -> dict:
     return {"dismissed": True}
 
 
+def _agent_attention_items(db: DB, row: Agent, a: dict, ws: dict, link: dict,
+                           menu_bindings: dict[tuple[str, str], tuple[str, str]],
+                           pane_questions: dict[str, worker_prompts.Prompt], *,
+                           reconcile_requests: bool = True, screen: str | None = None) -> list[InboxItemDTO]:
+    out: list[InboxItemDTO] = []
+    reason = needs_you(a, ws)
+    # A request the hook holds is pending whatever the screen shows meanwhile.
+    pending = (pending_permissions(db, row, pane_questions=pane_questions,
+                                   reconcile_requests=reconcile_requests, screen=screen)
+               if a["status"] == "waiting" or HOLDS.of_agent(row.id) else [])
+    asking = [p for p in pending if _answerable(row, p)]
+    out += [InboxItemDTO(kind="permission", reason="asks permission", detail=p.request.summary() if p.request
+                         else None, permission=p.dto, **link) if p.via != "pane"
+            else InboxItemDTO(kind="permission", reason="asks permission at its own prompt",
+                              detail=f"{worker_prompts.who(db, row)} {p.dto.wording}", permission=p.dto, **link)
+            for p in asking]
+    # A request its supervisor is answering, or brindle is still deciding, isn't the person's yet.
+    if (reason and not asking and a["status"] == "waiting"
+            and (any((h := HOLDS.held(row.id, p.dto.request_id)) is not None and h.answer is not None
+                     for p in pending if p.via == "hook")
+                 or permission_routing.waits_on_supervisor(db, row) or worker_prompts.withheld(db, row)
+                 or agents.hook_deciding_permission(db, row))):
+        reason = None
+    menu = _pane_question(row, screen) if reason and not asking and a["status"] == "waiting" else None
+    if menu:
+        # Claude's question menu: a question card with its choices (choose_answer picks one).
+        token, binding = _menu_request(db, row, link["root_id"], menu)
+        if binding:
+            menu_bindings[row.id, token] = binding
+        out.append(InboxItemDTO(kind="question", reason="has a question", **link, detail=menu.question,
+                                request_id=token,
+                                choices=[InboxChoiceDTO(id=n, label=label) for n, label in menu.choices]))
+    elif reason and not asking:
+        kind = _kind(a, ws, reason)
+        # The live autopilot row below is authoritative for questions, even with a cached snapshot.
+        if kind not in ("question", "merge_failed") and not (
+                kind == "review" and row.merge_failed and not row.pipeline):
+            detail = None
+            if (row.failed_why or "").startswith("review: "):
+                detail = row.failed_why.removeprefix("review: ")
+            elif kind == "waiting":
+                if row.id in pane_questions:
+                    prompt = pane_questions[row.id]
+                    detail = (worker_prompts.sentence(db, row, prompt, width=None) if row.parent_id
+                              else worker_prompts.predicate(prompt, width=None))
+                else:
+                    detail = worker_prompts.described(db, row)
+            out.append(InboxItemDTO(kind=kind, reason=reason, **link,
+                                    title=(ws or {}).get("branch") if kind == "review" else None,
+                                    request_id=str(row.status_since) if kind in ("waiting", "credentials", "failed") else None,
+                                    detail=detail,
+                                    action=_sign_in(row.provider) if kind == "credentials" else None))
+    return out
+
+
 def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
           known_git: view.KnownGit | None = None, *, snapshot_rows: list[dict] | None = None,
           expected_org: str | None = None, expected_sub: str | None = None) -> list[InboxItemDTO]:
@@ -685,6 +853,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     out: list[InboxItemDTO] = provider_updates.inbox_items(db)
     shown: set[str] = set()
     askers: dict[str, str] = {}
+    pr_branches: dict[str, str] = {}
     menu_bindings: dict[tuple[str, str], tuple[str, str]] = {}
     pane_questions: dict[str, worker_prompts.Prompt] = {}
     occurrences = {r["source"]: r["generation"] for r in db.conn.execute("SELECT source, generation FROM inbox_occurrences")}
@@ -703,53 +872,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
             # Decided afresh below (routed, then withheld): the snapshot's word may be older.
             a = {**a, "deciding": False}
             link = {"agent_id": a["id"], "workspace_id": ws["id"], "root_id": autopilot.root_of(db, a["id"])}
-            reason = needs_you(a, ws)
-            # A request the hook holds is pending whatever the screen shows meanwhile.
             drop_orphan_requests(db, row)   # whatever the agent's status: a cancelled call's row
-            pending = (pending_permissions(db, row, pane_questions=pane_questions)
-                       if a["status"] == "waiting" or HOLDS.of_agent(row.id) else [])
-            asking = [p for p in pending if _answerable(row, p)]
-            out += [InboxItemDTO(kind="permission", reason="asks permission", detail=p.request.summary() if p.request
-                                 else None, permission=p.dto, **link) if p.via != "pane"
-                    else InboxItemDTO(kind="permission", reason="asks permission at its own prompt",
-                                      detail=f"{worker_prompts.who(db, row)} {p.dto.wording}", permission=p.dto, **link)
-                    for p in asking]
-            # A request its supervisor is answering, or brindle is still deciding, isn't the person's yet.
-            if (reason and not asking and a["status"] == "waiting"
-                    and (any((h := HOLDS.held(row.id, p.dto.request_id)) is not None and h.answer is not None
-                             for p in pending if p.via == "hook")
-                         or permission_routing.waits_on_supervisor(db, row) or worker_prompts.withheld(db, row)
-                         or agents.hook_deciding_permission(db, row))):
-                reason = None
-            menu = _pane_question(row) if reason and not asking and a["status"] == "waiting" else None
-            if menu:
-                # Claude's question menu: a question card with its choices (choose_answer picks one).
-                token, binding = _menu_request(db, row, link["root_id"], menu)
-                if binding:
-                    menu_bindings[row.id, token] = binding
-                out.append(InboxItemDTO(kind="question", reason="has a question", **link, detail=menu.question,
-                                        request_id=token,
-                                        choices=[InboxChoiceDTO(id=n, label=label) for n, label in menu.choices]))
-            elif reason and not asking:
-                kind = _kind(a, ws, reason)
-                # The live autopilot row below is authoritative for questions, even with a cached snapshot.
-                if kind not in ("question", "merge_failed") and not (
-                        kind == "review" and row.merge_failed and not row.pipeline):
-                    detail = None
-                    if (row.failed_why or "").startswith("review: "):
-                        detail = row.failed_why.removeprefix("review: ")
-                    elif kind == "waiting":
-                        if row.id in pane_questions:
-                            prompt = pane_questions[row.id]
-                            detail = (worker_prompts.sentence(db, row, prompt, width=None) if row.parent_id
-                                      else worker_prompts.predicate(prompt, width=None))
-                        else:
-                            detail = worker_prompts.described(db, row)
-                    out.append(InboxItemDTO(kind=kind, reason=reason, **link,
-                                            title=(ws or {}).get("branch") if kind == "review" else None,
-                                            request_id=str(row.status_since) if kind in ("waiting", "credentials", "failed") else None,
-                                            detail=detail,
-                                            action=_sign_in(row.provider) if kind == "credentials" else None))
+            out += _agent_attention_items(db, row, a, ws, link, menu_bindings, pane_questions)
             # A worker's plan proposal is its supervisor's to approve (approve_plan); it is
             # never an Inbox card. The supervisor decides whether the person should weigh in.
             if row.parent_id is not None:
@@ -775,7 +899,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                                         detail="\n".join(checks)))
             home = db.get_workspace(row.workspace_id)
             if home:
-                out += _pr_items(db, row.id, ws["branch"], home, link)
+                out += _pr_items(db, row.id, home.branch, home, link)
+                pr_branches[row.id] = home.branch
             if home and (stuck := session_sync.needs_you(db, home)):
                 out.append(InboxItemDTO(kind="sync_conflict", reason="session branch conflicts with origin",
                                         detail=stuck, **link))
@@ -850,13 +975,14 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     hidden = dismissed_keys(db)
     active = [i for i in all_items if not i.agent_id
               or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a)]
-    shown_items = [i for i in _reconcile_rows(db, active, hidden, me, org_id)
-                   if _requires_consent(i) or not _is_dismissed(i, hidden)]
+    shown_items = [i for i in _reconcile_rows(db, active, hidden, me, org_id) if _visible_item(i, hidden)]
     shown_items = _one_sign_in_each(db, shown_items)
     choosing = {visual_questions[i.visual_id] for i in shown_items if i.kind == "visual" and i.visual_id in visual_questions}
-    # Resolve after dismissals so a hidden visual or menu can't hide the remaining way to answer.
+    # Resolve after dismissals so a hidden card can't hide the remaining way to answer.
     replaced = choosing.copy()
     replaced_waits = set()
+    approvals = {i.root_id: (f"pr_ready:{pr_branches[i.root_id]}",) for i in shown_items
+                 if i.kind == "pr_ready" and i.root_id in pr_branches}
     for item in shown_items:
         if item.kind != "question":
             continue
@@ -864,6 +990,10 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
         if binding := menu_bindings.get(key):
             replaced.add(key if binding in choosing else binding)
         elif not item.choices and item.root_id in askers:
+            if item.request_id and (
+                    autopilot.confirming_pr(db, item.root_id, item.request_id)
+                    or autopilot.question_card_ref(db, item.root_id, item.request_id) in approvals.get(item.root_id, ())):
+                replaced.add(key)
             owner = askers[item.root_id]
             if owner in pane_questions and autopilot.same_question(pane_questions[owner].question, item.detail or ""):
                 replaced_waits.add(owner)
@@ -1340,14 +1470,15 @@ def answer_question(db: DB, agent_id: str, text: str, request_id: str | None = N
     return {"status": status}
 
 
-def _pane_question(agent: Agent) -> prompt_answer.QuestionMenu | None:
+def _pane_question(agent: Agent, screen: str | None = None) -> prompt_answer.QuestionMenu | None:
     """The Claude question menu ``agent``'s pane shows, or None."""
     if agent.provider != "claude" or not agent.tmux_window or _closed(agent):
         return None
-    try:
-        screen = tmux.capture(agent.tmux_window, lines=60, server=agents.server_of(agent))
-    except tmux.TmuxError:
-        return None
+    if screen is None:
+        try:
+            screen = tmux.capture(agent.tmux_window, lines=60, server=agents.server_of(agent))
+        except tmux.TmuxError:
+            return None
     return prompt_answer.question_menu(screen)
 
 
@@ -1507,7 +1638,7 @@ def _visual_items(db: DB, repo_root: str | None,
     return out, questions
 
 
-def _plan_offer_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
+def _plan_offer_items(db: DB, repo_root: str | None, *, root_id: str | None = None) -> list[InboxItemDTO]:
     """brindle's one-time offer to plan a big goal first, answered Yes / Not now from here
     (POST /goal/plan-offer names the offer id, carried in request_id). Listed
     from the stored offer, not the live snapshot: a paused session keeps its offer."""
@@ -1515,10 +1646,12 @@ def _plan_offer_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     from brindle.pro import analysis_brief
 
     out = []
-    for r in db.conn.execute("SELECT root_id FROM goal_doc_requests WHERE offer LIKE ? ORDER BY rowid",
-                             (plans.OFFER_OPEN + "%",)):
-        root = db.get_agent(r["root_id"])
-        ap = db.get_autopilot(r["root_id"])
+    roots = [root_id] if root_id is not None else [
+        r["root_id"] for r in db.conn.execute("SELECT root_id FROM goal_doc_requests WHERE offer LIKE ? ORDER BY rowid",
+                                             (plans.OFFER_OPEN + "%",))]
+    for owner in roots:
+        root = db.get_agent(owner)
+        ap = db.get_autopilot(owner)
         ws = db.get_workspace(root.workspace_id) if root else None
         offer_id = plans.open_offer_id(ap.plan_offer) if ap else None
         if (offer_id is None or ws is None or (repo_root and ws.repo_root != repo_root)
@@ -1826,7 +1959,7 @@ def _answerable(agent: Agent, p: Pending) -> bool:
     if p.via != "hook":
         return True
     hold = HOLDS.held(agent.id, p.dto.request_id)
-    return hold is not None and hold.answer is None and hold.digest == p.dto.digest
+    return hold is not None and hold.answerable(p.dto.digest)
 
 
 def _always_rule(req: permissions.Request | None, suggestions: list | None, repo_root: str | None) -> str | None:
@@ -1881,7 +2014,8 @@ def drop_orphan_requests(db: DB, agent: Agent) -> None:
 
 
 def pending_permissions(db: DB, agent: Agent, *,
-                        pane_questions: dict[str, worker_prompts.Prompt] | None = None) -> list[Pending]:
+                        pane_questions: dict[str, worker_prompts.Prompt] | None = None,
+                        reconcile_requests: bool = True, screen: str | None = None) -> list[Pending]:
     """The permission requests ``agent`` waits on: every one the daemon holds
     for a hook of its now, oldest first (each with its ``request_id``, the
     digest of the exact request and suggested rule it shows, and when the
@@ -1897,14 +2031,14 @@ def pending_permissions(db: DB, agent: Agent, *,
         row = dict(row)
         hold = live.get(row["tool_use_id"])
         if hold is None:
-            if row["channel"] in ("hook", "supervisor"):
+            if reconcile_requests and row["channel"] in ("hook", "supervisor"):
                 if agent.provider == "claude":
                     # Kept: its PostToolUse pairs with it (agents.note_permission_outcome).
                     db.writer.update_permission_request(agent.id, row["tool_use_id"], channel="prompt")
                 else:
                     drop_orphan_requests(db, agent)
             continue
-        if row["channel"] == "supervisor" and hold.supervised(HOLDS.clock()):
+        if hold.with_supervisor(row["channel"], HOLDS.clock()):
             supervised = True   # its supervisor's to answer first (brindle.permission_routing)
             continue
         req = permissions.Request.from_dict(json.loads(row["request"]))
@@ -1924,10 +2058,11 @@ def pending_permissions(db: DB, agent: Agent, *,
     # prompt too: not the person's yet.
     if out or supervised or not agent.tmux_window or _closed(agent) or agents.hook_deciding(db, agent):
         return out
-    try:
-        screen = tmux.capture(agent.tmux_window, lines=60, server=agents.server_of(agent))
-    except tmux.TmuxError:
-        return []
+    if screen is None:
+        try:
+            screen = tmux.capture(agent.tmux_window, lines=60, server=agents.server_of(agent))
+        except tmux.TmuxError:
+            return []
     stage = worker_prompts.route(db, agent, screen)
     # Keep the structured question from the same screen, before adding wording and options.
     # Supervisors have no routing stage, but can also be waiting at a menu.

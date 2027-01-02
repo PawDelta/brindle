@@ -337,9 +337,10 @@ def _pr_tracked_elsewhere(db: DB, root_id: str, url: str) -> bool:
                            (url, root_id)).fetchone() is not None
 
 
-def _has_open_session_pr(db: DB, root_id: str) -> bool:
-    return db.conn.execute("SELECT 1 FROM session_prs WHERE root_id = ? AND url IS NOT NULL AND merged_at IS NULL",
-                           (root_id,)).fetchone() is not None
+def _has_open_session_pr(db: DB, root_id: str, branch: str | None = None) -> bool:
+    """Whether the session has an open PR, on ``branch`` when given."""
+    return db.conn.execute("SELECT 1 FROM session_prs WHERE root_id = ? AND url IS NOT NULL AND merged_at IS NULL"
+                           " AND branch = COALESCE(?, branch)", (root_id, branch)).fetchone() is not None
 
 
 def _add_adopted_pr_footer(pr: dict[str, Any], sha: str, cwd: str) -> None:
@@ -388,6 +389,7 @@ def adopt_head_pr(db: DB, root_id: str) -> None:
         conn.execute("INSERT INTO session_pr_heads (root_id, branch, head_ref) VALUES (?, ?, ?)",
                      (root_id, ws.branch, found.get("headRefName") or ws.branch))
     _pr_pool.submit(_add_adopted_pr_footer, found, head, ws.path)
+    autopilot.tell_pr_askers(db, root_id)
 
 
 def goal_phase(db: DB, root_id: str) -> tuple[str, str | None]:
@@ -1957,6 +1959,8 @@ class ReadinessWatch:
         db = DB()
         try:
             session_sync.recover_dispatched_checks(db)
+            autopilot.tell_pr_askers(db)
+            autopilot.return_unconfirmed_questions(db)
             roots = tuple(tuple(row) for row in db.conn.execute(
                 "SELECT id, workspace_id, status FROM agents"
                 " WHERE parent_id IS NULL AND status != 'done' AND dismissed_at IS NULL ORDER BY id"))

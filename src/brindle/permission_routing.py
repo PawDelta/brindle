@@ -124,12 +124,43 @@ def being_decided(db: DB, agent: Agent) -> bool:
     return worker_prompts.deciding(db, agent)
 
 
-def tell_waiting_on_person(db: DB, agent_id: str, what: str) -> bool:
+def card_ref(agent: Agent, request_id: str, kind: str = "permission") -> str:
+    """need_user's ``ref`` for the person's card of what ``agent`` waits on
+    (service.inbox.card_open): its permission request ``request_id`` (a hook's
+    or its pane's), or (``kind`` "prompt") the token from
+    ``worker_prompts.card_token``."""
+    return f"{kind}:{agent.id}:{request_id}"
+
+
+def person_hold(db: DB, a: Agent) -> tuple[str, str] | None:
+    """The newest live permission for the person."""
+    from brindle import permissions
+    from brindle.daemon import holds
+
+    try:
+        rows = [r for r in db.permission_requests_of(a.id) if r["channel"] in ("hook", "supervisor")]
+        request_ids = [r["tool_use_id"] for r in rows]
+        recorded = {r["tool_use_id"]: [permissions.request_digest(r["request"], r["suggestions"]), r["channel"]]
+                    for r in rows}
+        live = holds.live_request_ids(a.id, request_ids, rows=recorded)
+        if live is None:
+            live = holds.live_request_ids(a.id, request_ids, rows=recorded, local_only=True) or set()
+        for row in reversed(rows):
+            if row["tool_use_id"] in live:
+                summary = permissions.Request.from_dict(json.loads(row["request"])).summary()
+                return row["tool_use_id"], summary
+    except Exception:  # noqa: BLE001 - unknown: the note claims no card
+        return None
+    return None
+
+
+def tell_waiting_on_person(db: DB, agent_id: str, what: str, request_id: str | None = None) -> bool:
     """Tell worker ``agent_id``'s supervisor, once per spell of waiting, that
     the worker waits on the person to answer the permission request ``what``
     and can't go on until they do. Sent when the request becomes the person's
     (and by the stuck sweep, cull.note_stuck, which shares the claim): an idle
     supervisor otherwise hears nothing and waits on a result that never comes.
+    ``request_id`` names the exact Inbox card when the caller has one.
     False when it wasn't sent: no live supervisor, or already told."""
     from brindle import agents, tmux
 
@@ -146,10 +177,13 @@ def tell_waiting_on_person(db: DB, agent_id: str, what: str) -> bool:
     ws = db.get_workspace(a.workspace_id)
     where = f" on branch `{ws.branch}`" if ws else ""
     attach = f", or in its pane (`brindle attach {ws.name}`)" if ws else ""
+    # Only a request whose card brindle knows is claimed to be in the Inbox already.
+    told = (f"The person already has its card in the Inbox: don't ask them again. If you call need_user "
+            f"about it, pass ref=\"{card_ref(a, request_id)}\" so no second card is made. Plan around it"
+            if request_id else "Tell the person exactly what is pending, plan around it")
     body = (f"[brindle] Worker {a.id} ({a.profile}){where} is waiting for the person to answer a "
             f"permission request: {what}\n\nIt can't continue until they answer it in the brindle "
-            f"app{attach}. Tell the person exactly what is pending, plan around it, or remove the "
-            "workspace if the work is no longer needed.")
+            f"app{attach}. {told}, or remove the workspace if the work is no longer needed.")
     try:
         agents.send_message(db, supervisor.id, body, sender_id=a.id)
     except (agents.AgentError, tmux.TmuxError, OSError):

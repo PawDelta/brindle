@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import time
 
 import pytest
@@ -137,6 +138,29 @@ def person_answers(choice):
 
 def history(db):
     return [tuple(r) for r in db.conn.execute("SELECT resolved_by, outcome FROM permission_asks ORDER BY id")]
+
+
+@pytest.mark.variant("Parallel live requests with identical summaries must produce the waiting holder's ref.")
+@pytest.mark.parametrize("supervised", [False, True])
+def test_open_card_note_identifies_the_request_even_with_identical_summaries(db, team, monkeypatch, supervised):
+    request = permissions.Request("claude", "bash", "Bash", command="deploy staging")
+    encoded = json.dumps(request.to_dict())
+    digest = permissions.request_digest(encoded, None)
+    first = holds.Holder("w1", "first", digest)
+    second = holds.Holder("w1", "second", digest)
+    until = team.clock.now + 60
+    supervise_until = team.clock.now + 30 if supervised else None
+    db.add_permission_request("w1", first.request_id, encoded, "", None, "supervisor" if supervised else "hook")
+    assert first.register(until, supervise_until)
+    db.add_permission_request("w1", second.request_id, encoded, "", None, "hook")
+    assert second.register(until)
+    if supervised:
+        team.clock.now += 31
+
+    waiting(monkeypatch, person_answers("deny"))
+    assert agents._await_app_answer(db, db.get_agent("w1"), first, request, until, supervise_until) == "deny"
+    [note] = team.sent
+    assert re.findall(r'ref="([^"]+)"', note) == ["permission:w1:first"]
 
 
 def test_the_supervisor_answers_before_the_person_sees_it(db, team, monkeypatch):
