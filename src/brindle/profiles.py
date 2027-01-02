@@ -32,16 +32,17 @@ from __future__ import annotations
 import json
 import logging
 import re
+import stat
 from collections.abc import Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from functools import wraps
+from functools import lru_cache, wraps
 from importlib import resources
 from pathlib import Path
 
 from brindle import model_names
-from brindle.config import CONFIG_DIR, brindle_home, user_profiles_dir
+from brindle.config import CONFIG_DIR, FileRevision, brindle_home, file_revision, read_at_revision, user_profiles_dir
 
 
 log = logging.getLogger(__name__)
@@ -52,12 +53,19 @@ _source_files: ContextVar[dict | None] = ContextVar("profile_source_files", defa
 
 def _file_revision(path: Path):
     try:
-        st = path.stat()
+        return file_revision(path)
     except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError:
         return object()   # an unreadable revision cannot validate a cached result
-    return st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+@lru_cache(maxsize=256)
+def _profile_text(path: Path, revision: FileRevision) -> str:
+    text = read_at_revision(path, revision)
+    if text is None:
+        raise OSError("profile is not a regular file")
+    return text
 
 
 def _watch_file(path):
@@ -435,6 +443,12 @@ def _frontmatter(text: str) -> tuple[dict[str, str], str]:
     """The ``key: value`` header and the body. A key with no value followed
     by indented ``- item`` lines is a block list, stored newline-joined (see
     ``_list``). Whole-line and trailing ``# comments`` are dropped."""
+    meta, body = _parse_frontmatter(text)
+    return meta.copy(), body
+
+
+@lru_cache(maxsize=256)
+def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
     meta: dict[str, str] = {}
     body = text
     if not text.startswith("---"):
@@ -686,6 +700,18 @@ def _read_exact(name: str, repo_root: str | None) -> tuple[str, str] | None:
         _pinned_over("agent profile", name, [f for f in local if f.is_file()])
         return org.text, f"org profile {name}"
     for f in local:
+        if reads is not None:
+            revision = _file_revision(f)
+            if revision is None:
+                continue
+            if isinstance(revision, FileRevision):
+                if stat.S_ISREG(revision.mode):
+                    try:
+                        return _profile_text(f, revision), str(f)
+                    except OSError:
+                        pass
+                else:
+                    continue
         if f.is_file():
             return f.read_text(encoding="utf-8"), str(f)
     if org is not None:

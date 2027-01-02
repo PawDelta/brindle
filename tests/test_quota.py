@@ -246,6 +246,29 @@ def test_two_sidebars_looking_at_once_start_one_claude_usage_run(monkeypatch):
     assert len(runs) == 1
 
 
+def test_rollout_swapped_while_opening_is_not_remembered(tmp_path, monkeypatch):
+    paths = []
+    for used in (11, 88):
+        path = tmp_path / f"rollout-{used}.jsonl"
+        path.write_text(json.dumps({"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {
+            "primary": {"used_percent": used, "window_minutes": 300, "resets_at": 2_000_000_000}}}}) + "\n")
+        paths.append(path)
+    rollout, other = paths
+    open_path = Path.open
+    opened = []
+
+    def swapped_once(path, *args, **kwargs):
+        if path == rollout:
+            opened.append(path)
+            if len(opened) == 1:
+                path = other
+        return open_path(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", swapped_once)
+    for _ in range(2):
+        assert [w.used for w in quota._codex_rollout_state(rollout, 1_900_000_000)[1]] == [11]
+
+
 def test_auth_and_token_files_are_never_read(tmp_path, monkeypatch):
     home = tmp_path / "codex-home"
     home.mkdir(exist_ok=True)

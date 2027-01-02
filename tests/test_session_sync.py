@@ -1232,7 +1232,7 @@ def test_drift_flag_crossings_and_goal_dto(db, drift_flag_repo, tmp_path, told, 
     ws = workspaces.adopt_root(db, str(path))
     db.add_agent(Agent("lead", ws.id, "supervisor", "claude", None, "interactive", "idle", "%9", None, 0))
     autopilot.set_goal(db, "lead", "Ship", [("Ship work", "true", None)])
-    monkeypatch.setattr(autopilot, "goal_activity", lambda *a: {})
+    monkeypatch.setattr(autopilot, "goal_activity", lambda *a, **kw: {})
     monkeypatch.setattr(session_review, "open_pr_for_head", lambda *a: None)
     monkeypatch.setattr(session_review.spawn, "room", lambda: 0)
     oldest = 1700000000

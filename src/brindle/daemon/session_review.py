@@ -47,7 +47,7 @@ from uuid import uuid4
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
 from brindle import disk, identity_lock, paths, permission_routing, sweep_timing
 from brindle.config import brindle_home, load_repo_config
-from brindle.db import DB, Agent, Autopilot, Task, Workspace
+from brindle.db import DB, Agent, Autopilot, Workspace
 from brindle.service.errors import ServiceError
 
 log = logging.getLogger(__name__)
@@ -102,7 +102,50 @@ def _only_review_edits_since(db: DB, ws: Workspace, sha: str) -> bool:
     return set(listed.split()) <= recorded
 
 
-def reasons(db: DB, root: Agent, ws: Workspace, *, queued_tasks: list[Task] | None = None) -> list[str]:
+_SESSION_TREE = """
+    WITH RECURSIVE tree(id) AS (
+        VALUES (?)
+        UNION
+        SELECT a.id FROM tree JOIN agents a ON a.parent_id = tree.id
+    )
+"""
+
+
+def _queued_count(db: DB, root_id: str) -> int:
+    """Pending and held work belonging to the supervisor or any descendant."""
+    return db.conn.execute(_SESSION_TREE + """
+        SELECT COUNT(*) FROM tree JOIN tasks t ON t.caller_id = tree.id
+        WHERE t.state IN (?, ?)
+    """, (root_id, *tasks.QUEUED)).fetchone()[0]
+
+
+class _ReadinessPanes:
+    """One fresh snapshot per server for a read or sweep that checks live workers."""
+
+    def __init__(self) -> None:
+        self.snapshots: dict[str | None, dict[str, bool] | None] = {}
+
+    def __call__(self, worker: Agent) -> dict[str, bool] | None:
+        from brindle import tmux
+
+        # Legacy window IDs and psmux pane IDs need the individual probe's targeting rules.
+        if (isinstance(tmux.DIALECT, tmux.Psmux) or not re.fullmatch(r"%[0-9]+", worker.tmux_window)
+                or not agents.runs_process(worker)):
+            return None
+        server = agents.server_of(worker)
+        if server not in self.snapshots:
+            try:
+                listed = tmux.list_panes(server=server)
+                self.snapshots[server] = listed if listed.outcome and listed.outcome["exit"] == 0 else None
+            except (tmux.TmuxError, spawn.Busy, OSError):
+                self.snapshots[server] = None
+        snapshot = self.snapshots[server]
+        # A worker can launch after an earlier session took this listing.
+        return snapshot if snapshot is not None and worker.tmux_window in snapshot else None
+
+
+def reasons(db: DB, root: Agent, ws: Workspace, *, queued_count: int | None = None,
+            panes: _ReadinessPanes | None = None) -> list[str]:
     """What keeps the session from being ready for a PR; none when it is.
     Its checkout's uncommitted files come from ``status_cache.tracked_dirty``
     (git only when the checkout moved): a sweep judges a session again
@@ -124,14 +167,11 @@ def reasons(db: DB, root: Agent, ws: Workspace, *, queued_tasks: list[Task] | No
     elif ap.state != "done":
         # Reaching the goal clears it; "done" is what is left of it.
         out.append("the session has no goal reached yet")
-    if live := autopilot.active_workers(db, root.id):
+    if live := autopilot.active_workers(db, root.id, pane_reader=panes if panes is not None else _ReadinessPanes()):
         out.append(f"{len(live)} worker(s) still running: {', '.join(a.id for a in live)}")
-    if queued_tasks is None:
-        queued_tasks = tasks.queued(db)
-    queued = [t for t in queued_tasks           # held by the coordinator too: still work to come
-              if t.caller_id and autopilot.root_of(db, t.caller_id) == root.id]
+    queued = _queued_count(db, root.id) if queued_count is None else queued_count
     if queued:
-        out.append(f"{len(queued)} task(s) queued")
+        out.append(f"{queued} task(s) queued")
     out += needs_you(db, root, ap)
     if not ws.base_branch or ws.branch in ("", "HEAD"):
         out.append("the session isn't on a branch with a base to open a PR against")
@@ -392,7 +432,7 @@ def adopt_head_pr(db: DB, root_id: str) -> None:
     autopilot.tell_pr_askers(db, root_id)
 
 
-def goal_phase(db: DB, root_id: str) -> tuple[str, str | None]:
+def goal_phase(db: DB, root_id: str, *, tree: list[Agent] | None = None) -> tuple[str, str | None]:
     """The session goal's one path: (``in_progress`` | ``in_review`` |
     ``ready_for_pr`` | ``pr_open`` | ``done``, the PR's URL or None).
     ``done`` needs brindle's own decision that the goal is reached (autopilot
@@ -427,8 +467,8 @@ def goal_phase(db: DB, root_id: str) -> tuple[str, str | None]:
                 return "done", None
         except (ServiceError, git.GitError, workspaces.WorkspaceError):
             pass
-    return ("in_review" if "in_review" in autopilot.milestone_phases(db, root_id).values()
-            else "in_progress"), None
+    phases = autopilot.milestone_phases(db, root_id, tree=tree)
+    return ("in_review" if "in_review" in phases.values() else "in_progress"), None
 
 
 PR_STATE_TTL = 90.0    # how long a PR's checks are believed; a failed read is believed as long
@@ -1836,19 +1876,15 @@ class ReadinessWatch:
             return None
 
     def _agent_rows(self, db: DB, root_id: str) -> list:
-        """The goal's agents in one query, not one per agent."""
-        return db.conn.execute("""
-            WITH RECURSIVE tree(id) AS (
-                SELECT ?
-                UNION
-                SELECT a.id FROM tree JOIN agents a ON a.parent_id = tree.id
-            )
-            SELECT a.*, r.agent FROM tree
+        """The goal's agents and their queue counts from the same tree walk."""
+        return db.conn.execute(_SESSION_TREE + """
+            SELECT a.*, r.agent, (SELECT COUNT(*) FROM tasks t WHERE t.caller_id = a.id
+                                  AND t.state IN (?, ?)) AS queued_count FROM tree
             JOIN agents a ON a.id = tree.id LEFT JOIN agent_roles r ON r.agent_id = a.id
             ORDER BY a.rowid
-        """, (root_id,)).fetchall()
+        """, (root_id, *tasks.QUEUED)).fetchall()
 
-    def _state(self, db: DB, root_id: str, ws: Workspace, ap, ms, queue_state: tuple) -> tuple | None:
+    def _state(self, db: DB, root_id: str, ws: Workspace, ap, ms) -> tuple[tuple, int] | None:
         """Readiness's git, working-tree and DB inputs.
 
         Worker, queue and login changes matter even when HEAD hasn't moved.
@@ -1863,12 +1899,13 @@ class ReadinessWatch:
         if working is None:
             return None
         tree = self._agent_rows(db, root_id)
-        return (fp, working, ws, ap, ms, tree,
-                [db.get_workspace(ws_id) for ws_id in dict.fromkeys(row["workspace_id"] for row in tree)],
-                queue_state, db.get_login_state(root_id), load_repo_config(ws.repo_root),
-                # its PR merging (or the next one opening) changes readiness without a new commit
-                tuple(tuple(r) for r in db.conn.execute("SELECT branch, url, merged_at FROM session_prs"
-                                                       " WHERE root_id = ?", (root_id,))))
+        state = (fp, working, ws, ap, ms, tree,
+                 [db.get_workspace(ws_id) for ws_id in dict.fromkeys(row["workspace_id"] for row in tree)],
+                 db.get_login_state(root_id), load_repo_config(ws.repo_root),
+                 # its PR merging (or the next one opening) changes readiness without a new commit
+                 tuple(tuple(r) for r in db.conn.execute("SELECT branch, url, merged_at FROM session_prs"
+                                                        " WHERE root_id = ?", (root_id,))))
+        return state, sum(row["queued_count"] for row in tree)
 
     def sweep(self, db: DB, *, sync_pending: bool = True) -> list[str]:
         """The sessions that just became ready (each announced on the bus)."""
@@ -1885,10 +1922,21 @@ class ReadinessWatch:
         if spawn.room() < 1:
             return []
         poll_merged(db)
+        # HEAD notifications consume lookup results. Discovery still runs in
+        # _pr_open_state below (and on Inbox and goal reads).
         try:
-            refresh_pr_states(db)
-        except Exception:  # noqa: BLE001 - a missed refresh never stops the sweep
-            log.exception("brindle: couldn't refresh session PR checks")
+            with _pr_lock:
+                pr_updates = bool(_head_changed or _pr_changed or _head_flights) or any(
+                    candidates is None or bool(candidates) for _, candidates in _head_cache.values())
+            pr_updates = pr_updates or db.conn.execute("SELECT 1 FROM session_prs WHERE url IS NOT NULL"
+                                                       " AND merged_at IS NULL LIMIT 1").fetchone() is not None
+        except Exception:  # noqa: BLE001 - let the normal refresh handle an unknown result
+            pr_updates = True
+        if pr_updates:
+            try:
+                refresh_pr_states(db)
+            except Exception:  # noqa: BLE001 - a missed refresh never stops the sweep
+                log.exception("brindle: couldn't refresh session PR checks")
         if sync_pending:
             try:
                 session_sync.tell_refused_fetches(db)
@@ -1902,8 +1950,7 @@ class ReadinessWatch:
             log.exception("brindle: couldn't land a goal phase's PR")
         now: dict[str, bool] = {}
         fingerprints: dict[str, tuple] = {}
-        queued_tasks = None
-        queue_state = ()
+        panes = _ReadinessPanes()
         for (root_id,) in db.conn.execute("SELECT root_id FROM autopilot").fetchall():
             ap, ms = db.get_autopilot(root_id), db.milestones(root_id)
             if ap is None or not (ap.state == "done" or (ms and all(autopilot.ready_to_publish(db, m) for m in ms))):
@@ -1917,16 +1964,14 @@ class ReadinessWatch:
                 now[root_id] = False
                 continue
             try:
-                if queued_tasks is None:
-                    queued_tasks = tasks.queued(db)
-                    queue_state = tuple(queued_tasks)
-                state = self._state(db, root_id, ws, ap, ms, queue_state)
-                if state is not None:
+                queued_count = None
+                if snapshot := self._state(db, root_id, ws, ap, ms):
+                    state, queued_count = snapshot
                     fingerprints[root_id] = state
                     if self.fingerprints.get(root_id) == state and self.ready is not None:
                         now[root_id] = self.ready.get(root_id, False)
                         continue
-                now[root_id] = not reasons(db, *session(db, root_id), queued_tasks=queued_tasks)
+                now[root_id] = not reasons(db, *session(db, root_id), queued_count=queued_count, panes=panes)
             except (ServiceError, git.GitError, workspaces.WorkspaceError):
                 fingerprints.pop(root_id, None)
                 now[root_id] = False

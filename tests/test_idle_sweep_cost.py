@@ -6,8 +6,78 @@ import pytest
 
 from brindle import debuglog, git, tmux
 from brindle.daemon import routes_actions, session_review
+from brindle.daemon import events
 from brindle.daemon.events import Feed, GIT_SECONDS, LIVENESS_SECONDS
 from brindle.db import Agent, DB, Workspace
+
+
+def test_packed_refs_are_read_once_across_linked_gitdir_paths(tmp_path, monkeypatch):
+    monkeypatch.setattr(git, "_PACKED", {})
+    private = tmp_path / "worktrees" / "linked"
+    private.mkdir(parents=True)
+    packed = tmp_path / "packed-refs"
+    packed.write_text(f"{'a' * 40} refs/heads/main\n")
+    reads = 0
+    read_text = Path.read_text
+
+    def counted(path, *args, **kwargs):
+        nonlocal reads
+        if path.name == "packed-refs":
+            reads += 1
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counted)
+    assert git.packed_refs(tmp_path) == git.packed_refs(private / "../..")
+    assert reads == 1
+    replacement = tmp_path / "packed-refs.lock"
+    replacement.write_text(f"{'b' * 40} refs/heads/main\n")
+    replacement.replace(packed)
+    assert git.packed_refs(private / "../..")["refs/heads/main"] == "b" * 40
+    assert git.packed_refs(tmp_path)["refs/heads/main"] == "b" * 40
+    assert reads == 2
+    assert len(git._PACKED) == 1
+
+
+@pytest.mark.variant("Exercises both a queued finished review and a later sweep after its pane becomes live")
+def test_git_sweep_skips_finished_private_reviews_and_rechecks_on_restart(tmp_path, monkeypatch):
+    db = DB(":memory:")
+    key = "repo/pr-review-" + "1" * 32
+    sha = "a" * 40
+    tree = tmp_path / "brindle-pr-review-case" / "tree"
+    db.add_workspace(Workspace(key, str(tmp_path), key.split("/")[1], "main", "HEAD", sha,
+                               str(tree), None, key, 0))
+    db.add_agent(Agent("reviewer", key, "reviewer", "claude", None, "review", "done", "", "approved", 0,
+                       review_sha=sha))
+    db.add_review(key, sha, "reviewer", True, "approved")
+    markers = []
+
+    def marker(*args):
+        markers.append(args)
+        return None
+
+    monkeypatch.setattr(events, "_checkout_marker", marker)
+
+    def status(path, base):
+        return git.Status(None, base, 0, 0, [], None)
+
+    feed = Feed(db, git_status=status)
+    assert feed._git_sweep(0) == []
+    # A batch already queued before the reviewer finished also skips it.
+    events._sweep_git(feed._changes, db, 0, status, {}, tmux.PaneSnapshot(), [key])
+    assert not markers
+    assert key not in feed._changes.git
+
+    db.update_agent("reviewer", tmux_window="%1")
+    panes = tmux.PaneSnapshot(tmux.current_server())
+    panes["%1"] = True
+    feed._last_panes = panes
+    updates = feed._git_sweep(GIT_SECONDS)
+    assert len(markers) == 1
+    assert [update["workspace_id"] for update in updates] == [key]
+
+    db.update_agent("reviewer", tmux_window="", result=None)
+    feed._git_sweep(2 * GIT_SECONDS)
+    assert len(markers) == 2
 
 
 @pytest.mark.variant("Staggered clients share one database read per interval while keeping their repo filters")

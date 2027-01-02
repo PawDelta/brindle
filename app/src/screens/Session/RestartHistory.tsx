@@ -6,27 +6,44 @@ import { DaemonContext } from "../../api/context";
 import { providerLabel } from "../../api/providers";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
 
-export function RestartHistory({ id, revision, showHistory }: { id: string; revision: unknown; showHistory: boolean }) {
+export function RestartHistory({ id, revision, showHistory }: { id: string; revision: string; showHistory: boolean }) {
   const client = useContext(DaemonContext);
   const cursor = useRef("0");
   const [messages, setMessages] = useState<TranscriptMessage[]>([]);
   const [providerSwitch, setProviderSwitch] = useState<Transcript["provider_switch"]>();
   const [failed, setFailed] = useState(false);
+  const [visible, setVisible] = useState(() => !document.hidden);
   useEffect(() => {
-    if (!client) return;
+    const onVisibility = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+  useEffect(() => {
+    if (!client || !visible) return;
     let current = true;
-    // A new snapshot catches a restart even if the pane and status stayed the
-    // same. Cursors avoid appending old text again on subsequent snapshots.
-    void client.transcript(id, cursor.current).then((data) => {
-      if (!current) return;
-      cursor.current = data.cursor;
-      const earlier = data.messages.filter((m) => m.history);
-      setMessages((old) => data.reset ? earlier : [...old, ...earlier]);
-      setProviderSwitch(data.provider_switch);
-      setFailed(false);
-    }, () => { if (current) setFailed(true); });
-    return () => { current = false; };
-  }, [client, id, revision]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const read = () => {
+      void client.transcript(id, cursor.current).then((data) => {
+        if (!current) return;
+        cursor.current = data.cursor;
+        const earlier = data.messages.filter((m) => m.history);
+        if (data.reset || earlier.length) {
+          setMessages((old) => data.reset ? earlier : [...old, ...earlier]);
+        }
+        setProviderSwitch(data.provider_switch);
+        setFailed(false);
+      }, () => {
+        if (!current) return;
+        setFailed(true);
+        timer = setTimeout(read, 5000);
+      });
+    };
+    read();
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [client, id, revision, visible]);
 
   const switchedTo = providerSwitch?.provider === "antigravity" ? "Gemini" : providerLabel(providerSwitch?.provider ?? "");
   return (

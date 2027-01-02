@@ -570,6 +570,18 @@
           "title": "Provider",
           "type": "string"
         },
+        "provider_switch_done": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provider Switch Done"
+        },
         "reported": {
           "anyOf": [
             {
@@ -39105,6 +39117,18 @@
             "provider": {
               "title": "Provider",
               "type": "string"
+            },
+            "provider_switch_done": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Provider Switch Done"
             },
             "reported": {
               "anyOf": [

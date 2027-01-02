@@ -9,9 +9,11 @@ keys override shared ones; for command lists, local may instead give
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
+import stat
 import sys
 import tempfile
 import threading
@@ -19,9 +21,11 @@ import time
 import uuid
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from brindle import filelock, pidctl, spawn
 from brindle.model_names import canonical
@@ -362,11 +366,65 @@ def _merge_commands(shared: list[str], local: object) -> list[str]:
     return shared
 
 
+class FileRevision(NamedTuple):
+    device: int
+    inode: int
+    mode: int
+    size: int
+    modified_ns: int
+    changed_ns: int
+
+
+def file_revision(path: Path | int) -> FileRevision:
+    st = os.fstat(path) if isinstance(path, int) else path.stat()
+    return FileRevision(st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def read_at_revision(path: Path, revision: FileRevision | None) -> str | None:
+    """The text of ``path``, for a cache keyed by ``revision``: raises unless the
+    file opened, and the path afterwards, are still that revision. None when
+    what was opened isn't a regular file."""
+    def open_now(name: str, flags: int) -> int:
+        # Windows has no filesystem FIFOs. On POSIX this also covers a FIFO
+        # swapped into place after the path check.
+        return os.open(name, flags | getattr(os, "O_NONBLOCK", 0))
+
+    with io.open(path, encoding="utf-8", opener=open_now) as source:
+        opened = file_revision(source.fileno())
+        if revision is not None and opened != revision:
+            raise OSError("file changed while opening")
+        if not stat.S_ISREG(opened.mode):
+            return None
+        text = source.read()
+    if revision is not None and file_revision(path) != revision:
+        raise OSError("file changed while reading")
+    return text
+
+
+@lru_cache(maxsize=32)
+def _settings_at_revision(path: Path, revision: FileRevision | None) -> dict:
+    text = read_at_revision(path, revision)
+    return {} if text is None else _parse_settings(path, text)
+
+
 def _read_json(path: Path, text: str | None = None) -> dict:
-    if text is None and not path.is_file():
+    if text is not None:
+        return _parse_settings(path, text)
+    if _repo_config_reads.get() is not None:
+        try:
+            revision = file_revision(path)
+            if stat.S_ISREG(revision.mode):
+                return deepcopy(_settings_at_revision(path, revision))
+        except OSError:
+            pass
+    if not path.is_file():
         return {}
+    return _settings_at_revision.__wrapped__(path, None)
+
+
+def _parse_settings(path: Path, text: str) -> dict:
     try:
-        data = json.loads(path.read_text(encoding="utf-8") if text is None else text)
+        data = json.loads(text)
     except json.JSONDecodeError as e:
         raise ValueError(f"{path}: invalid JSON ({e})") from e
     if not isinstance(data, dict):
@@ -593,6 +651,22 @@ def kind_overrides(found: object) -> dict[str, dict[str, str]]:
     return out
 
 
+_repo_config_reads: ContextVar[dict | None] = ContextVar("repo_config_reads", default=None)
+
+
+@contextmanager
+def reading_repo_config():
+    """Share resolved config among read-only consumers of a settings preview."""
+    if _repo_config_reads.get() is not None:
+        yield
+        return
+    token = _repo_config_reads.set({})
+    try:
+        yield
+    finally:
+        _repo_config_reads.reset(token)
+
+
 def load_repo_config(repo_root: str | Path, *, user_only: bool = False, branch: str | None = None,
                      include_local: bool = True) -> RepoConfig:
     """The settings for ``repo_root``: its local file over its shared one over
@@ -600,6 +674,17 @@ def load_repo_config(repo_root: str | Path, *, user_only: bool = False, branch: 
     alone, as every repo starts from it (the app's Agents tab). ``branch``:
     read the shared file as committed there (see ``_read_shared``).
     ``include_local=False`` reads through the shared layer for a shared edit."""
+    reads = _repo_config_reads.get()
+    if reads is None:
+        return _load_repo_config(repo_root, user_only=user_only, branch=branch, include_local=include_local)
+    key = str(repo_root), user_only, branch, include_local
+    if key not in reads:
+        reads[key] = _load_repo_config(repo_root, user_only=user_only, branch=branch, include_local=include_local)
+    return reads[key]
+
+
+def _load_repo_config(repo_root: str | Path, *, user_only: bool, branch: str | None,
+                      include_local: bool) -> RepoConfig:
     base = config_root(repo_root) / CONFIG_DIR
     shared = {} if user_only else _read_shared(base.parent, branch)
     local = _read_json(base / LOCAL_CONFIG_FILE) if include_local and not user_only else {}

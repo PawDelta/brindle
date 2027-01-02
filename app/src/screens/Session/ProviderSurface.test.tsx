@@ -92,6 +92,44 @@ it("shows a native agent's live conversation, and its pane when asked for the ra
   vi.unstubAllGlobals();
 });
 
+it("refreshes restart history on visible lifecycle changes", async () => {
+  let hidden = false;
+  const visibility = vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+  try {
+    const agent = { id: "sup1", provider: "claude", status: "idle", status_since: 1 } as AgentDTO;
+    const transcript = vi.fn(async () => ({
+      cursor: "history:1", reset: true,
+      messages: [{ role: "user", text: "Earlier request", history: true }],
+    }));
+    const client = { transcript, agent: async () => agent, meta: async () => ({ visuals: false }) } as unknown as DaemonClient;
+    const recovery = { resume: async () => {}, busy: false, notice: null, preflight: null, setPreflight() {}, attempt: 0 };
+    const surface = (row: AgentDTO, restarting = false) => (
+      <DaemonContext.Provider value={client}>
+        <ProviderSurface repo="/repo" root="sup1" agent={row} restarting={restarting} recovery={recovery} />
+      </DaemonContext.Provider>
+    );
+    const shown = render(surface(agent));
+    await shown.findByTestId("restart-history");
+    await act(async () => shown.rerender(surface({ ...agent, tokens_total: 40 })));
+    expect(transcript).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      hidden = true;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await act(async () => shown.rerender(surface(agent, true)));
+    expect(transcript).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      hidden = false;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(transcript).toHaveBeenCalledTimes(2);
+    await act(async () => shown.rerender(surface(agent)));
+    expect(transcript).toHaveBeenCalledTimes(3);
+  } finally {
+    visibility.mockRestore();
+  }
+});
+
 // Fresh palettes, both live switch directions and switching back on the same pane are covered by ThemeMatrix.
 
 it("names a native agent's raw pane card by its model, as its header does", () => {

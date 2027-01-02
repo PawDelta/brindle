@@ -52,6 +52,7 @@ from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace as _replace_plan
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 
 from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, brindle_home, config_root, load_repo_config, workspace_config
 from brindle import bus, check_share, engineering, escapes, filelock, knowledge, paths, pidctl, quota, session_switch, spawn
@@ -1326,7 +1327,8 @@ def eligible(cfg: RepoConfig, repo_root: str, weight: str, gate=None, *, ceiling
 
 def _saving_forecast(name: str, repo_root: str, resolved: tuple[str, str | None] | None,
                      now: float, *, user_library: bool = False,
-                     shown: dict[str, quota.Quota] | None = None) -> quota.Forecast | None:
+                     shown: dict[str, quota.Quota] | None = None,
+                     project: Callable[[quota.Quota, str | None], quota.Forecast] | None = None) -> quota.Forecast | None:
     """The forecast ``name``'s new work is judged on. ``shown``: each provider's
     reading already forecast; the same one is forecast again only for a cap on
     this profile's model, and another one (its own subscription) always."""
@@ -1348,7 +1350,7 @@ def _saving_forecast(name: str, repo_root: str, resolved: tuple[str, str | None]
         if seen:
             return None
         model = None    # the account's own windows: one forecast, however many profiles read it
-    return quota.forecast(reading, model=model, now=now)
+    return project(reading, model) if project else quota.forecast(reading, model=model, now=now)
 
 
 def saves_tokens(low: quota.Forecast | None, repo_root: str, now: float, *,
@@ -4198,7 +4200,7 @@ def state_text(m: Milestone) -> str | None:
     return {"not_done": "not done yet", "regressed": "regressed"}.get(m.state or "")
 
 
-def milestone_phases(db: DB, root_id: str) -> dict[int, str]:
+def milestone_phases(db: DB, root_id: str, *, tree: list[Agent] | None = None) -> dict[int, str]:
     """Each milestone's user-facing phase by id: ``done`` (its check passed),
     ``in_review`` or ``in_progress``. Only the session's current milestone
     (the first unverified) can be in review: while a milestone check runs for
@@ -4216,8 +4218,9 @@ def milestone_phases(db: DB, root_id: str) -> dict[int, str]:
 
             # Session rows only: a reported worker's branch stays in review or
             # checks after its process exits.
-            live = [a for a in agents.tree(db, root_id)[1:]
-                    if a.mode in agents.REPORTING_MODES]
+            if tree is None:
+                tree = agents.tree(db, root_id)
+            live = [a for a in tree[1:] if a.mode in agents.REPORTING_MODES]
             reviewing = building = False
             for a in live:
                 closed = a.status in ("paused", "done")
@@ -4240,77 +4243,144 @@ ESTIMATE_BUILD = 1200.0
 ESTIMATE_MERGE = 1200.0
 
 
-def _goal_eta(db: DB, tree: list[Agent], live: list[Agent], now: float) -> float:
-    """Remaining critical path through workers and queued dependencies, then goal checks/audit."""
-    import statistics
-    from brindle import agents, bus, fair_share, tasks
-    from brindle.db import Task
+@dataclass(frozen=True)
+class _GoalHistory:
+    database: object
+    source: tuple
+    cutoff: float
+    extent: tuple
+    pending: dict
+    open_at: dict
+    typical: Callable[[str, str | None], float]
 
-    since = now - ESTIMATE_DAYS * 86400
+
+_GOAL_HISTORY_LOCK = Lock()
+# Keep only the latest input snapshot and its estimates. Each request can
+# verify it against its own connection, including writes from other processes.
+_goal_history: _GoalHistory | None = None
+
+
+def _goal_typical(db: DB, since: float, now: float) -> Callable[[str, str | None], float]:
+    """Share timing estimates across sessions and the daemon's per-request connections."""
+    from weakref import ref
+    from brindle.db import _file_id
+
+    global _goal_history
+
     day = time.strftime("%Y-%m-%d", time.gmtime(since))
-    medians: dict[tuple[str, str | None], float] = {}
-    with db.snapshot():
-        history = list(db.conn.execute("SELECT * FROM stage_timings WHERE day>=?", (day,)))
-        # Recent review/merge events remain on the bus for a day before pruning
-        # persists them. Read both sources in one snapshot so concurrent pruning
-        # cannot move a sample between sources while the estimate reads them.
-        pending_samples, _ = bus.stage_samples(db.conn, now)
-    history.extend({"day": ended, "repo_root": repo, "stage": stage, "samples": json.dumps(samples)}
-                   for (ended, repo, stage), samples in pending_samples.items() if ended >= day)
-    legacy = list(db.conn.execute(
-        "SELECT w.repo_root, a.profile, a.reviewing_since-a.created_at AS duration"
-        " FROM agents a JOIN workspaces w ON w.id=a.workspace_id"
-        " WHERE a.created_at>=? AND a.reviewing_since<=?"
-        " AND a.reviewing_since>a.created_at AND a.result IS NOT NULL"
-        " AND a.mode IN ('assign', 'handoff', 'handoff_detached')", (since, now)))
+    today = time.strftime("%Y-%m-%d", time.gmtime(now))
+    file_id = _file_id(db.path) if db.path not in ("", ":memory:") else None
+    database = (db.path, file_id) if file_id is not None else ref(db.conn)
+    with _GOAL_HISTORY_LOCK:
+        cached = _goal_history
+    previous = cached if cached is not None and cached.database == database else None
+    with db.snapshot() as conn:
+        durable = conn.execute("SELECT day, repo_root, stage, samples FROM stage_timings WHERE day>=?",
+                               (day,)).fetchall()
+        opened = bus.open_stages(conn)
+        legacy = conn.execute(
+            "SELECT w.repo_root, a.profile, a.reviewing_since-a.created_at AS duration"
+            " FROM agents a JOIN workspaces w ON w.id=a.workspace_id"
+            " WHERE a.created_at>=? AND a.reviewing_since<=?"
+            " AND a.reviewing_since>a.created_at AND a.result IS NOT NULL"
+            " AND a.mode IN ('assign', 'handoff', 'handoff_detached')", (since, now)).fetchall()
+        source = (opened, day, today, durable, legacy)
+        # Compare and fetch under one snapshot with the durable rows. A prune
+        # can move both completed and open samples to the durable tables.
+        last_id = previous.extent[1] if previous else 0
+        first, last, count, prefix_count, previous_count = bus.stage_event_extent(
+            conn, now, last_id, previous.cutoff if previous else now)
+        extent = (first, last, count)
+        # A previously future-dated event can enter inside the replay order.
+        # Compare both windows to distinguish that from deletions in the prefix.
+        append_only = (previous is not None and first == previous.extent[0]
+                       and prefix_count == previous_count == previous.extent[2]
+                       and opened == previous.source[0])
+        if append_only and extent == previous.extent:
+            if source == previous.source:
+                return previous.typical
+            rows = []
+        else:
+            rows = bus.stage_event_rows(conn, now, after_id=last_id if append_only else None)
+
+    if append_only and not rows:
+        pending, open_at = previous.pending, previous.open_at
+    else:
+        pending, open_at = bus.replay_stage_events(rows, previous.open_at if append_only else opened)
+        if append_only:
+            pending = {**previous.pending,
+                       **{key: previous.pending.get(key, []) + samples for key, samples in pending.items()}}
+    history = [(ended, repo, stage, json.loads(samples)) for ended, repo, stage, samples in durable]
+    history.extend((ended, repo, stage, samples)
+                   for (ended, repo, stage), samples in pending.items() if ended >= day)
+    typical = _goal_timing_estimates(history, legacy, today)
+    with _GOAL_HISTORY_LOCK:
+        if _goal_history is cached:
+            _goal_history = _GoalHistory(database, source, now, extent, pending, open_at, typical)
+    return typical
+
+
+def _goal_timing_estimates(history, legacy, today: str) -> Callable[[str, str | None], float]:
+    import statistics
+
     # Compare today's completed work with its usual duration, stage by stage:
     # a slow machine affects builds and checks in every repository.
-    today = time.strftime("%Y-%m-%d", time.gmtime(now))
+    by_stage: dict[str, tuple[list[float], list[float]]] = {}
+    for ended, _, stage, samples in history:
+        usual, recent = by_stage.setdefault(stage, ([], []))
+        if ended <= today:
+            (recent if ended == today else usual).extend(s for s in samples if s > 0)
     ratios = []
-    for stage in {r["stage"] for r in history}:
-        usual = [s for r in history if r["stage"] == stage and r["day"] < today
-                 for s in json.loads(r["samples"]) if s > 0]
-        recent = [s for r in history if r["stage"] == stage and r["day"] == today
-                  for s in json.loads(r["samples"]) if s > 0]
+    for usual, recent in by_stage.values():
         if len(usual) >= ESTIMATE_RUNS and recent:
             ratios.append(statistics.median(recent) / statistics.median(usual))
     load = max(1.0, statistics.median(ratios)) if ratios else 1.0
 
-    def samples_at_usual_speed(row) -> list[float]:
-        # Today's measurements already include the load penalty. Normalize
-        # them before applying that penalty to the final estimate once.
-        factor = load if row["day"] == today else 1.0
-        return [s / factor for s in json.loads(row["samples"]) if s > 0]
+    rows_by_repo: dict[str | None, list] = {None: []}
+    old_by_repo: dict[str | None, list] = {None: []}
+    for ended, repo, stage, samples in history:
+        # Normalize today's measurements before applying the penalty once.
+        factor = load if ended == today else 1.0
+        row = (stage, [s / factor for s in samples if s > 0])
+        rows_by_repo[None].append(row)
+        rows_by_repo.setdefault(paths.key(repo), []).append(row)
+    for repo, profile, duration in legacy:
+        old_by_repo[None].append((profile, duration))
+        old_by_repo.setdefault(paths.key(repo), []).append((profile, duration))
 
+    @lru_cache(maxsize=128)
     def typical(repo: str, profile: str | None = None) -> float:
-        # One folder, however a row spells it (paths.key): a task, a workspace
-        # and an older history row may each have stored it otherwise.
-        key = (paths.key(repo), profile)
-        if key not in medians:
-            candidates = []
-            # Prefer repo/profile, then repo-wide, then the same across all
-            # repos. Keep durable and legacy samples separate to avoid counting
-            # the same build twice while durable history fills up.
-            for scope in (key[0], None):
-                rows = [r for r in history if scope is None or paths.key(r["repo_root"]) == scope]
-                old = [r for r in legacy if scope is None or paths.key(r["repo_root"]) == scope]
-                if profile is None:
-                    candidates.append([s for r in rows if r["stage"] == "report_to_merge"
-                                       for s in samples_at_usual_speed(r)])
-                else:
-                    candidates.extend((
-                        [s for r in rows if r["stage"] == f"build:{profile}"
-                         for s in samples_at_usual_speed(r)],
-                        [r["duration"] for r in old if r["profile"] == profile],
-                        [s for r in rows if r["stage"].startswith("build:")
-                         for s in samples_at_usual_speed(r)],
-                        [r["duration"] for r in old],
-                    ))
-            samples = next((s for s in candidates if len(s) >= ESTIMATE_RUNS),
-                           next((s for s in candidates if s), []))
-            medians[key] = (statistics.median(samples) if samples else
-                            ESTIMATE_BUILD if profile is not None else ESTIMATE_MERGE) * load
-        return medians[key]
+        candidates = []
+        # Prefer repo/profile, then repo-wide, then the same across all repos.
+        # Keep durable and legacy samples separate to avoid counting builds twice.
+        for scope in (paths.key(repo), None):
+            rows = rows_by_repo.get(scope, ())
+            old = old_by_repo.get(scope, ())
+            if profile is None:
+                candidates.append([s for stage, values in rows if stage == "report_to_merge" for s in values])
+            else:
+                candidates.extend((
+                    [s for stage, values in rows if stage == f"build:{profile}" for s in values],
+                    [duration for p, duration in old if p == profile],
+                    [s for stage, values in rows if stage.startswith("build:") for s in values],
+                    [duration for _, duration in old],
+                ))
+        samples = next((s for s in candidates if len(s) >= ESTIMATE_RUNS),
+                       next((s for s in candidates if s), []))
+        return (statistics.median(samples) if samples else
+                ESTIMATE_BUILD if profile is not None else ESTIMATE_MERGE) * load
+
+    return typical
+
+
+def _goal_eta(db: DB, tree: list[Agent], live: list[Agent], now: float) -> float:
+    """Remaining critical path through workers and queued dependencies, then goal checks/audit."""
+    import statistics
+    from brindle import agents, fair_share, tasks
+    from brindle.db import Task
+
+    since = now - ESTIMATE_DAYS * 86400
+    typical = _goal_typical(db, since, now)
 
     def progress_remaining(usual: float, began: float, rounds: int = 0) -> float:
         elapsed = max(0.0, now - began)
@@ -4469,7 +4539,7 @@ def _goal_commit_log(path: str, head: str, since: int) -> str:
     return git.out(["log", f"--since=@{since}", "--format=%H %ct", "-n", "500", head], path)
 
 
-def goal_activity(db: DB, root_id: str, now: float | None = None) -> dict:
+def goal_activity(db: DB, root_id: str, now: float | None = None, *, tree: list[Agent] | None = None) -> dict:
     """What session ``root_id`` is doing now, for the sidebar's goal summary.
 
     ``stage``: the earliest stage any of its branches is at (``STAGES``; a
@@ -4484,7 +4554,8 @@ def goal_activity(db: DB, root_id: str, now: float | None = None) -> dict:
 
     now = time.time() if now is None else now
     ap = db.get_autopilot(root_id)
-    tree = agents.tree(db, root_id)
+    if tree is None:
+        tree = agents.tree(db, root_id)
     if not tree:
         return {"stage": None, "commits_last_hour": 0, "last_commit_at": None, "eta_seconds": None,
                 "checking": False, "auditing": False}
@@ -4665,19 +4736,25 @@ IDLE_GRACE_SECONDS = 60  # how long a worker may sit idle and unreported before 
 
 
 def active_workers(db: DB, root_id: str, *, reviewers: bool = True,
-                   panes: dict[str, bool] | None = None) -> list[Agent]:
+                   panes: dict[str, bool] | None = None,
+                   pane_reader: Callable[[Agent], dict[str, bool] | None] | None = None) -> list[Agent]:
     """Agents in the session still working: not yet reported, or back at work
     after reporting (e.g. on review feedback). Includes workers stalled idle
     and unreported past the grace period; see ``stalled_workers`` and
     ``working_workers`` to tell those apart. ``panes``: a tmux.list_panes()
-    snapshot to judge liveness by (agents.is_alive), when the caller has one."""
+    snapshot to judge liveness by (agents.is_alive), when the caller has one.
+    A ``pane_reader`` can load that snapshot on the first worker that needs it."""
     from brindle import agents
+
+    def alive(worker: Agent) -> bool:
+        snapshot = pane_reader(worker) if pane_reader is not None else panes
+        return agents.is_alive(worker) if snapshot is None else agents.is_alive(worker, snapshot)
 
     return [a for a in agents.tree(db, root_id)[1:]
             if a.mode in agents.REPORTING_MODES and (reviewers or a.mode != "review")
             and (a.result is None or a.status in BUSY or a.pipeline)
             and a.status not in ("paused", "done")
-            and (agents.is_alive(a) if panes is None else agents.is_alive(a, panes))
+            and alive(a)
             and not agents.review_moot(db, a)]
 
 

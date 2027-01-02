@@ -92,10 +92,11 @@ def clear() -> None:
     _tracked_dirty.clear()
     _remotes.clear()
     _git_pointer.cache_clear()
+    _resolved_common.cache_clear()
 
 
 def git_file_stamp(stat: os.stat_result) -> tuple:
-    return (stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size, stat.st_ino)
+    return (stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size, stat.st_ino, stat.st_dev)
 
 
 @lru_cache(maxsize=512)
@@ -119,6 +120,11 @@ def _worktree_gitdir(path: Path, dotgit_stat: os.stat_result | None = None) -> P
     return raw if raw.is_absolute() else (path / raw).resolve()
 
 
+@lru_cache(maxsize=1024)
+def _resolved_common(path: Path) -> Path:
+    return path.resolve()
+
+
 def _common_gitdir(worktree_gitdir: Path) -> Path:
     """The shared gitdir (holds refs/objects) a linked worktree's private
     gitdir points back to, read from its ``commondir`` file. Avoids a
@@ -131,7 +137,17 @@ def _common_gitdir(worktree_gitdir: Path) -> Path:
     if not S_ISREG(stat.st_mode):
         return worktree_gitdir
     rel = _git_pointer(commondir_file, git_file_stamp(stat))
-    return (worktree_gitdir / rel).resolve()
+    unresolved = worktree_gitdir / rel
+    common = _resolved_common(unresolved)
+    # Ancestor symlinks can change independently of commondir. Verify the
+    # directory identity before reusing its resolved name.
+    try:
+        if os.path.samefile(unresolved, common):
+            return common
+    except OSError:
+        pass
+    _resolved_common.cache_clear()
+    return _resolved_common(unresolved)
 
 
 def read_head(path: str | Path) -> str | None:
@@ -174,14 +190,20 @@ _BAD_REF_CHARS = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]")
 
 
 def _loose_ref_path(private: Path, common: Path, ref: str) -> Path | None:
+    directory = private if ref.startswith(("refs/bisect/", "refs/worktree/", "refs/rewritten/")) else common
+    return _validated_ref_path(directory, ref)
+
+
+@lru_cache(maxsize=2048)
+def _validated_ref_path(directory: Path, ref: str) -> Path | None:
     if (not ref.startswith("refs/") or ref.endswith(".") or ".." in ref or "@{" in ref
             or _BAD_REF_CHARS.search(ref)
             or any(not part or part.startswith(".") or part.endswith(".lock") for part in ref.split("/"))):
         return None
-    directory = private if ref.startswith(("refs/bisect/", "refs/worktree/", "refs/rewritten/")) else common
     return directory / ref
 
 
+@lru_cache(maxsize=1024)
 def _ref_file(common_gitdir: Path, ref: str) -> Path:
     if ref.startswith("origin/"):
         return common_gitdir / "refs" / "remotes" / ref

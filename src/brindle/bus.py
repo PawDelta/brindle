@@ -121,6 +121,35 @@ def record_stage(c, day: str, repo: str, stage: str, new: list[float]) -> None:
                _percentile(sorted(values), 0.9), json.dumps(values)))
 
 
+# Events are append-only by id. Pruning can delete an interior row when
+# timestamps are out of order, so the extent checks counts as well as bounds.
+_STAGE_EVENTS = (" FROM events WHERE ts < ? AND kind IN"
+                 " ('pipeline.reported', 'review.started', 'pipeline.review', 'pipeline.merged',"
+                 " 'pipeline.removed') AND workspace_id IS NOT NULL")
+
+
+def stage_event_extent(c, cutoff: float, last_id: int, previous_cutoff: float) -> tuple:
+    """Bounds and counts for an append-only stream, including its cached prefix."""
+    first, last, count, prefix, previous = c.execute(
+        "SELECT min(id), max(id), count(*), count(CASE WHEN id<=? THEN 1 END),"
+        " count(CASE WHEN id<=? AND ts<? THEN 1 END)"
+        + _STAGE_EVENTS, (last_id, last_id, previous_cutoff, cutoff)).fetchone()
+    return first, last or 0, count, prefix, previous
+
+
+def stage_event_rows(c, cutoff: float, after_id: int | None = None):
+    """Read the replay inputs in publication order, optionally after a cached prefix."""
+    sql = "SELECT ts, kind, repo_root, workspace_id, agent_id, payload" + _STAGE_EVENTS
+    if after_id is None:
+        return c.execute(sql + " ORDER BY id", (cutoff,)).fetchall()
+    return c.execute(sql + " AND id>? ORDER BY id", (cutoff, after_id)).fetchall()
+
+
+def open_stages(c) -> dict:
+    return {(r[0], r[1], r[2]): r[3] for r in c.execute(
+        "SELECT workspace_id, stage, who, ts FROM stage_open")}
+
+
 def stage_samples(c, cutoff: float) -> tuple[dict, dict]:
     """Read unrolled stage durations and remaining open stages before cutoff.
 
@@ -129,21 +158,23 @@ def stage_samples(c, cutoff: float) -> tuple[dict, dict]:
     whose start event has already been pruned. Each sample belongs to the day
     its stage ended; rolled-up samples are absent from these retained events.
     """
-    kinds = ("pipeline.reported", "review.started", "pipeline.review", "pipeline.merged",
-             "pipeline.removed")
-    rows = c.execute(
-        f"SELECT ts, kind, repo_root, workspace_id, agent_id, payload FROM events WHERE ts < ? AND kind IN"
-        f" ({','.join('?' * len(kinds))}) AND workspace_id IS NOT NULL ORDER BY id",
-        (cutoff, *kinds)).fetchall()
+    return replay_stage_events(stage_event_rows(c, cutoff), open_stages(c))
+
+
+def replay_stage_events(rows, opened: dict) -> tuple[dict, dict]:
     # (workspace, stage, reviewer or "") -> start ts
-    open_at = {(r[0], r[1], r[2]): r[3] for r in c.execute(
-        "SELECT workspace_id, stage, who, ts FROM stage_open")}
+    open_at = opened.copy()
     samples: dict[tuple[str, str, str], list[float]] = {}
+    days: dict[tuple[int, int], str] = {}
 
     def end(r, stage: str, who: str = "") -> None:
         began = open_at.pop((r["workspace_id"], stage, who), None)
         if began is not None:
-            day = time.strftime("%Y-%m-%d", time.gmtime(r["ts"]))
+            utc = time.gmtime(r["ts"])
+            key = (utc.tm_year, utc.tm_yday)
+            day = days.get(key)
+            if day is None:
+                day = days[key] = time.strftime("%Y-%m-%d", utc)
             samples.setdefault((day, r["repo_root"] or "", stage), []).append(r["ts"] - began)
 
     for r in rows:

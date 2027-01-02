@@ -304,9 +304,11 @@ def _shared_panes(db: DB) -> tuple[Any, dict[str, str]]:
 @_read_json
 def list_sessions(db: DB, request: Request) -> Any:
     from brindle.provider_switch import quota_wait
+    from brindle.view_reads import ViewReads
 
     repo = _need_repo(request)
     panes, owners = _shared_panes(db)
+    db = ViewReads(db)
     live = [SessionDTO.from_agent(s.root, s.goal, quota_wait(db, s.root.id)).to_json() for s in sessions.live(db, repo, panes, owners)]
     paused = [SessionDTO.from_agent(s.root, sessions.goal_line(db, s.root)).to_json()
               for s in sessions.paused(db, repo, panes, owners) if s.root.dismissed_at is None]
@@ -408,7 +410,7 @@ def _snapshot_rows(db: DB, repo: str | None, read_screens: bool = True) -> list[
     known_cpu_ms = (cpu_clock() - known_cpu) * 1000
     render_began = time.monotonic()
     render_cpu = cpu_clock()
-    rows = view.snapshot(db, repo, read_screens=False, known_git=known)
+    rows = view.snapshot(db, repo, read_screens=False, known_git=known, omit_finished_reviews=True)
     render_wall_ms = (time.monotonic() - render_began) * 1000
     render_cpu_ms = (cpu_clock() - render_cpu) * 1000
     view.warm_later(known.pending)
@@ -475,10 +477,11 @@ def goal(db: DB, request: Request) -> Any:
         return None
     from brindle.autopilot import goal_activity, milestone_phases
 
-    phase = session_review.goal_phase(db, ap.root_id)
+    tree = agents.tree(db, ap.root_id)
+    phase = session_review.goal_phase(db, ap.root_id, tree=tree)
     return GoalDTO.from_autopilot(ap, db.milestones(ap.root_id),
-                                  milestone_phases(db, ap.root_id), phase,
-                                  goal_activity(db, ap.root_id),
+                                  milestone_phases(db, ap.root_id, tree=tree), phase,
+                                  goal_activity(db, ap.root_id, tree=tree),
                                   session_review.session_pr_state(
                                       db, ap.root_id, phase[1] if phase[0] == "pr_open" else None),
                                   drifting=session_sync.drifting(db, ap.root_id)).to_json()
@@ -895,7 +898,7 @@ def get_routing(db: DB, request: Request) -> Any:
 
     if request.query_params.get("learned") != "0":
         return _routing(db, request, learn=True)
-    with providers.no_sign_in_probes(), keystore.no_prompts():
+    with providers.no_sign_in_probes(), keystore.no_prompts(), config.reading_repo_config():
         return _routing(db, request, learn=False)
 
 

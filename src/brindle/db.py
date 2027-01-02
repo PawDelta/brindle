@@ -136,6 +136,7 @@ CREATE TABLE IF NOT EXISTS agents (
     failed_why TEXT,               -- why its status is 'failed': auth | model | delivery (service.inbox)
     name TEXT                      -- a session root's name, given by the person (POST /sessions/{root}/rename)
 );
+CREATE INDEX IF NOT EXISTS agents_parent_created ON agents(parent_id, created_at);
 -- The milestone current when a worker was assigned (agents.spawn). A table of
 -- its own: released tables never gain columns (see session_repo_branches).
 CREATE TABLE IF NOT EXISTS agent_milestones (
@@ -732,6 +733,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS tasks_repo_root ON tasks(repo_root);
 CREATE INDEX IF NOT EXISTS tasks_state_created ON tasks(state, created_at);
+CREATE INDEX IF NOT EXISTS tasks_caller_state ON tasks(caller_id, state);
 -- Keep the chain when a replacement is itself cancelled. Requeueing either
 -- id must find the same latest attempt, even across process restarts.
 CREATE TABLE IF NOT EXISTS task_requeues (
@@ -4867,15 +4869,22 @@ class DB:
             found.update((row["id"], _load(Agent, row)) for row in rows)
         return found
 
-    def list_agents(self, workspace_id: str | None = None) -> list[Agent]:
+    def list_agents(self, workspace_id: str | None = None, *,
+                    exclude_workspaces: set[str] | None = None) -> list[Agent]:
         if workspace_id:
+            if exclude_workspaces and workspace_id in exclude_workspaces:
+                return []
             rows = self.conn.execute(
                 "SELECT a.*, r.agent FROM agents a LEFT JOIN agent_roles r ON r.agent_id=a.id "
                 "WHERE a.workspace_id=? ORDER BY a.created_at", (workspace_id,)
             )
         else:
-            rows = self.conn.execute("SELECT a.*, r.agent FROM agents a "
-                                     "LEFT JOIN agent_roles r ON r.agent_id=a.id ORDER BY a.rowid")
+            query = "SELECT a.*, r.agent FROM agents a LEFT JOIN agent_roles r ON r.agent_id=a.id"
+            params: tuple[str, ...] = ()
+            if exclude_workspaces:
+                query += " WHERE a.workspace_id NOT IN (SELECT value FROM json_each(?))"
+                params = (json.dumps(sorted(exclude_workspaces)),)
+            rows = self.conn.execute(query + " ORDER BY a.rowid", params)
             # Sorted here: SQLite's sorter copies every wide row, most of this read's cost.
             return sorted(_load_all(Agent, rows), key=lambda a: a.created_at)
         return _load_all(Agent, rows)

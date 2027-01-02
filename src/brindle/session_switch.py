@@ -253,6 +253,14 @@ def _resume_claim(db: DB, root_id: str):
                            "AND state IN ('handed_over', 'resuming')", (root_id, root_id)).fetchone()
 
 
+def completed_receipt(db: DB, root_id: str) -> dict | None:
+    row = db.conn.execute(
+        "SELECT to_provider AS provider, workers_moved FROM session_switches "
+        "WHERE new_root_id=? AND state='done'", (root_id,),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
 def recovery_billing_revision(db: DB, root_id: str, provider: str, now: float) -> str | None:
     """A named CLI selection can authorize the transferred session's current launch route."""
     claim = _resume_claim(db, root_id)

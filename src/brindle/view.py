@@ -499,6 +499,10 @@ def agent_entry(db: DB, a: Agent, *, detail: bool = False,
             subagents=visible,
         )
         if a.parent_id is None and a.mode == "interactive":
+            from brindle.session_switch import completed_receipt
+
+            if completed_receipt(db, a.id) is not None:
+                entry["provider_switch_done"] = True
             ap = db.get_autopilot(a.id)
             entry.update(session_name=a.name, session_summary=ap.summary if ap else None)
     return entry
@@ -653,21 +657,30 @@ def _one_look() -> Iterator[None]:
 
 @_one_look()
 def snapshot(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
-             read_screens: bool = True, known_git: KnownGit | None = None) -> list[dict]:
+             read_screens: bool = True, known_git: KnownGit | None = None,
+             *, omit_finished_reviews: bool = False) -> list[dict]:
     """What the sidebar shows: agents closed with `brindle close`, and stopped
     sessions with nothing left running, are left out, as is a worktree
     whose agents are all left out that way, and a finished worktree whose
     branch is already merged (see ``retired``). ``read_screens`` False
     reads no agent's screen (see ``agent_entry``). ``known_git``: take git
     counts only from it (no git for a workspace this process hasn't counted
-    yet; see ``KnownGit``) instead of counting every workspace first."""
-    db = ViewReads(db)
-    now = time.time()
-    by_parent = db.all_native_subagents()
+    yet; see ``KnownGit``) instead of counting every workspace first.
+    ``omit_finished_reviews`` hides completed private checkouts from the app."""
     if panes is None:
         panes = tmux.list_panes()
+    finished_reviews = set()
+    db = ViewReads(db, finished_reviews=finished_reviews)
+    if omit_finished_reviews:
+        from brindle.pr_review import finished_private_workspaces
+
+        with db.snapshot():
+            finished_reviews.update(finished_private_workspaces(db, panes, db.find_workspaces()))
+    now = time.time()
+    by_parent = db.all_native_subagents()
     alive = live_agents(db, panes)
-    found = [(ws, db.list_agents(ws.id)) for ws in session_workspaces(db, repo_root)]
+    found = [(ws, db.list_agents(ws.id)) for ws in session_workspaces(db, repo_root)
+             if ws.id not in finished_reviews]
     by_id = {a.id: a for _, everyone in found for a in everyone}
     newest_live_root = max((a.created_at for a in by_id.values()
                             if a.id in alive and not a.parent_id and a.mode == "interactive"),

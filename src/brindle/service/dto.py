@@ -159,6 +159,7 @@ class AgentDTO(_DTO):
     id: str
     profile: str
     provider: str
+    provider_switch_done: bool | None = None
     surface: Literal["native", "terminal"]
     accepts_files: bool = False
     status: str

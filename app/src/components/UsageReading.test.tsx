@@ -6,7 +6,7 @@ import { ONBOARDED_KEY } from "../api/providers";
 import { DaemonClient, type Usage } from "../api/client";
 import type { Forecast, SessionDTO } from "../api/schema";
 import { when } from "../screens/Account/usage";
-import { UsageProvider, useUsage } from "../store/usage";
+import { UsageContext, UsageProvider, useUsage } from "../store/usage";
 import { BASE_URL, FakeDaemon, TOKEN, freshProviders, type DaemonData } from "../test/fakeDaemon";
 import { REPO, root } from "../test/fixtures";
 import { DESIGN_NOW, usageScenario, type UsageScenario } from "../test/usage";
@@ -92,6 +92,51 @@ const fiveHourOnly = (used: number): Usage => {
 };
 
 describe("the open session's usage reading", () => {
+  it("refreshes forecasts when the usage reading changes", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }] });
+    const { client, store, sync } = connectDaemon(daemon);
+    const asked = () => daemon.requests.filter((r) => r.method === "GET" && r.path === "/routing").length;
+    const tree = (usage: Usage) => inTestContext(
+      <UsageContext.Provider value={{ usage, saved: [], checking: false, error: null, reload: async () => {} }}>
+        <SessionUsage repo={REPO} agent={{ provider: "claude" }} onOpen={() => {}} />
+      </UsageContext.Provider>, { client, store }, { daemon: true, sessions: true, providers: true },
+    );
+    const initial = usageScenario("normal");
+    const view = render(tree(initial));
+    await waitFor(() => expect(asked()).toBe(1));
+    const same = structuredClone(initial);
+    for (const provider of same.providers) {
+      if (provider.provider === "codex") provider.updated_at = Date.now() / 1000 + 60;
+    }
+    await act(async () => { view.rerender(tree(same)); });
+    expect(asked()).toBe(1);
+    await act(async () => { view.rerender(tree(usageScenario("near"))); });
+    expect(asked()).toBe(2);
+    sync.stop();
+  });
+
+  it("refreshes an expired forecast on an equivalent usage poll", async () => {
+    const expiry = Date.now() / 1000 + 30;
+    const daemon = new FakeDaemon({ routingForecast: [
+      { ...forecastOf("claude", "shortfall"), next_expiry: expiry },
+    ], routingSaving: ["claude"] });
+    const { client, store, sync } = connectDaemon(daemon);
+    const usage = usageScenario("normal");
+    const tree = () => inTestContext(
+      <UsageContext.Provider value={{ usage: structuredClone(usage), saved: [], checking: false, error: null, reload: async () => {} }}>
+        <SessionUsage repo={REPO} agent={{ provider: "claude" }} onOpen={() => {}} />
+      </UsageContext.Provider>, { client, store }, { daemon: true, sessions: true, providers: true },
+    );
+    const view = render(tree());
+    await waitFor(() => expect(bar()?.dataset.tone).toBe("warn"));
+    daemon.data.routingForecast = [forecastOf("claude", "unknown")];
+    daemon.data.routingSaving = [];
+    vi.setSystemTime((expiry + 1) * 1000);
+    await act(async () => { view.rerender(tree()); });
+    expect(bar()?.dataset.tone).not.toBe("warn");
+    sync.stop();
+  });
+
   it.each(["normal", "several"] as const)("the header shows usage and warnings, the foot's pill opens Account, and theme choices live in Settings (%s)", async (scenario) => {
     const { daemon } = app(scenario, { account: { signed_in: true, name: "Alex Rivera", plan: "pro" }, providers: freshProviders({ antigravity: { path: "/bin/agy", version: "1" } }) });
     await waitFor(() => expect(usageAsked(daemon)).toBeGreaterThan(0));

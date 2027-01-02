@@ -23,15 +23,16 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
+from functools import lru_cache, wraps
 from pathlib import Path
 from typing import BinaryIO, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from brindle import filelock, subscription_usage
-from brindle.config import RepoConfig, brindle_home
+from brindle.config import FileRevision, RepoConfig, brindle_home, file_revision, read_at_revision
 
 CLAUDE_FRESH_SECONDS = 15 * 60   # the status line only reports while a session runs
 CODEX_REFRESH_SECONDS = 30       # how often get() re-reads the newest rollout
@@ -228,6 +229,48 @@ def _load() -> dict:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+@lru_cache(maxsize=4)
+def _read_store(file: Path, revision: FileRevision) -> dict:
+    """Parse one revision for readers. Store writers always load their own dict."""
+    data = json.loads(read_at_revision(file, revision) or "")
+    return data if isinstance(data, dict) else {}
+
+
+def _read_data() -> dict:
+    file = path()
+    try:
+        return _read_store(file, file_revision(file))
+    except (OSError, ValueError):
+        return _load()
+
+
+_forecast_reads: ContextVar[dict | None] = ContextVar("quota_forecast_reads", default=None)
+
+
+@contextmanager
+def forecast_reads():
+    """Share route checks and live readings within a display forecast."""
+    token = _forecast_reads.set({})
+    try:
+        yield
+    finally:
+        _forecast_reads.reset(token)
+
+
+def _forecast_cached(fn):
+    @wraps(fn)
+    def wrapped(provider, *, env=None, auth=None, **kwargs):
+        memo = _forecast_reads.get()
+        if memo is None:
+            return fn(provider, env=env, auth=auth, **kwargs)
+        key = fn, provider, tuple(sorted((env or {}).items())), auth, tuple(sorted(kwargs.items()))
+        if key not in memo:
+            memo[key] = fn(provider, env=env, auth=auth, **kwargs)
+        return memo[key]
+
+    return wrapped
 
 
 @contextmanager
@@ -636,6 +679,7 @@ def _live(provider: str, q: Quota, now: float) -> Quota:
     return q
 
 
+@_forecast_cached
 def get(provider: str, *, identity_key: str | None = None, now: float | None = None,
         repo_root: str | None = None, env: dict[str, str] | None = None, auth: str | None = None) -> Quota | None:
     """What's known about ``provider`` at ``now`` (default the clock):
@@ -646,11 +690,15 @@ def get(provider: str, *, identity_key: str | None = None, now: float | None = N
     if identity_key is None:
         scope = _route_scope(provider, repo_root=repo_root, env=env, auth=auth)
         if scope is not None:
-            return _route_limit_only(provider, _load(), now, route=scope)
+            return _route_limit_only(provider, _read_data(), now, route=scope)
     if provider == "codex":
-        _refresh_codex_lazily()
+        memo = _forecast_reads.get()
+        if memo is None or "codex refreshed" not in memo:
+            _refresh_codex_lazily()
+            if memo is not None:
+                memo["codex refreshed"] = True
     key = identity_key if identity_key is not None else subscription_usage.cache_key(provider)
-    data = _load()
+    data = _read_data()
     if not key:
         return _route_limit_only(provider, data, now)
     entry = data.get(key)
@@ -785,6 +833,7 @@ def _effective_route_env(provider: str, repo_root: str | None = None,
     return out
 
 
+@_forecast_cached
 def _route_scope(provider: str, *, repo_root: str | None = None,
                  env: dict[str, str] | None = None, auth: str | None = None) -> str | None:
     """Secret-free fingerprint for a non-subscription corporate route (API key,
@@ -1643,6 +1692,31 @@ def _windows_from_limits(limits: dict, *, now: float | None = None) -> list[Wind
     return _parse_codex_rate_limits(limits, time.time() if now is None else now)[0]
 
 
+@lru_cache(maxsize=8)
+def _rollout_rate_lines(rollout: Path, revision: FileRevision | None, scope: CodexUsageScope | None,
+                        tail_bytes: int) -> list[tuple[int, bytes]]:
+    """Reuse the scan of an unchanged tail, including a tail with no quota events.
+    Raises when the file read isn't ``revision``, so only a matching read is kept."""
+    with rollout.open("rb") as f:
+        opened = file_revision(f.fileno())
+        if revision is not None and opened != revision:
+            raise OSError("rollout changed while opening")
+        tail_start = max(0, opened.size - tail_bytes)
+        if scope is not None and _codex_rollout_owner(f) != scope.owner:
+            return []
+        f.seek(tail_start)
+        raw_tail = f.read()
+        if revision is not None and file_revision(f.fileno()) != revision:
+            raise OSError("rollout changed while reading")
+    raw_lines: list[tuple[int, bytes]] = []
+    pos = tail_start
+    for chunk in raw_tail.splitlines(keepends=True):
+        if b'"rate_limits"' in chunk:
+            raw_lines.append((pos, chunk.rstrip(b"\r\n")))
+        pos += len(chunk)
+    return raw_lines
+
+
 def _codex_rollout_state(
     rollout: Path, now: float, *, seen_at: dict[str, float] | None = None,
     scope: CodexUsageScope | None = None,
@@ -1652,20 +1726,13 @@ def _codex_rollout_state(
     overage_unlimited, observed_events, read_at)``: ``read_at`` is the plan
     event's time (first seen, for one without its own; None: unknown)."""
     try:
-        size = rollout.stat().st_size
-        tail_start = max(0, size - ROLLOUT_TAIL_BYTES)
-        with rollout.open("rb") as f:
-            if scope is not None and _codex_rollout_owner(f) != scope.owner:
-                return False, [], None, False, {}, None
-            f.seek(tail_start)
-            raw_tail = f.read()
+        try:
+            raw_lines = _rollout_rate_lines(rollout, file_revision(rollout), scope, ROLLOUT_TAIL_BYTES)
+        except OSError:
+            # Codex appends while it works: read such a file without keeping the result.
+            raw_lines = _rollout_rate_lines.__wrapped__(rollout, None, scope, ROLLOUT_TAIL_BYTES)
     except (OSError, ValueError):
         return False, [], None, False, {}, None
-    raw_lines: list[tuple[int, bytes]] = []
-    pos = 0
-    for chunk in raw_tail.splitlines(keepends=True):
-        raw_lines.append((tail_start + pos, chunk.rstrip(b"\r\n")))
-        pos += len(chunk)
     prior = seen_at or {}
     observed: dict[str, float] = {}
     saw_event = False
@@ -1675,8 +1742,6 @@ def _codex_rollout_state(
     overage_unlimited = False
     read_at: float | None = None
     for abs_offset, raw_line in reversed(raw_lines):
-        if b'"rate_limits"' not in raw_line:
-            continue
         line = raw_line.decode("utf-8", errors="replace")
         try:
             event = json.loads(line)
@@ -1795,7 +1860,7 @@ def refresh_codex(home: Path | None = None) -> bool:
     if not rollout:
         return False
     now = time.time()
-    old = _load().get("codex")
+    old = _read_data().get("codex")
     prev_seen = old.get("event_seen") if isinstance(old, dict) and isinstance(old.get("event_seen"), dict) else {}
     saw_event, windows, limited_until, overage_unlimited, observed, read_at = (
         _codex_rollout_state(rollout, now, seen_at=prev_seen)
@@ -1823,7 +1888,7 @@ def refresh_codex(home: Path | None = None) -> bool:
 
 
 def _refresh_codex_lazily() -> None:
-    entry = _load().get("codex")
+    entry = _read_data().get("codex")
     if isinstance(entry, dict) and time.time() - (_number(entry.get("updated_at")) or 0) < CODEX_REFRESH_SECONDS:
         return
     try:

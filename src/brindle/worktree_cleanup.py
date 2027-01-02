@@ -490,10 +490,14 @@ def sweep(db, now: float | None = None) -> list[str]:
 
     Never raises: a step that fails is logged and the others still run.
     """
-    from brindle import sessions
+    from brindle import pr_review, sessions
 
     now = time.time() if now is None else now
     done: list[str] = []
+    try:
+        done += pr_review.sweep_leftovers(db)
+    except Exception:  # noqa: BLE001
+        log.exception("brindle: the finished PR review checkout sweep failed")
     try:
         roots = disk._repos(db, None)
         session_roots = {paths.key(ws.repo_root): ws.repo_root for ws in db.find_workspaces()}
