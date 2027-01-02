@@ -968,6 +968,13 @@ def test_starting_a_session_leaves_a_conflict_to_its_supervisor_and_resolver(db,
     assert [t.caller_id for t in db.list_tasks()] == ["lead"]
 
 
+def test_starting_a_session_over_uncommitted_changes_warns_the_person(db, sess, other, told):
+    commit(other, "hot.py", "fix\n", push=True)
+    (Path(sess.path) / "app.py").write_text("unsaved\n")
+
+    assert [n.tone for n in svc.pull_main(db, sess)] == ["warn"]     # only they can commit their own edits
+
+
 @pytest.mark.slow("creates a real upstream conflict, merges its resolution, then merges the previously blocked worker")
 def test_drift_flag_sync_resolver_once_only(db, repo, sess, other, told, monkeypatch):
     def choose(*a, decision=None, **kw):

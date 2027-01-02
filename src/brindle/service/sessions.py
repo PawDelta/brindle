@@ -268,7 +268,7 @@ def pull_main(db: DB, ws: Workspace) -> list[Note]:
     """Before a session starts or resumes in ``ws``: merge origin's default
     branch into its branch (brindle.session_sync), before any worker runs."""
     text = session_sync.on_session_start(db, ws)
-    return [Note(text, "ok")] if text else []
+    return [Note(text, "ok" if text.startswith("brindle merged") else "warn")] if text else []
 
 
 def tidy_branch(db: DB, ws: Workspace) -> tuple[Workspace, list[Note]]:

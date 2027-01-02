@@ -929,15 +929,18 @@ def _awaiting_landing(db: DB, ws: Workspace) -> bool:
 
 def on_session_start(db: DB, ws: Workspace) -> str | None:
     """A session starting or resuming in ``ws``: pull the default branch in
-    before any worker starts. What it merged, for the person, or None.
-    A sync that couldn't finish asks nothing of them: brindle queues a
-    resolver or tries again, and a conflict that isn't getting resolved is in
-    the Inbox (``needs_you``)."""
+    before any worker starts. What the person should hear, or None:
+    what it merged, or that uncommitted changes kept it from merging. Anything
+    else asks nothing of them: brindle queues a resolver or tries again, and a
+    conflict that isn't getting resolved is in the Inbox (``needs_you``)."""
     try:
         out = sync(db, ws)
     except Exception:  # noqa: BLE001 - a session always starts
         log.exception("brindle: syncing %s at start failed", ws.branch)
         return None
+    if out and out.state == "behind":
+        return (f"{ws.path} has uncommitted changes, so brindle didn't bring in the latest "
+                f"{default_branch(ws.repo_root)}. Commit them, and brindle does it at the session's next merge.")
     return out.text if out and out.state == "synced" else None
 
 
