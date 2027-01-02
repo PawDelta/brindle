@@ -11,7 +11,9 @@ from brindle.db import Agent, Workspace
 def repo(tmp_path, monkeypatch):
     monkeypatch.setattr(visuals, "enabled", lambda: True)
     monkeypatch.setattr(signin_pause, "_read_state", lambda: {})
-    monkeypatch.setattr(inbox_related, "_BUDGET", 1)
+    # A busy machine must not turn a result into "still searching" (None): the speed isn't under test.
+    monkeypatch.setattr(inbox_related, "_BUDGET", 30)
+    monkeypatch.setattr(inbox_related, "_SEARCH_BUDGET", 30)
     return str(tmp_path)
 
 
@@ -201,15 +203,12 @@ def test_slow_search_yields_to_inbox_and_caches_for_next_lookup(db, repo, tmp_pa
             patch.setattr(inbox_related, "_pool", pool)
             patch.setattr(kb, "search", held_search)
             patch.setattr(inbox_related, "_BUDGET", 0.2)
-            # A slow machine mustn't abandon the search that the next lookup reads from the cache.
-            patch.setattr(inbox_related, "_SEARCH_BUDGET", 30)
             try:
                 assert inbox_related.related(db, query, repo_root=repo, person=None) is None
             finally:
                 released.set()
     assert completed == [True]
     monkeypatch.setattr(kb, "search", lambda *args, **kwargs: pytest.fail("the next lookup should use the cache"))
-    monkeypatch.setattr(inbox_related, "_BUDGET", 5)  # the cached read is under test, not its speed
     assert [r.kind for r in inbox_related.related(db, query, repo_root=repo, person=None)] == ["document"]
     monkeypatch.setattr(inbox_related, "monotonic", lambda: 10.0)
     assert inbox_related.related(db, query, repo_root=repo, person=None, deadline=10.0) is None

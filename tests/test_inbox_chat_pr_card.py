@@ -2,7 +2,7 @@ import re
 
 import pytest
 
-from brindle import agents, autopilot, mcp_server
+from brindle import agents, autopilot, inbox_related, mcp_server
 from brindle.daemon import routes_actions, session_review
 from brindle.db import Agent, DB, Workspace
 from brindle.service import inbox
@@ -23,6 +23,9 @@ def db(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_server, "DB", lambda: db)
     monkeypatch.setenv("BRINDLE_AGENT_ID", "root")
     monkeypatch.setattr(inbox, "_opened_pr", lambda *args, **kwargs: ("head1", None))
+    # A busy machine must not turn a question's related items into "still searching" (None).
+    monkeypatch.setattr(inbox_related, "_BUDGET", 30)
+    monkeypatch.setattr(inbox_related, "_SEARCH_BUDGET", 30)
     return db
 
 
