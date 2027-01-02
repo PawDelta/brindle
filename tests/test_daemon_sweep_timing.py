@@ -3,6 +3,7 @@ import threading
 from functools import partial
 from types import SimpleNamespace
 
+import pytest
 from starlette.testclient import TestClient
 
 from brindle import debuglog, login_shell_env, spawn, sweep_timing, upgrade
@@ -86,6 +87,7 @@ def test_report_counts_requests_their_threads_and_the_cpu_nothing_timed(monkeypa
     assert "since_start_cpu_ms=117.0 since_start_untimed_cpu_ms=25.0" in caplog.messages[-1]
 
 
+@pytest.mark.variant("a job that outlives the recent window and ends between two reports, on its own thread")
 def test_report_never_credits_a_long_job_with_more_cpu_than_the_total(monkeypatch, db, caplog):
     clock = Clock()
     used = {}       # each thread's own CPU, as thread_time_ns counts it
@@ -117,7 +119,7 @@ def test_report_never_credits_a_long_job_with_more_cpu_than_the_total(monkeypatc
     monkeypatch.setattr(routes_actions, "_spawn", spawn_job)
     routes_actions.start_job("long", work)
     try:
-        working.wait()
+        assert working.wait(10)
         sweep_timing.report()
         assert "job long" not in timings.snapshot()
         clock.advance(wall=600_000)     # the minute that CPU was used in has left the recent totals
