@@ -68,7 +68,7 @@ import time
 from sqlite3 import Connection, Row
 from typing import Any
 
-from brindle import approval_sources, bus, plan_docs, plans, visuals
+from brindle import approval_sources, bus, paths, plan_docs, plans, visuals
 from brindle.db import DB, PERSON_SENDER, Agent
 from brindle.service.errors import ServiceError
 
@@ -176,16 +176,30 @@ def request(db: DB, caller: Agent | None, plan_id: str, version: Any, rev: Any, 
     return view
 
 
-def current(db: DB, root_id: str) -> dict | None:
-    """The session's request that still counts, ``open`` or ``accepting``, as the view. Writes nothing.
-    ``locked`` under another sign-in; None for a kept plan that isn't this account's."""
+def _listed(db: DB, where: str, *args: Any) -> list[dict]:
+    """Every request that still counts and matches ``where``, oldest first, as views with their session's
+    ``root_id``, but a kept plan's that isn't this account's. Writes nothing."""
     if not visuals.enabled():
-        return None
-    visuals._unlocked(root_id)
-    row = _counting(db.conn, "p.root_id=?", root_id)
-    if row is None or plans.hidden_kept_plans(db, [row["plan_id"]]):
-        return None
-    return _view(row)
+        return []
+    rows = db.conn.execute(f"SELECT r.*, p.root_id AS plan_root, v.title{_COUNTS} AND {where}"
+                           " ORDER BY r.created_at", args).fetchall()
+    hidden = plans.hidden_kept_plans(db, [r["plan_id"] for r in rows]) if rows else set()
+    return [{**_view(r), "root_id": r["plan_root"]} for r in rows if r["plan_id"] not in hidden]
+
+
+def current(db: DB, root_id: str) -> list[dict]:
+    """The session's requests that still count, ``open`` or ``accepting``: one for each plan that asks.
+    ``locked`` under another sign-in."""
+    if visuals.enabled():
+        visuals._unlocked(root_id)
+    return _listed(db, "p.root_id=?", root_id)
+
+
+def waiting(db: DB, repo_root: str | None) -> list[dict]:
+    """Every session's requests the person hasn't answered, for the Inbox. ``repo_root`` None: every repo's."""
+    if repo_root is None:
+        return _listed(db, "r.state=?", OPEN)
+    return _listed(db, f"r.state=? AND {paths.sql_same('v.repo_root')}", OPEN, paths.sql_arg(repo_root))
 
 
 def resolve(db: DB, root_id: str, request_id: str, version: Any, rev: Any, accept: bool, note: Any = None, *,
@@ -215,11 +229,12 @@ def resolve(db: DB, root_id: str, request_id: str, version: Any, rev: Any, accep
     return {"accepted": True, "plan_id": plan_id, "version": version, "draft_rev": done["draft_rev"]}
 
 
-def unopened(c: Connection, *, root_id: str | None = None, plan_id: str | None = None) -> str | None:
-    """The plan (session ``root_id``'s, or ``plan_id``) whose accepted request has no draft here yet, if
-    any. The Library may have opened it already, so the plan can't go on as if nobody had accepted."""
-    row = _counting(c, f"r.state='{ACCEPTING}' AND r.draft_rev IS NULL AND (p.root_id=? OR p.id=?)", root_id, plan_id)
-    return row["plan_id"] if row is not None else None
+def unopened(c: Connection, *, root_id: str | None = None, plan_id: str | None = None) -> list[str]:
+    """The plans (session ``root_id``'s, or ``plan_id``) whose accepted request has no draft here yet, oldest
+    request first. The Library may have opened it already, so none can go on as if nobody had accepted."""
+    return [r["plan_id"] for r in c.execute(
+        f"SELECT r.plan_id{_COUNTS} AND r.state='{ACCEPTING}' AND r.draft_rev IS NULL AND (p.root_id=? OR p.id=?)"
+        " ORDER BY r.created_at", (root_id, plan_id))]
 
 
 def opened(c: Connection, plan_id: str, draft_rev: int) -> None:

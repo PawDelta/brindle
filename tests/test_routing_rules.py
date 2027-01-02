@@ -184,7 +184,7 @@ def test_free_codex_reviewer_pin_uses_scenario_fallback(account, tmp_path, db, m
     assert choice == expected["pick"] and reason
 
 
-@pytest.mark.variant("upgrading a legacy lock must allow fallback beyond its list and preserve the independent reviewer pin")
+@pytest.mark.variant("upgrading must convert a locked list, keep the reviewer pin and honour a higher scope's unlock")
 def test_upgrade_migrates_locked_list_and_preserves_reviewer_pin(brindle_home, tmp_path):
     settings = json.loads((SCENARIOS / "upgrade/config.json").read_text())
     expected = settings.pop("routing_rules")
@@ -194,15 +194,17 @@ def test_upgrade_migrates_locked_list_and_preserves_reviewer_pin(brindle_home, t
     cfg = load_repo_config(tmp_path)
     assert cfg.routing_rules == expected and cfg.agent_models == settings["agent_models"]
     available = lambda n: None if n == "dev.claude-haiku" else "busy"
-    assert cascade.workers(cfg, str(tmp_path), "medium", availability=available).first == "dev.claude-haiku"
+    assert not cascade.workers(cfg, str(tmp_path), "medium", availability=available).order
     # A higher scope unlocking the list takes its Always rule out of the notice too.
     (directory / "config.local.json").write_text('{"routing_locked": {"medium": false}}')
-    assert "medium" not in load_repo_config(tmp_path).migrated_lists
+    unlocked = load_repo_config(tmp_path)
+    assert "medium" not in unlocked.migrated_lists
+    assert cascade.workers(unlocked, str(tmp_path), "medium", availability=available).first == "dev.claude-haiku"
     (directory / "config.local.json").write_text('{"routing_rules": false}')
     assert not cascade.workers(load_repo_config(tmp_path), str(tmp_path), "medium", availability=available).order
 
 
-@pytest.mark.variant("every model of a locked list runs before one that was never on it")
+@pytest.mark.variant("every model of a locked list runs in order, and none that was never on it")
 def test_upgrade_keeps_a_locked_lists_later_backups(db, tmp_path):
     from brindle.service.routing import RoutingPolicy, RoutingPreview
 
@@ -213,7 +215,7 @@ def test_upgrade_keeps_a_locked_lists_later_backups(db, tmp_path):
     cfg = load_repo_config(tmp_path)
     order = cascade.workers(cfg, str(tmp_path), "medium",
                             availability=lambda n: "busy" if n in names[:2] else None).order
-    assert order[:2] == names[2:] and len(order) > 2
+    assert order == names[2:]
     db.set_manual_token_saving(True)
     preview = RoutingPreview(db, cfg, RoutingPolicy.load(str(tmp_path)), None)
     preview.availability = lambda name: "busy" if name == names[0] else None
@@ -238,6 +240,56 @@ def test_removed_and_over_ceiling_worker_pins_have_skip_reasons(brindle_home, tm
     found = cascade.workers(cfg, str(tmp_path), "light", agent="qa", ceiling="light", availability=lambda n: None)
     assert found.first and not set(pins).intersection(found.order)
     assert all(dict(found.skipped).get(pin) for pin in pins)
+
+
+LOCKED = {"routing": {"medium": ["dev.gemini"]}, "routing_locked": {"medium": True}}
+
+
+@pytest.mark.parametrize("settings, agent, expected", [
+    pytest.param({"routing": {"medium": []}, "routing_locked": {"medium": True}}, None, None, id="empty locked size",
+                 marks=pytest.mark.variant("a locked empty list converts to no rule, and must still run nothing")),
+    pytest.param({**LOCKED, "agent_models": {"qa": {"medium": ["dev.gpt"]}}}, "qa", "dev.gpt", id="agent pin",
+                 marks=pytest.mark.variant("the size's lock must not drop an agent's own pin from outside its list")),
+    pytest.param({**LOCKED, "routing_rules": {"medium": {"always": "dev.gemini"}}}, None, "dev.gpt", id="saved rule",
+                 marks=pytest.mark.variant("a rule saved since, even one naming the same model, is a preference")),
+])
+def test_locked_upgrade_worker_never_leaves_its_list(db, tmp_path, monkeypatch, settings, agent, expected):
+    directory = tmp_path / ".brindle"
+    directory.mkdir()
+    (directory / "config.json").write_text(json.dumps({**settings, "learning": "off"}))
+    monkeypatch.setattr(autopilot, "_unavailable", lambda n, *a, **kw: None if n == "dev.gpt" else f"{n} is offline")
+    pick, _, why = autopilot._route_by_weight(db, load_repo_config(tmp_path), str(tmp_path), "medium", "task", None,
+                                              agent=agent)
+    assert pick == expected and ("dev.gemini is offline" in why or agent or not settings["routing"]["medium"])
+
+
+@pytest.mark.parametrize("settings, held", [
+    pytest.param({"reviewer": "review.gemini", "routing_locked": {"reviewer": True}}, True, id="locked reviewer",
+                 marks=pytest.mark.variant("the reported bug: an updated reviewer lock fell back to an unlisted model")),
+    pytest.param({"reviewer": "review.gemini", "routing_locked": {"reviewer": True}, "agent_models": {
+        "reviewer": dict.fromkeys(("light", "medium", "heavy", "advanced"), ["review.gemini"])}}, True, id="size pins",
+                 marks=pytest.mark.variant("size pins take a separate path from the reviewer lock")),
+    pytest.param({"reviewer": "review.gemini"}, False, id="unlocked",
+                 marks=pytest.mark.variant("an unlocked reviewer still falls back")),
+])
+def test_locked_upgrade_reviewer_never_leaves_its_list(db, tmp_path, monkeypatch, settings, held):
+    repo = str(tmp_path)
+    directory = tmp_path / ".brindle"
+    directory.mkdir()
+    (directory / "config.json").write_text(json.dumps(settings))
+    ws = Workspace("ws", repo, "feat", "branch", "feat", "main", repo, None, "", 0)
+
+    def check(name, *args, **kwargs):
+        if name != "review.gpt":
+            raise agents.AgentError(f"{name} is offline")
+
+    monkeypatch.setattr(agents, "_reviewer_can_run", check)
+    cfg = load_repo_config(repo)
+    if held:
+        with pytest.raises(agents.AgentError, match="review.gemini is offline"):
+            agents._review_choice(db, ws, None, cfg)
+    else:
+        assert agents._review_choice(db, ws, None, cfg)[0] == "review.gpt"
 
 
 def test_invalid_scoped_rule_rejected_at_load(brindle_home, tmp_path):

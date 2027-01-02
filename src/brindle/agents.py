@@ -8213,13 +8213,13 @@ def _reviewer_pool(db: DB, ws: Workspace, cfg: RepoConfig, worker: Agent | None,
                    parent_id: str | None = None, provider: str | None = None,
                    preview: bool = False, user_library: bool = False) -> _ReviewerPool:
     """Build the candidate pool shared by initial review and recovery."""
-    from brindle import cascade, review_scope, routing_rules
+    from brindle import autopilot, cascade, review_scope, routing_rules
     from brindle.profiles import existing_profiles
 
     legacy = cfg.routing_rules is False
     library = None if user_library else ws.repo_root
     rule = {} if legacy else cfg.routing_rules.get("reviewer", {})
-    pinned = profile is not None or (legacy and bool(cfg.routing_locked.get("reviewer")))
+    pinned = profile is not None or autopilot.tier_locked(cfg, "reviewer")
     cheap = None
     size_pool = None
     review_pin = existing_profiles([cfg.review_profile], library)
@@ -8229,7 +8229,9 @@ def _reviewer_pool(db: DB, ws: Workspace, cfg: RepoConfig, worker: Agent | None,
         overrides = cfg.agent_models["reviewer"]
         size_pool = review_scope.model_order(cfg, size)
         pins.extend(overrides.get(size, []))
-        pinned = legacy and (size in overrides or bool(cfg.routing_locked.get(size)))
+        # A reviewer rule saved since outranks the size's old lock.
+        pinned = (size in overrides or autopilot.tier_locked(cfg, size) if legacy    # an empty list is a choice too
+                  else pinned or (not rule and autopilot.tier_locked(cfg, size)))
     if profile is not None:
         candidates = [profile]
     elif size_pool is not None:
@@ -8249,11 +8251,13 @@ def _reviewer_pool(db: DB, ws: Workspace, cfg: RepoConfig, worker: Agent | None,
                 candidates.insert(0, cheap)
     candidates = cascade.on_provider(candidates, library, provider)
     pool = candidates if pinned or (legacy and size_pool is not None) else [*candidates, *cascade.REVIEWERS]
-    if not legacy and profile is None:
+    if not legacy and not pinned:
         pool = [*routing_rules.preferences(rule, pins), *pool]
         # The cheap built-in review profiles require the sizing checks above.
         known = [*pool, review_scope.LIGHT_PROFILE, review_scope.CODEX_LIGHT_PROFILE]
         pool.extend(cascade.role_models(library, "reviewer", known))
+    elif not legacy and profile is None:
+        pool = [*pins, *pool]    # a pin that is gone is named in the error
     if extra and not pinned:
         pool = [*pool, extra]
     if profile is None:
@@ -8263,8 +8267,6 @@ def _reviewer_pool(db: DB, ws: Workspace, cfg: RepoConfig, worker: Agent | None,
     pool = cascade.on_provider(pool, library, provider)
     deferred = set()
     if not pinned and db.manual_token_saving():
-        from brindle import autopilot
-
         deferred = {n for n in pool if autopilot._on_claude(n, library)}
         # Keep a selected Claude reviewer's cheaper variant ahead of it. Sizing
         # can also add Claude to a non-Claude choice, which stays automatic.

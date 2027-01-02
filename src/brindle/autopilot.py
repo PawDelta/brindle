@@ -1365,9 +1365,15 @@ def _on_claude(name: str, repo_root: str | None,
 
 
 def tier_locked(cfg: RepoConfig, weight: str, agent: str | None = None) -> bool:
-    """Whether legacy routing holds a ``weight`` task to the owner's own list."""
-    return cfg.routing_rules is False and bool(
-        cfg.routing_locked.get(weight) or (agent and cfg.agent_models.get(agent, {}).get(weight)))
+    """Whether a ``weight`` task may run only on the owner's own list. A lock from
+    before rules holds until a saved rule replaces the one it was converted to
+    (``migrated_lists``). ``agent``'s own pins are as strict only in legacy mode;
+    they and a reviewer's own size lists are the owner's choice too, and come before the locked list, as
+    they did before rules."""
+    if cfg.routing_rules is False:
+        return bool(cfg.routing_locked.get(weight) or (agent and cfg.agent_models.get(agent, {}).get(weight)))
+    _, converted = cfg.migrated_lists.get(weight, ([], None))    # an empty list converts to no rule
+    return bool(cfg.routing_locked.get(weight)) and cfg.routing_rules.get(weight) is converted
 
 
 def manual_saving(db: DB, repo_root: str | None,

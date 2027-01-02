@@ -15,7 +15,7 @@ const asked: RevisionRequest = {
 it("brings back the kept note when an accepted request has to be answered again", async () => {
   const notes: string[] = [];
   const client = {
-    planRevisionRequest: async () => ({ ...asked, note: "Add an org filter." }),
+    planRevisionRequests: async () => [{ ...asked, note: "Add an org filter." }],
     resolvePlanRevisionRequest: async (_root: string, _asked: RevisionRequest, _accept: boolean, note: string) => {
       notes.push(note);
       return { accepted: true, plan_id: "v_1", version: 2, draft_rev: 6 };
@@ -36,7 +36,7 @@ it("keeps the feedback available when the plan is busy", async () => {
   let reachable = false;
   let open = true;
   const client = {
-    planRevisionRequest: async () => (open ? asked : null),
+    planRevisionRequests: async () => (open ? [asked] : []),
     resolvePlanRevisionRequest: async (...answer: [string, RevisionRequest, boolean, string]) => {
       answers.push(answer);
       if (!reachable) throw new DaemonError("plan_busy", "An edit is in progress", 409);
@@ -65,11 +65,11 @@ it("keeps the feedback available when the plan is busy", async () => {
 
 it("shows the latest request after a stale answer, without carrying the note over", async () => {
   const next: RevisionRequest = { ...asked, id: "r_2", version: 3, rev: 7, reason: "The export format changed." };
-  let shown = asked;
+  let shown = [asked];
   const client = {
-    planRevisionRequest: async () => shown,
+    planRevisionRequests: async () => shown,
     resolvePlanRevisionRequest: async () => {
-      shown = next;
+      shown = [next];
       throw new DaemonError("stale", "the plan has moved on", 409);
     },
   };
@@ -88,9 +88,9 @@ it("shows the latest request after a stale answer, without carrying the note ove
 it("settles a pending answer after the person switched session and back", async () => {
   let fail!: () => void;
   // The other session's read stays in flight until the answer has failed, so it can't be dropped by it.
-  const otherRead = new Promise<RevisionRequest | null>(() => undefined);
+  const otherRead = new Promise<RevisionRequest[]>(() => undefined);
   const client = {
-    planRevisionRequest: (root: string) => (root === "boss" ? Promise.resolve(asked) : otherRead),
+    planRevisionRequests: (root: string) => (root === "boss" ? Promise.resolve([asked]) : otherRead),
     resolvePlanRevisionRequest: () => new Promise<never>((_, reject) => { fail = () => reject(new Error("the Library can't be reached")); }),
   };
   const store = createAppStore();
@@ -107,15 +107,32 @@ it("settles a pending answer after the person switched session and back", async 
 });
 
 it("reads the request again when a snapshot recovers events that were missed", async () => {
-  let shown: RevisionRequest | null = null;
+  let shown: RevisionRequest[] = [];
   const client = {
-    planRevisionRequest: async () => shown,
+    planRevisionRequests: async () => shown,
     resolvePlanRevisionRequest: async () => { throw new Error("not answered here"); },
   };
   const store = createAppStore();
   const { container } = render(inTestStore(<PlanRevisionRequest client={client} root="boss" />, store));
   await act(async () => undefined);
-  shown = asked;       // its event fell in a replay gap: only the snapshot says something changed
+  shown = [asked];     // its event fell in a replay gap: only the snapshot says something changed
   await act(async () => { store.dispatch({ type: "snapshot", workspaces: [], inbox: [] }); });
   expect(container.textContent).toContain(asked.reason);
+});
+
+it("shows every plan's request, and answers the one that was pressed", async () => {
+  const second: RevisionRequest = { ...asked, id: "r_2", plan_id: "v_2", title: "Exports", reason: "The format changed." };
+  const answers: [string, string][] = [];
+  const client = {
+    planRevisionRequests: async () => [asked, second],
+    resolvePlanRevisionRequest: async (_root: string, request: RevisionRequest, _accept: boolean, note: string) => {
+      answers.push([request.id, note]);
+      return { accepted: false, plan_id: request.plan_id, version: request.version, draft_rev: null };
+    },
+  };
+  const { container } = render(inTestStore(<PlanRevisionRequest client={client} root="boss" />, createAppStore()));
+  await act(async () => undefined);
+  fireEvent.change(screen.getAllByRole("textbox")[0], { target: { value: "For the first." } });
+  await act(async () => { fireEvent.click(container.querySelector('[data-request="r_2"] [data-answer=decline]')!); });
+  expect(answers).toEqual([["r_2", ""]]);
 });

@@ -96,7 +96,7 @@ export interface InboxQueueProps {
 }
 
 /* An agent's own wait: a square braid, its age orange past half an hour. */
-const AGENT_KINDS = ["permission", "question","paused", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "idle_stopped", "failed", "review", "merge_failed", "plan", "plan_paused", "visual", "proposed_checks", "sync_conflict"];
+const AGENT_KINDS = ["permission", "question","paused", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "idle_stopped", "failed", "review", "merge_failed", "plan", "plan_paused", "plan_revision_requested", "visual", "proposed_checks", "sync_conflict"];
 const PR_KINDS = ["pr_ready", "pr_failed", "pr_opened"];
 const INLINE_MIN_WIDTH = 680;
 
@@ -210,6 +210,8 @@ function titleText(row: Row): string {
       return "Plan this before building?";
     case "plan_paused":
       return "Approve the new draft to resume";
+    case "plan_revision_requested":
+      return item.title ? `Change ${item.title} while it's being built?` : describeItem(item);
     case "job_incident":
       return item.title ? `Check the failing ${inboxLine(item.title, 60)}` : "Check the failing job";
     case "proposed_checks":
@@ -382,6 +384,8 @@ function aboutOf(row: Row, ctx: QueueContext): ReactNode[] {
         : [<><b>{personName(item.from_person)}</b> shared this plan with you</>];
     case "plan_approved":
       return [<><b>{personName(item.from_person)}</b> approved</>, <span data-plan-version={item.plan_version ?? undefined}>Version {item.plan_version}</span>];
+    case "plan_revision_requested":
+      return [<span data-plan-version={item.plan_version ?? undefined}>Version {item.plan_version}</span>, item.detail && inboxLine(item.detail, 160)];
     case "plan_ship_ready":
       return [<b>Ready to ship?</b>, mergedOf(item)];
     case "plan_compare":

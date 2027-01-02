@@ -42,3 +42,23 @@ it.each<[string, InboxItemDTO, string | null]>([
   expect(daemon.requests.filter((r) => r.method !== "GET" && /\/plans\/plan_1\/(versions|draft|decide)/.test(r.path))).toEqual([]);
   expect(screen.queryByTestId("plan-build")).toBeNull();
 });
+
+/* A building session's request to change its plan (service/inbox._plan_revision_items) is answered in the
+   session, and one session building two plans can have asked about both. */
+it("each plan change request is its own row, and opens its session", async () => {
+  const ask = (n: number): InboxItemDTO => ({ kind: "plan_revision_requested", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", plan_id: `plan_${n}`, plan_version: n, request_id: `rr_${n}`, title: `Plan ${n}`, reason: "asks", detail: "The API can't filter by org." });
+  const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [ask(1), ask(2)] });
+  const client = daemon.client();
+  const { store, sync } = connectDaemon(daemon, client);
+  const onOpen = vi.fn();
+  render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onOpen={onOpen} onNavigate={vi.fn()} onOpenRule={vi.fn()} />, { client, store }, { daemon: true, sessions: true }));
+  const rows = await waitFor(() => {
+    const found = [...document.querySelectorAll<HTMLElement>('[data-testid="inbox-row"][data-kind="plan_revision_requested"]')];
+    expect(found).toHaveLength(2);
+    return found;
+  });
+  expect(rows.map((r) => r.querySelector("[data-plan-version]")?.getAttribute("data-plan-version")).sort()).toEqual(["1", "2"]);
+  if (!rows[0].dataset.open) fireEvent.click(within(rows[0]).getByTestId("row-summary"));
+  fireEvent.click(await within(rows[0]).findByTestId("open-session"));
+  expect(onOpen.mock.calls.at(-1)?.[0]).toBe("sup1");
+});
