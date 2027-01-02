@@ -842,7 +842,7 @@ def needs_you(db: DB, ws: Workspace) -> str | None:
         return None
     if _resolving(db, ws, got[0]):
         return None
-    return (f"{ws.branch} conflicts with origin/{default_branch(ws.repo_root)} in: {', '.join(got[1]) or '?'}; "
+    return (f"The session's branch conflicts with origin/{default_branch(ws.repo_root)} in: {', '.join(got[1]) or '?'}; "
             "merges into it are blocked until it's synced")
 
 
@@ -929,13 +929,16 @@ def _awaiting_landing(db: DB, ws: Workspace) -> bool:
 
 def on_session_start(db: DB, ws: Workspace) -> str | None:
     """A session starting or resuming in ``ws``: pull the default branch in
-    before any worker starts. What happened, for the person, or None."""
+    before any worker starts. What it merged, for the person, or None.
+    A sync that couldn't finish asks nothing of them: brindle queues a
+    resolver or tries again, and a conflict that isn't getting resolved is in
+    the Inbox (``needs_you``)."""
     try:
         out = sync(db, ws)
     except Exception:  # noqa: BLE001 - a session always starts
         log.exception("brindle: syncing %s at start failed", ws.branch)
         return None
-    return out.text if out else None
+    return out.text if out and out.state == "synced" else None
 
 
 # -- checks after a sync ------------------------------------------------------------

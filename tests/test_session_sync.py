@@ -956,6 +956,18 @@ def test_a_clean_sync_merges_main_in_and_checks_what_it_brought(db, repo, sess, 
         assert not check_jobs
 
 
+@pytest.mark.variant("A conflict at start or resume put the supervisor's instructions in a banner for the person")
+def test_starting_a_session_leaves_a_conflict_to_its_supervisor_and_resolver(db, sess, other, told, monkeypatch):
+    monkeypatch.setattr(autopilot, "choose_profile", lambda *a, **kw: ("developer", False))
+    commit(Path(sess.path), "app.py", "session\n")
+    commit(other, "app.py", "main\n", push=True)
+
+    assert svc.pull_main(db, sess) == []       # nothing for the person to do, so no warning
+
+    assert [to for to, _text in told] == ["lead"]
+    assert [t.caller_id for t in db.list_tasks()] == ["lead"]
+
+
 @pytest.mark.slow("creates a real upstream conflict, merges its resolution, then merges the previously blocked worker")
 def test_drift_flag_sync_resolver_once_only(db, repo, sess, other, told, monkeypatch):
     def choose(*a, decision=None, **kw):
