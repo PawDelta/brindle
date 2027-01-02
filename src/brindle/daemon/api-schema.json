@@ -40069,6 +40069,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/holds/live"
+    },
+    {
+      "method": "POST",
       "path": "/v1/holds/{id}/ack"
     },
     {

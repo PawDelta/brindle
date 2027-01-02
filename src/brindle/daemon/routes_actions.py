@@ -1547,6 +1547,7 @@ def _record_pr(db: DB, key: tuple[str, str], url: str, pushed: str | None) -> No
                     " opened_at = CASE WHEN url = excluded.url THEN opened_at ELSE excluded.opened_at END",
                     (*key, url, pushed, time.time()))
     db.conn.execute(f"DELETE FROM session_pr_heads WHERE {_SESSION_PR}", key)    # brindle's own PR is on the session branch
+    autopilot.tell_pr_askers(db, key[0])    # first: the app reads its Inbox again on the event below
     bus.publish_agent(db, "session.pr_opened", key[0], url=url)
 
 

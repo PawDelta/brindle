@@ -112,6 +112,13 @@ class Hold:
     # one per answer, in memory only, given only to its nonce's holder.
     receipt: str | None = None
 
+    def answerable(self, digest: str | None) -> bool:
+        return self.answer is None and digest is not None and _same(self.digest, digest)
+
+    def with_supervisor(self, channel: str, now: float) -> bool:
+        """Whether the request, recorded with ``channel``, is still its supervisor's to answer first."""
+        return channel == "supervisor" and self.supervised(now)
+
     def supervised(self, now: float) -> bool:
         return self.supervise_until is not None and now < self.supervise_until
 
@@ -226,8 +233,7 @@ class Holds:
         with self._changed:
             self._purge()
             hold = self._holds.get(request_id)
-            if (hold is None or hold.agent_id != agent_id or hold.answer is not None
-                    or not _same(hold.digest, digest)):
+            if hold is None or hold.agent_id != agent_id or not hold.answerable(digest):
                 return False
             hold.answer = answer
             return True
@@ -534,9 +540,85 @@ async def app_presence(request: Request) -> JSONResponse:
     return JSONResponse({"connected": bool(events.connected)})
 
 
+LIVE_PATH = PREFIX + "/live"
+
+
+def live_request_ids(agent_id: str, request_ids: list[str], *, rows: dict[str, list[str]] | None = None,
+                     local_only: bool = False) -> set[str] | None:
+    """Find unanswered named holds, or None when the daemon can't confirm the result.
+
+    With ``rows`` (each request's recorded [digest, channel]), only those the
+    person can answer now, as the Inbox shows them.
+    """
+    def matches(hold: Hold) -> bool:
+        if rows is None:
+            return hold.answer is None
+        digest, channel = rows.get(hold.request_id, (None, ""))
+        return hold.answerable(digest) and not hold.with_supervisor(channel, HOLDS.clock())
+
+    local = {h.request_id: h for h in HOLDS.of_agent(agent_id)}
+    named = set(request_ids)
+    live = {rid for rid in named & local.keys() if matches(local[rid])}
+    missing = named - local.keys()
+    if missing and not local_only:
+        remote = live_requests(agent_id, sorted(missing), rows=rows)
+        if remote is None:
+            return None
+        live.update(missing.intersection(remote))
+    return live
+
+
+async def live(request: Request) -> JSONResponse:
+    """Which of the request ids a caller names are an agent's live holds no
+    answer has reached yet, for callers in other processes:
+    its own HOLDS is empty. It answers only about ids the caller already holds
+    (from the database), so no caller learns an id it didn't name; a sidebar,
+    which runs in an agent's window, may ask, like the hooks."""
+    from brindle import autopilot
+    from brindle.daemon import peer
+    from brindle.db import DB
+
+    body = await _body(request)
+    agent_id = _str(body, "agent_id") or ""
+    named = body.get("request_ids")
+    named = [r for r in named if isinstance(r, str)] if isinstance(named, list) else []
+    recorded = body.get("rows")
+    rows = None if "rows" not in body else {
+        rid: row for rid, row in (recorded.items() if isinstance(recorded, dict) else ())
+        if isinstance(row, list) and len(row) == 2 and all(isinstance(v, str) for v in row)}
+    pid = request.scope.get(peer.PEER_PID)
+    callers = await asyncio.to_thread(peer.caller_agents, pid) if pid is not None else set()
+
+    def same_session() -> bool:
+        db = DB()       # on the thread that uses it
+        try:
+            root = autopilot.root_of(db, agent_id) if agent_id else None
+            return root is not None and any(autopilot.root_of(db, c) == root for c in callers)
+        finally:
+            db.conn.close()
+    # Only an agent of the named agent's own session may ask: a named id is a filter, not leave.
+    if not callers or not await asyncio.to_thread(same_session):
+        return JSONResponse({"error": {"code": "forbidden", "message": "not an agent of that session"}}, 403)
+    matches = live_request_ids(agent_id, named, rows=rows, local_only=True)
+    return JSONResponse({"requests" if rows is None else "answerable": sorted(matches or ())})
+
+
+def live_requests(agent_id: str, request_ids: list[str], *, rows: dict[str, list[str]] | None = None) -> list[str] | None:
+    """``live`` above, from any process: those of ``request_ids`` that are live;
+    None when the daemon can't say."""
+    body: dict = {"agent_id": agent_id, "request_ids": request_ids}
+    if rows is not None:
+        body["rows"] = {rid: rows[rid] for rid in request_ids if rid in rows}
+    got = call(LIVE_PATH, body, CALL_SECONDS)
+    # An older daemon can confirm liveness without understanding the rows filter.
+    requests = got.get("requests" if rows is None else "answerable") if got is not None else None
+    return requests if isinstance(requests, list) and all(isinstance(r, str) for r in requests) else None
+
+
 ROUTES = [
     Route(PREFIX, register, methods=["POST"]),
     Route(PREFIX + "/app", app_presence, methods=["POST"]),
+    Route(LIVE_PATH, live, methods=["POST"]),
     Route(PREFIX + "/chat/{verb}", chat_verb, methods=["POST"]),
     Route(PREFIX + "/{id}/wait", wait, methods=["POST"]),
     Route(PREFIX + "/{id}/end", end, methods=["POST"]),

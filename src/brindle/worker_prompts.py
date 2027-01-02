@@ -41,7 +41,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from brindle import prompt_answer, tmux
+from brindle import permission_routing, prompt_answer, tmux
 from brindle.db import DB, Agent
 
 log = logging.getLogger("brindle.worker_prompts")
@@ -364,6 +364,19 @@ def _note_head(db: DB, agent: Agent, prompt: Prompt) -> str:
     return f"[brindle] Worker {agent.id} ({agent.profile}){where} is waiting on {what}: {sentence(db, agent, prompt)}"
 
 
+def card_token(agent: Agent, prompt: Prompt, screen: str) -> str | None:
+    """What names the person's Inbox card for ``prompt``, in this spell of
+    waiting (permission_routing.card_ref "prompt"): a question menu's own token
+    (service.inbox._pane_question), else, for a menu or question, its "waiting"
+    card's. None for anything else: no card of the person's is named by it."""
+    menu = prompt_answer.question_menu(screen) if screen else None
+    if menu is not None:
+        return menu.token(agent.status_since)
+    if prompt.kind not in ("menu", "question"):
+        return None
+    return hashlib.sha256(f"{prompt.request_id}\0{_since(agent)!r}".encode()).hexdigest()[:16]
+
+
 def supervisor_note(db: DB, agent: Agent, prompt: Prompt, screen: str = "") -> str:
     """The structured message its supervisor gets for a prompt that isn't a
     permission it can answer with answer_permission. ``screen``: shown,
@@ -374,12 +387,15 @@ def supervisor_note(db: DB, agent: Agent, prompt: Prompt, screen: str = "") -> s
     if prompt.kind == "unknown" and screen.strip():
         shown = [ln for ln in prompt_answer._tail(screen, 12) if ln.strip()]
         lines.append("What its screen shows:\n" + prompt_answer.redact("\n".join(shown)))
+    token = card_token(agent, prompt, screen)
+    ref = (f" Pass ref=\"{permission_routing.card_ref(agent, token, 'prompt')}\" and brindle hands them this "
+           "prompt's own card instead of a second one." if token else "")
     how = {"question": "If it is a task question, answer it with send_message; otherwise requeue its task or "
                        "remove its workspace.",
            "trust": "Only the person can answer a worker's folder trust dialog. "
                     "Requeue its task or remove its workspace if it shouldn't wait.",
            }.get(prompt.kind, "brindle can't pick an option for it: send it guidance with send_message, requeue its "
-                              "task, or ask the person with need_user if only they can decide.")
+                              "task, or ask the person with need_user if only they can decide." + ref)
     lines.append(how)
     return "\n\n".join(lines)
 
@@ -404,12 +420,14 @@ def _set(db: DB, agent: Agent, mark: dict) -> None:
     db.set_mark(agent.id, MARK, json.dumps(mark))
 
 
-def _capture(agent: Agent) -> str | None:
+def _capture(agent: Agent, *, strict: bool = False) -> str | None:
     from brindle import agents
 
     try:
         return tmux.capture(agent.tmux_window, lines=CAPTURE_LINES, server=agents.server_of(agent))
     except tmux.TmuxError:
+        if strict:
+            raise
         return None
 
 
@@ -602,11 +620,12 @@ def _to_person(db: DB, agent: Agent, prompt: Prompt, mark: dict) -> str:
 
 
 def _tell_person_pending(db: DB, agent: Agent, prompt: Prompt) -> None:
-    from brindle import bus, permission_routing
+    from brindle import bus
 
     # Its status stays 'waiting': this is what makes the app read again and show it.
     bus.publish_agent(db, "permission.pending", agent.id, target=prompt.target)
-    permission_routing.tell_waiting_on_person(db, agent.id, sentence(db, agent, prompt))
+    permission_routing.tell_waiting_on_person(db, agent.id, sentence(db, agent, prompt),
+                                              prompt.request_id if prompt.kind == "permission" else None)
 
 
 def _stage(db: DB, agent: Agent, mark: dict | None) -> str | None:
@@ -764,10 +783,11 @@ def answer(db: DB, agent: Agent, request_id: str, choice: str, reason: str = "",
     return press(db, agent, prompt, choice, reason, by=by)
 
 
-def escalate(db: DB, agent: Agent, request_id: str) -> bool:
+def escalate(db: DB, agent: Agent, request_id: str, *, strict_capture: bool = False) -> bool:
     """The supervisor hands ``request_id`` to the person."""
     mark = _mark(db, agent)
-    prompt = current(db, agent)
+    screen = _capture(agent, strict=True) if strict_capture else None
+    prompt = current(db, agent, screen)
     if not with_supervisor(db, agent) or prompt is None or prompt.request_id != request_id:
         return False
     if not db.replace_mark(agent.id, MARK, json.dumps(mark), json.dumps({**mark, "stage": "person"})):

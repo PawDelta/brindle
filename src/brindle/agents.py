@@ -10209,7 +10209,7 @@ def _await_app_answer(db: DB, agent: Agent, holder, req, hold_until: float,
     db.set_status(agent.id, "waiting", deciding=supervise_until is not None)
     if supervise_until is None:
         bus.publish_agent(db, "permission.pending", agent.id, tool=req.tool, target=req.target())
-        tell_waiting_on_person(db, agent.id, req.summary())
+        tell_waiting_on_person(db, agent.id, req.summary(), request_id=holder.request_id)
     deadline, past, seen = time.monotonic() + hold_until - time.time(), 0, False
     while True:
         now = db.get_agent(agent.id)
@@ -10230,7 +10230,7 @@ def _await_app_answer(db: DB, agent: Agent, holder, req, hold_until: float,
             supervise_until = None
             db.update_permission_request(agent.id, holder.request_id, channel="hook")
             bus.publish_agent(db, "permission.pending", agent.id, tool=req.tool, target=req.target())
-            tell_waiting_on_person(db, agent.id, req.summary())
+            tell_waiting_on_person(db, agent.id, req.summary(), request_id=holder.request_id)
         # On the main thread its CLI shows its own prompt for as long as this hook holds the
         # request: a pane that showed it and is now past it was answered there. An allow runs
         # the tool (its PostToolUse comes once it is done), a deny or a dismissal none.

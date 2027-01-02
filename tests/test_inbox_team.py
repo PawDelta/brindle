@@ -291,7 +291,7 @@ def test_pr_rows_carry_preparation_results_and_changed_files(db, repo, library, 
     git.run(["commit", "-m", "change"], ws.path)
     sha = git.head(ws.path)
     pr = {"url": "https://github.com/org/repo/pull/1", "number": 1, "title": "Feature"} if opened else None
-    monkeypatch.setattr(inbox, "_opened_pr", lambda *args: (sha, pr))
+    monkeypatch.setattr(inbox, "_opened_pr", lambda *args, **kwargs: (sha, pr))
     monkeypatch.setattr(session_review, "session_pr_state", lambda *args: {"state": state})
     db.conn.execute("INSERT INTO session_pr_prep (root_id, branch, sha, state, title, prepared_at)"
                     " VALUES (?, ?, ?, ?, 'Feature', 1)", ("r1", ws.branch, sha, "passed" if opened else state))
