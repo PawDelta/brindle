@@ -504,6 +504,51 @@ def test_a_version_shared_as_its_document_is_made_opens_offline(db, session, lib
     assert plan_docs.version_dto(db, pid, 1)["sections"][0]["markdown"] == "First"
 
 
+@pytest.mark.variant("the create left the version before this one, so its own text is not what the retry checked")
+def test_a_share_retried_after_a_lost_create_grants_only_the_newer_version(db, session, library, monkeypatch):
+    pid = new_plan(db, "v_00000000000a", "First")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    scope, at = {"kind": "group", "id": "t_1"}, NOW + 1 + shared_docs.CLAIM_FOR
+    library.lose_reply = True
+    with pytest.raises(auth.TransportError):
+        shared_docs.share(db, pid, scope, now=NOW)
+    [doc_id] = library.docs
+    revise(db, pid, 2, "Second")
+    plans.ask_for_approval(db, pid, 2, approval=PERSON_IN_APP, now=at)
+    granted, real = [], library.__class__.__call__
+
+    def call(self, method, path, body=None, **kwargs):
+        if path.endswith("/share"):
+            granted.append(self.text(doc_id))
+        return real(self, method, path, body, **kwargs)
+
+    monkeypatch.setattr(library.__class__, "__call__", call)
+    shared_docs.share(db, pid, scope, now=at)
+    assert granted == ["Second"] and list(library.docs) == [doc_id]
+    assert shared_docs.link(db, pid)["local_rev"] == 2
+
+
+@pytest.mark.variant("the version's freeze was on the deleted document, whose revisions mean nothing on its replacement")
+def test_a_version_frozen_on_a_deleted_document_opens_offline_from_its_replacement(db, session, library):
+    pid = new_plan(db, "v_00000000000a", "First")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    scope = {"kind": "group", "id": "t_1"}
+    shared_docs.share(db, pid, scope, now=NOW)
+    [old] = library.docs
+    with db.tx() as c:
+        c.execute("UPDATE plan_versions SET library_rev=2 WHERE plan_id=?", (pid,))
+    assert shared_docs.release_deleted(db, [old]) == [pid]
+    library.docs[old]["source"] = {}        # gone from the Library
+    shared_docs.share(db, pid, scope, now=NOW + 1)
+    new = shared_docs.link(db, pid)["doc_id"]
+    assert new != old
+    with db.tx() as c:
+        c.execute("UPDATE plan_shares SET review=json_set(review, '$.versions', json(?))",
+                  (json.dumps(library.view(library.docs[new])["versions"]),))
+    library.down = auth.TransportError("no route to the Library")
+    assert plan_docs.version_dto(db, pid, 1)["sections"][0]["markdown"] == "First"
+
+
 @pytest.mark.variant("the numbered link stays at the old revision, so only the share's head names the freeze")
 def test_a_version_numbered_before_its_freeze_is_the_one_held_here(db, session, library, monkeypatch):
     from brindle.pro import live_docs

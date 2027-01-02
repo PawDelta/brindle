@@ -968,14 +968,15 @@ def _acknowledged(db: DB, p: dict, cur: dict, doc_id: str, client, store) -> dic
 
 
 def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: bool | None, client, store,
-            folder: dict | None, version: int | None) -> str:
+            folder: dict | None, version: int | None) -> str | None:
     """The plan's document in ``owner``'s Library: the one an interrupted
     create already made (at the revision it sent, the Library's first), else
     a new one. Only a refusal gives the claim up. When the outcome is unknown
     (no answer, or a server error) the row stays, for a later share to look.
     ``resumed`` None: another create holds the claim, so look and never make one.
     A plan saved privately (save_private) is shared as that same document.
-    ``version``: the approval number the share's checks passed ``cur`` under."""
+    ``version``: the approval number the share's checks passed ``cur`` under.
+    None when the document found holds other text than ``cur``: it is the plan's private save now."""
     owner = claim["owner"]
     kept = _saved(db, p["id"])
     doc_id = db.conn.execute("SELECT library_doc_id FROM plans WHERE id=?", (p["id"],)).fetchone()[0]
@@ -998,6 +999,9 @@ def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: boo
     if found is not None:
         _file_in_repo(found, folder, client, store)
         saved = _acknowledged(db, p, cur, found, client, store)
+        if saved is None and to_save(db, p["id"]) is not None:
+            _keep_private(db, claim, found)
+            return None
         return _linked(db, claim, found, saved["remote_rev"] if saved else FIRST_REVISION,
                        saved["local_rev"] if saved else claim["local_rev"], saved=saved)
     if resumed is None:
@@ -1016,6 +1020,18 @@ def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: boo
             c.execute("DELETE FROM plan_shares WHERE plan_id=? AND doc_id IS NULL", (p["id"],))
     # A Refused (still a RuntimeError) so a share in the background can tell a refusal from no answer.
     raise ad.Refused.from_response(status, made, body)
+
+
+def _keep_private(db: DB, claim: dict, doc_id: str) -> None:
+    """Turn the share's ``claim`` into the plan's private save in ``doc_id``, whose head is unknown:
+    what the share checked is saved there before anyone is let in."""
+    with db.tx() as c:
+        if c.execute("DELETE FROM plan_shares WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
+                     (claim["plan_id"], claim["owner"], claim["claimed_at"])).rowcount != 1:
+            raise CreateInFlight("this plan is already being shared")
+        c.execute("UPDATE plans SET library_doc_id=? WHERE id=?", (doc_id, claim["plan_id"]))
+        c.execute("INSERT OR REPLACE INTO plan_library_saves (plan_id, owner) VALUES (?,?)",
+                  (claim["plan_id"], claim["owner"]))
 
 
 def _post_new(p: dict, owner: str, cur: dict, content: dict, client, store,
@@ -1594,11 +1610,13 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
             return row["doc_id"]
         _creating.add(p["id"])
     try:
-        return _create(db, p, row, cur, content, resumed, client, store, destination,
+        made = _create(db, p, row, cur, content, resumed, client, store, destination,
                        None if checked is None else checked[1])
     finally:
         with _creating_lock:
             _creating.discard(p["id"])
+    # An interrupted create left other text: saved privately first, then shared as that document.
+    return made or ensure_doc(db, p, team, folder, client=client, store=store, now=now)
 
 
 def _share_switch_off(e: Exception) -> bool:
@@ -3428,6 +3446,8 @@ def release_deleted(db: DB, doc_ids: list[str]) -> list[str]:
                              " RETURNING plan_id, doc_id, owner, local_rev", (share_["plan_id"], *ids)).fetchone()
             if gone:
                 c.execute("DELETE FROM plan_share_threads WHERE plan_id=?", (gone["plan_id"],))
+                # Revisions of the document that is gone: a replacement counts its own from 1.
+                c.execute("UPDATE plan_versions SET library_rev=NULL WHERE plan_id=?", (gone["plan_id"],))
                 # A saved revision without a document prevents automatic recreation. Older direct
                 # shares have no save record, so keep that revision from the share itself.
                 if c.execute("UPDATE plans SET library_doc_id=NULL WHERE id=?"
