@@ -15,10 +15,20 @@ from starlette.requests import Request
 from brindle import config, opencode, profiles, quota, subscription_usage
 from brindle.daemon import routes_actions, routes_read
 from brindle.db import Agent, DB, Workspace
+from brindle.web import chat
+
+
+def _read_settings(path):
+    with config.reading_repo_config():
+        return config._read_json(path)
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a named pipe")
-def test_settings_replaced_by_a_pipe_before_opening_cannot_block(tmp_path, monkeypatch):   # posix-only: named pipes
+@pytest.mark.parametrize("read, empty", [
+    pytest.param(_read_settings, {}, id="settings"),
+    pytest.param(lambda path: chat._read_claude(str(path)).count, 0, id="chat"),
+])
+def test_file_replaced_by_a_pipe_before_opening_cannot_block(tmp_path, monkeypatch, read, empty):   # posix-only: named pipes
     settings = tmp_path / "config.json"
     settings.write_text("{}")
     open_file = os.open
@@ -33,8 +43,7 @@ def test_settings_replaced_by_a_pipe_before_opening_cannot_block(tmp_path, monke
         return open_file(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(os, "open", swap_then_open)
-    with config.reading_repo_config():
-        assert config._read_json(settings) == {}
+    assert read(settings) == empty
     assert swapped
 
 

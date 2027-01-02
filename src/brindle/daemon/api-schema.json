@@ -386,6 +386,18 @@
           "title": "Chat Queue",
           "type": "array"
         },
+        "conversation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Conversation"
+        },
         "cost_as_of": {
           "anyOf": [
             {
@@ -38933,6 +38945,18 @@
               },
               "title": "Chat Queue",
               "type": "array"
+            },
+            "conversation": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Conversation"
             },
             "cost_as_of": {
               "anyOf": [

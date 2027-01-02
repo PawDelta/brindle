@@ -21,6 +21,7 @@ import { useDismiss } from "../../media/useDismiss";
 import { useNarrowMenuStyle } from "../../screens/Session/AgentMenu";
 import { LeafIcon } from "../icons";
 import { TIP } from "../ui";
+import { answerWithin } from "../../lib/answerWithin";
 
 /* A provider's status, from the same read Agents uses: on track, running low (token saving is on for it:
    a forecast alone warns of nothing), a confirmed limit, or unknown (neutral). The words go with the colour. */
@@ -120,7 +121,7 @@ function useForecasts(repo: string | undefined, usage: Usage | null): typeof NO_
     if (!client || !repo || request.pending || Date.now() / 1000 < request.refreshAt) return;
     request.pending = true;
     const started = Date.now() / 1000;
-    void client.routing(repo, { learned: false }).then((routing) => {
+    void answerWithin(client.routing(repo, { learned: false })).then((routing) => {
       if (!request.active) return;
       const forecasts = routing.forecast ?? [];
       request.refreshAt = Math.min(started + FORECAST_MAX_AGE_SECONDS,

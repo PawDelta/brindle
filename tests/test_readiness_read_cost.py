@@ -8,6 +8,7 @@ from brindle.daemon import routes_read, session_review as review
 from brindle.db import Agent, DB, Task, Workspace
 
 
+@pytest.mark.variant("another session's queued task must be neither loaded nor counted")
 def test_readiness_reads_only_its_own_queue(monkeypatch, tmp_path):
     db = DB(":memory:")
     ws = Workspace("ws", str(tmp_path), "session", "worktree", "session", "main",

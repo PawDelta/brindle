@@ -377,18 +377,24 @@ class FileRevision(NamedTuple):
 
 def file_revision(path: Path | int) -> FileRevision:
     st = os.fstat(path) if isinstance(path, int) else path.stat()
-    return FileRevision(st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    changed = st.st_ctime_ns
+    if sys.platform == "win32":
+        # From Python 3.12, ctime is the creation time for a path but the last
+        # change for an open file, so the two would never match.
+        changed = getattr(st, "st_birthtime_ns", changed)
+    return FileRevision(st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, changed)
+
+
+def open_now(name: str, flags: int) -> int:
+    """An ``opener`` that never waits. Windows has no filesystem FIFOs. On POSIX
+    this covers a FIFO swapped into place after the path was checked."""
+    return os.open(name, flags | getattr(os, "O_NONBLOCK", 0))
 
 
 def read_at_revision(path: Path, revision: FileRevision | None) -> str | None:
     """The text of ``path``, for a cache keyed by ``revision``: raises unless the
     file opened, and the path afterwards, are still that revision. None when
     what was opened isn't a regular file."""
-    def open_now(name: str, flags: int) -> int:
-        # Windows has no filesystem FIFOs. On POSIX this also covers a FIFO
-        # swapped into place after the path check.
-        return os.open(name, flags | getattr(os, "O_NONBLOCK", 0))
-
     with io.open(path, encoding="utf-8", opener=open_now) as source:
         opened = file_revision(source.fileno())
         if revision is not None and opened != revision:

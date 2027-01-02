@@ -11,6 +11,7 @@ from brindle.daemon.events import Feed, GIT_SECONDS, LIVENESS_SECONDS
 from brindle.db import Agent, DB, Workspace
 
 
+@pytest.mark.variant("linked checkouts spell one packed-refs file's path differently")
 def test_packed_refs_are_read_once_across_linked_gitdir_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(git, "_PACKED", {})
     private = tmp_path / "worktrees" / "linked"

@@ -3,6 +3,7 @@ agents. Git fields are None when they can't be computed."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -503,6 +504,11 @@ def agent_entry(db: DB, a: Agent, *, detail: bool = False,
 
             if completed_receipt(db, a.id) is not None:
                 entry["provider_switch_done"] = True
+            if a.session_ref or a.transcript_path:
+                # Changes with the conversation its pane shows, which a resume inside the CLI
+                # can switch without touching the pane or status.
+                shown = json.dumps([a.session_ref, a.transcript_path]).encode()
+                entry["conversation"] = hashlib.sha256(shown).hexdigest()[:12]
             ap = db.get_autopilot(a.id)
             entry.update(session_name=a.name, session_summary=ap.summary if ap else None)
     return entry

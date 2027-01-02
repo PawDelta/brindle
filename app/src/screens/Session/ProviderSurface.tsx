@@ -291,7 +291,7 @@ function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus,
   // Restart pauses and relaunches the root. Snapshot changes to usage and
   // other display fields don't change the earlier conversation or switch receipt.
   const historyRevision = JSON.stringify([agent?.provider, agent?.window, agent?.tmux_server,
-    agent?.status ?? sessionStatus, agent?.status_since, restarting,
+    agent?.status ?? sessionStatus, agent?.status_since, agent?.conversation, restarting,
     agent?.provider_switch_done || listedAgent?.provider_switch_done]);
   // The agent's own prompt rows, cropped while the message box stands in for them; read only while it does.
   const shownId = agent?.id;

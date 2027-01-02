@@ -378,6 +378,7 @@ export interface ActivePingStatusDTO {
 export interface AgentDTO {
   accepts_files?: boolean;
   chat_queue?: QueuedChatMessageDTO[];
+  conversation?: string | null;
   cost_as_of?: string | null;
   cost_usd?: number | null;
   deciding?: boolean | null;

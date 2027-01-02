@@ -1057,8 +1057,8 @@ def list_panes(server: object = _THIS_SERVER, *, include_pids: bool = False) -> 
     PanesUnknown, as a hung server raises TmuxTimeout: a listing that failed
     is no verdict on any pane.
 
-    psmux pane ids repeat across sessions, so use these bare ids only where
-    they are unique. Within one session, use ``tagged_panes``, and give
+    psmux's own pane ids repeat across sessions; the ids here don't (see
+    ``Psmux.packed``). Within one session, use ``tagged_panes``, and give
     ``pane_session`` and the like a session-qualified target. With
     ``include_pids``, the snapshot can also resolve a target's window pids."""
     result = PaneSnapshot(current_server() if server is _THIS_SERVER else server)  # type: ignore[arg-type]

@@ -5,6 +5,7 @@ import type { Transcript, TranscriptMessage } from "../../api/client";
 import { DaemonContext } from "../../api/context";
 import { providerLabel } from "../../api/providers";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
+import { answerWithin } from "../../lib/answerWithin";
 
 export function RestartHistory({ id, revision, showHistory }: { id: string; revision: string; showHistory: boolean }) {
   const client = useContext(DaemonContext);
@@ -23,7 +24,7 @@ export function RestartHistory({ id, revision, showHistory }: { id: string; revi
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = () => {
-      void client.transcript(id, cursor.current).then((data) => {
+      void answerWithin(client.transcript(id, cursor.current)).then((data) => {
         if (!current) return;
         cursor.current = data.cursor;
         const earlier = data.messages.filter((m) => m.history);

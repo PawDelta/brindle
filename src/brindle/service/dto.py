@@ -160,6 +160,7 @@ class AgentDTO(_DTO):
     profile: str
     provider: str
     provider_switch_done: bool | None = None
+    conversation: str | None = None
     surface: Literal["native", "terminal"]
     accepts_files: bool = False
     status: str

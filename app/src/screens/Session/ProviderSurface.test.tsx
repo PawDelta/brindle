@@ -97,11 +97,12 @@ it("refreshes restart history on visible lifecycle changes", async () => {
   const visibility = vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
   try {
     const agent = { id: "sup1", provider: "claude", status: "idle", status_since: 1 } as AgentDTO;
+    let served = agent;
     const transcript = vi.fn(async () => ({
       cursor: "history:1", reset: true,
       messages: [{ role: "user", text: "Earlier request", history: true }],
     }));
-    const client = { transcript, agent: async () => agent, meta: async () => ({ visuals: false }) } as unknown as DaemonClient;
+    const client = { transcript, agent: async () => served, meta: async () => ({ visuals: false }) } as unknown as DaemonClient;
     const recovery = { resume: async () => {}, busy: false, notice: null, preflight: null, setPreflight() {}, attempt: 0 };
     const surface = (row: AgentDTO, restarting = false) => (
       <DaemonContext.Provider value={client}>
@@ -125,6 +126,9 @@ it("refreshes restart history on visible lifecycle changes", async () => {
     expect(transcript).toHaveBeenCalledTimes(2);
     await act(async () => shown.rerender(surface(agent)));
     expect(transcript).toHaveBeenCalledTimes(3);
+    served = { ...agent, conversation: "resumed" };
+    await act(async () => shown.rerender(surface(served)));
+    expect(transcript).toHaveBeenCalledTimes(4);
   } finally {
     visibility.mockRestore();
   }

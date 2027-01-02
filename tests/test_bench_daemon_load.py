@@ -31,9 +31,21 @@ def test_workload_preserves_mix_and_bursts_in_short_windows():
 
 
 def test_overrunning_replay_is_not_compared():
-    assert bench_daemon_load.check_window(35.1, 35) == 35.1
+    assert bench_daemon_load.check_window(35.1, 35, .1) == 35.1
     with pytest.raises(RuntimeError):
-        bench_daemon_load.check_window(50, 35)
+        bench_daemon_load.check_window(50, 35, .1)
+    with pytest.raises(RuntimeError):
+        bench_daemon_load.check_window(35.1, 35, 5)
+
+
+def test_late_finish_does_not_lower_measured_work():
+    def sample(n):
+        routes = {key: {"runs": n, "cpu_ms": n, "process_cpu_ms": n, "subprocesses": 0}
+                  for *_, key, _ in bench_daemon_load.ROUTES}
+        return {"cpu": [n, 0], "cycles": None, "routes": routes}
+
+    on_time, late = (bench_daemon_load.report("run", sample(0), sample(10), elapsed)[1] for elapsed in (35, 36.9))
+    assert late == on_time
 
 
 def test_fixture_keeps_one_finished_reviewer_per_leftover_worktree(tmp_path):

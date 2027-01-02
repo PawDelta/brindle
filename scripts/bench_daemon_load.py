@@ -66,6 +66,7 @@ QUIET_INTERVAL = 1
 QUIET_CORES = .2
 SLOW_REPLY = 2
 DRAIN_LIMIT = 2
+LATE_LIMIT = 1
 ROUTES = (
     ("goal", f"/v1/goal?root={ROOT_ID}", 39, "read goal", 221),
     ("readiness", f"/v1/sessions/{ROOT_ID}/pr/readiness", 17, "read session_readiness", 176),
@@ -468,10 +469,14 @@ async def replay(info, repo_root, session_tree, env, seconds):
             raise RuntimeError(f"{name} fixture returned no data")
         return cursor
 
+    latest = 0
+
     async def request_route(name, path, slots):
+        nonlocal latest
         cursor = cursors[name]
         for at in slots:
             await pause_until(at)
+            latest = max(latest, time.monotonic() - started - at)
             cursor = await request(name, path, cursor)
 
     async def pause_until(at):
@@ -517,15 +522,19 @@ async def replay(info, repo_root, session_tree, env, seconds):
         if feed.done():
             feed.result()
         after = await asyncio.to_thread(http, info, "/v1/bench-cpu")
-        return before, after, check_window(time.monotonic() - started, seconds)
+        return before, after, check_window(time.monotonic() - started, seconds, latest)
     finally:
         gate.cancel()
         feed.cancel()
         await asyncio.gather(gate, feed, return_exceptions=True)
 
 
-def check_window(elapsed, seconds):
-    """A late finish spreads the same work over more time, which would flatter a slow version."""
+def check_window(elapsed, seconds, latest):
+    """A late finish spreads the same work over more time, which would flatter a slow version.
+    A request held up by a slow reply changes the bursts that version is measured on."""
+    print(f"Latest request started {latest:.2f}s behind schedule", flush=True)
+    if latest > LATE_LIMIT:
+        raise RuntimeError(f"a request started {latest:.1f}s late, so this run saw a different load")
     if elapsed > seconds + DRAIN_LIMIT:
         raise RuntimeError(f"replay took {elapsed:.1f}s for a {seconds}s workload, so its rate can't be compared")
     return elapsed
@@ -617,11 +626,10 @@ def run_daemon(source, home, repo_root, session_tree, env, seconds, panes):
             try:
                 proc.wait(START_LIMIT)
             except subprocess.TimeoutExpired:
+                # Only before the daemon is reaped: afterwards its group ID can be another's.
                 with suppress(ProcessLookupError):
                     os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
-        with suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
 
 
 def report(label, before, after, elapsed):
@@ -646,7 +654,7 @@ def report(label, before, after, elapsed):
         children = (end["subprocesses"] - start.get("subprocesses", 0)) / n
         print(f"  {name:16} {n:3}  {thread:8.1f} thread ms  {process:8.1f} process ms"
               f"  {children:5.1f} subprocesses/request, install {real} ms", flush=True)
-    return cores, work / elapsed
+    return cores, work
 
 
 def main():
@@ -725,12 +733,11 @@ def main():
             core_sums[label] += cores
             work_sums[label] += work
         if ref:
-            # Each revision gets the same number of runs. Compare means per second
-            # so time spent draining a slow run doesn't inflate its total.
             base, current = core_sums.values()
             print(f"Current/base daemon CPU ratio (mean cores) {current / base:.3f}", flush=True)
             # macOS can run a lighter daemon at a lower clock, so the same code's CPU
-            # time moved by a third between runs while its cycles moved by 2%.
+            # time moved by a third between runs while its cycles moved by 2%. Every run
+            # replays the same requests, so compare totals: a rate would flatter a late finish.
             base, current = work_sums.values()
             ratio = current / base
             unit = "cycles" if sys.platform == "darwin" else "CPU time"

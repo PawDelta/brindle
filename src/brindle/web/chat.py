@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 from bisect import bisect_left
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
@@ -14,6 +15,7 @@ from threading import Lock
 from typing import BinaryIO
 
 from brindle import agents
+from brindle.config import open_now
 from brindle.db import DB, Agent
 from brindle.web.server import Request, Response, json_response, route
 
@@ -134,7 +136,10 @@ def _read_locked(path: str, full: bool) -> _Items:
     try:
         if not Path(path).is_file():
             return _Items()
-        with open(path, "rb") as f:
+        # Other chats can share this lock, so opening must not wait.
+        with open(path, "rb", opener=open_now) as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return _Items()
             stamp = _stamp(f)
             if cached is not None and stamp == cached.stamp:
                 _remember(path, indexed, cached)

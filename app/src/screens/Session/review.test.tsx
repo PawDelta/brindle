@@ -1,5 +1,5 @@
 import { act, render } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { DaemonClient } from "../../api/client";
 import { createAppStore, initialState, type AppStore } from "../../store/store";
 import { BASE_URL, TOKEN } from "../../test/fakeDaemon";
@@ -96,6 +96,36 @@ it("refreshes after a new worker and an unscoped task queued by that worker", as
   expect(responses).toHaveLength(5);
   await reply(4, false);
   expect(view.getByText("not_ready")).toBeTruthy();
+});
+
+it("replaces a request that never finishes after a reconnect", async () => {
+  const { client, responses, reply } = readinessClient();
+  const store = createAppStore({ ...initialState, workspaces: [root], connectionOpens: 1 });
+  const view = render(<Consumer client={client} store={store} />);
+  act(() => store.dispatch({ type: "connection", state: "connecting" }));
+  act(() => store.dispatch({ type: "connection", state: "open" }));
+  expect(responses).toHaveLength(2);
+  await reply(1, false);
+  await reply(0, true);
+  expect(view.getByText("not_ready")).toBeTruthy();
+});
+
+it("reads again after a request that never finishes, without a reconnect", async () => {
+  vi.useFakeTimers();
+  try {
+    const { client, responses, reply } = readinessClient();
+    const store = createAppStore({ ...initialState, workspaces: [root] });
+    const view = render(<Consumer client={client} store={store} />);
+    act(() => store.dispatch({ type: "snapshot", workspaces: [root, worker] }));
+    expect(responses).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(responses).toHaveLength(2);
+    await reply(1, false);
+    await reply(0, true);
+    expect(view.getByText("not_ready")).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("can read again on remount when the previous request is still pending", async () => {

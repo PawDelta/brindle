@@ -22,6 +22,7 @@ import type { BusEvent } from "../../api/events";
 import { rootOf } from "../../store/overview";
 import type { AppStore } from "../../store/store";
 import { newSide, type FileDiff, type Hunk } from "../Branch/parseDiff";
+import { answerWithin } from "../../lib/answerWithin";
 
 export interface Readiness {
   /* unknown: not read yet, or the engine can't say (no route, no session). */
@@ -76,13 +77,14 @@ function createReadinessRead(client: DaemonClient, root: string, store: AppStore
     state = next;
     listeners.forEach((listener) => listener());
   };
-  const reload = () => {
+  // `supersede` replaces the current request at once, such as one from before a reconnect.
+  const reload = (supersede = false) => {
     if (!listeners.size) return;
-    if (pending) { dirty = true; return; }
+    if (pending && !supersede) { dirty = true; return; }
     pending = true;
     dirty = false;
-    const mine = generation;
-    void client.prReadiness(root).then(
+    const mine = ++generation;
+    void answerWithin(client.prReadiness(root)).then(
       (got) => {
         if (mine === generation) publish({ state: got.ready ? "ready" : "not_ready", reasons: got.reasons ?? [], pr: got.pr ?? null });
       },
@@ -97,7 +99,7 @@ function createReadinessRead(client: DaemonClient, root: string, store: AppStore
     const checkoutOf = (workspaces: ReturnType<AppStore["getState"]>["workspaces"]) =>
       workspaces.find((ws) => ws.agents?.some((a) => a.id === root));
     let seen = store.getState().lastEventId;
-    let { stale, eventGap } = store.getState();
+    let { stale, eventGap, connectionOpens } = store.getState();
     let workspaces = store.getState().workspaces;
     let checkout = checkoutOf(workspaces);
     let members = sessionAgents(workspaces, root);
@@ -134,15 +136,16 @@ function createReadinessRead(client: DaemonClient, root: string, store: AppStore
           return !workspaces.some((ws) => ws.agents?.some((a) => a.id === caller));
         });
       }
-      ({ stale, eventGap } = s);
-      if (changed) reload();
+      const reconnected = s.connectionOpens !== connectionOpens;
+      ({ stale, eventGap, connectionOpens } = s);
+      if (changed || reconnected) reload(reconnected);
     });
     reload();
     return unsubscribe;
   };
   return {
     snapshot: () => state,
-    reload,
+    reload: () => reload(true),
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       if (listeners.size === 1) stop = start();

@@ -250,8 +250,7 @@ def _cwds(ignore: frozenset[str] = frozenset(), why: list | None = None) -> dict
         return None
 
 
-def _its_own(db, ws, keep_session: bool = False, stopping=(), stopping_commands=None,
-             must_be_stopped: str | None = None) -> tuple[set[int], bool] | None:
+def _its_own(db, ws, keep_session: bool = False, stopping=()) -> tuple[set[int], bool] | None:
     """The processes ``ws``'s removal ends itself, and whether this process
     is among the workspace's own: the pane processes of its own tmux session
     (unless ``keep_session``, which leaves them running), the shells, CLIs
@@ -260,10 +259,7 @@ def _its_own(db, ws, keep_session: bool = False, stopping=(), stopping_commands=
     any of them started (a dev server, a test run, anything nohup'd past
     kill-session) is not among them, and nor is anything of another
     session. Told apart by command line alone (``procs.is_command``). None
-    when the process table can't be read. ``stopping_commands`` names a
-    private reviewer's pane pids for a pre-stop check. Its entire process
-    tree is stopped, and the caller checks again before removing anything.
-    ``must_be_stopped`` checks for that agent in this same process table."""
+    when the process table can't be read."""
     from brindle import procs, spawn, tmux
 
     try:
@@ -272,14 +268,9 @@ def _its_own(db, ws, keep_session: bool = False, stopping=(), stopping_commands=
     except (OSError, spawn.Busy, subprocess.SubprocessError, tmux.TmuxError) as e:
         log.warning("brindle: can't see %s's own processes, so its worktree is kept: %s", ws.id, e)
         return None
-    if must_be_stopped is not None and procs.agent_pids([must_be_stopped], None, table, through_ancestors=True):
-        return None
     excused = set() if keep_session else {pid for pid in panes if pid in table}
     for pids in procs.agent_pids(list(stopping), None, table).values():
         excused |= {pid for pid in pids if pid in table and not procs.is_command(table[pid], ws.path)}
-    if stopping_commands:
-        for pids in procs.agent_pids(list(stopping_commands), stopping_commands, table).values():
-            excused.update(pids)
     theirs = procs.descendants(panes, table) | set(panes)
     for pids in procs.agent_pids([a.id for a in db.list_agents(ws.id)], None, table,
                                  through_ancestors=True).values():
@@ -289,8 +280,7 @@ def _its_own(db, ws, keep_session: bool = False, stopping=(), stopping_commands=
 
 
 def live_in(db, path: str | Path, cwds: dict[int, str] | None | bool = False, own=None,
-            keep_session: bool = False, stopping=(), why: list | None = None, stops_work: bool = False,
-            stopping_commands=None, must_be_stopped: str | None = None) -> bool:
+            keep_session: bool = False, stopping=(), why: list | None = None, stops_work: bool = False) -> bool:
     """Whether anything is live in ``path``: a running agent of a workspace
     there, any process whose folder is in it (a detached dev server, a shell
     on any tmux server or terminal, this very process) or a pane of brindle's
@@ -309,20 +299,16 @@ def live_in(db, path: str | Path, cwds: dict[int, str] | None | bool = False, ow
     right before then; when the listing left such a process out, that
     check walks every folder under ``path`` too (``_held_below``), as one
     in a subfolder holds that subfolder, which the rename alone would find
-    only once the work was stopped. ``must_be_stopped`` also keeps the
-    checkout if any process belonging to that agent is still listed."""
-    from brindle import procs, tmux, workspaces
+    only once the work was stopped."""
+    from brindle import tmux, workspaces
 
     real = os.path.realpath(path)
     excused, mine = set(), False
     if own is not None:
-        found = (_its_own(db, own, keep_session, stopping, stopping_commands, must_be_stopped)
-                 if stopping_commands or must_be_stopped else _its_own(db, own, keep_session, stopping))
+        found = _its_own(db, own, keep_session, stopping)
         if found is None:
             return True
         excused, mine = found
-    elif must_be_stopped is not None and procs.agent_pids([must_be_stopped], through_ancestors=True):
-        return True
     try:
         if not mine and _inside(os.path.realpath(os.getcwd()), real):
             return True
