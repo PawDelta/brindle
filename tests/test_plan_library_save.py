@@ -226,6 +226,7 @@ def test_draft_then_local_approval_number_on_the_same_revision(db, session, libr
     assert not doc["active"]
 
 
+@pytest.mark.variant("the newer version is approved while the upload is in flight, after the save has claimed its target")
 def test_share_waits_for_pending_local_approval_number(db, session, library, monkeypatch):
     pid = new_plan(db, "v_00000000000a", "Draft")
     saved = shared_docs.save_private(db, pid, now=NOW)
@@ -509,7 +510,7 @@ def test_a_version_shared_as_its_document_is_made_opens_offline(db, session, lib
     assert plan_docs.version_dto(db, pid, 1)["sections"][0]["markdown"] == "First"
 
 
-@pytest.mark.variant("the create left the version before this one, so its own text is not what the retry checked")
+@pytest.mark.variant("the create left the version before this one, so its own text is not what the second share checked")
 def test_a_share_retried_after_a_lost_create_grants_only_the_newer_version(db, session, library, monkeypatch):
     pid = new_plan(db, "v_00000000000a", "First")
     plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
