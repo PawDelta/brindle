@@ -577,7 +577,8 @@ def switch_session_provider(db: DB, params: dict, body: Body) -> Any:
         raise ServiceError("invalid", "Review the provider billing before switching.")
     with active_ping.app_session_launch():
         return session_switch.switch(db, root.id, provider, time.time(), expected_per_token=per_token,
-                                     billing_revision=body.get("billing_revision"))
+                                     billing_revision=body.get("billing_revision"),
+                                     shown_excluded=body.get("excluded") is True)
 
 
 def handover_session(db: DB, params: dict, body: Body) -> Any:

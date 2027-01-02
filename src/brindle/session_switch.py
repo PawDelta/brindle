@@ -773,11 +773,12 @@ def _finished_switch(db: DB, row, to_provider: str) -> SwitchResult:
 
 def switch(db: DB, root_id: str, to_provider: str, now: float, *,
            expected_per_token: bool | None = None, billing_revision: str | None = None,
-           by_agent: bool = False) -> SwitchResult:
+           by_agent: bool = False, shown_excluded: bool = False) -> SwitchResult:
     """Claim once per source root. Repeated requests share a result while it is current.
 
     Hand over in the same checkout. The explicit choice consents to per-token
-    billing and creates no automatic return offer.
+    billing and creates no automatic return offer. ``shown_excluded``: the app's form showed the person
+    that the provider is excluded (``expected_per_token`` says a form asks).
     """
     from brindle import agents, provider_switch, sessions, signin_pause
     from brindle.tasks import session_queue_lock
@@ -823,6 +824,8 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
                                 raise agents.AgentError("Billing changed. Review the transferred session's billing again.")
                             if by_agent:
                                 _refuse_excluded(to_provider, excluding)
+                            if expected_per_token is not None and excluding and not shown_excluded:
+                                raise agents.AgentError("Routing changed for this provider. Review it and select a provider again.")
                             with db.tx() as c:
                                 for aid, approval in approvals.items():
                                     c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=?",
@@ -845,11 +848,12 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
         target, paid_workers, billing, excluding = choices[0]
         if by_agent:
             _refuse_excluded(to_provider, excluding)
-        # A legacy form with only the aggregate flag can consent to a free switch, but it never
-        # showed that the provider is excluded.
+        # A legacy form with only the aggregate flag can consent to a free switch. One from before exclusions
+        # were listed sends the revision too, but it never showed that the provider is excluded.
         revision_changed = (billing_revision != target["billing_revision"] if billing_revision is not None
-                            else expected_per_token is not None and (expected_per_token or bool(excluding)))
-        if revision_changed or (expected_per_token is not None and target["per_token"] != expected_per_token):
+                            else bool(expected_per_token))
+        unseen = expected_per_token is not None and bool(excluding) and not shown_excluded
+        if revision_changed or unseen or (expected_per_token is not None and target["per_token"] != expected_per_token):
             raise agents.AgentError("Billing or routing changed for this provider. Review it and select a provider again.")
         # Eligibility probes can take time. Check the source again before committing to a handover.
         source_owner = (row["source_owner"] if row is not None else None) or signin_pause.recorded_identity(root_id)
@@ -859,7 +863,8 @@ def switch(db: DB, root_id: str, to_provider: str, now: float, *,
             raise agents.AgentError("the session changed while checking the target provider")
 
         def check_exclusions() -> None:
-            if set(_excluding(db, root, ws).get(to_provider, [])) - set(excluding):
+            # One removed counts too: the choice recorded would outlive it, and hide it if it's added again.
+            if set(_excluding(db, root, ws).get(to_provider, [])) != set(excluding):
                 raise agents.AgentError("Routing changed for this provider. Review it and select a provider again.")
 
         # A message being typed to the source goes in first, as at a quota switch's claim.

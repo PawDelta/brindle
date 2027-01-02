@@ -572,7 +572,7 @@ function SwitchProviderForm({ client, root, busy, setBusy, onCancel, onDone }: {
     setBusy(true);
     setError(null);
     try {
-      const got = await client.switchProvider(root, target.provider, target.per_token, target.billing_revision);
+      const got = await client.switchProvider(root, target.provider, target.per_token, target.billing_revision, target.excluded);
       if (scope.live) onDone(got.root_id);
     } catch (e) {
       if (!scope.live) return;

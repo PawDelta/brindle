@@ -2399,8 +2399,9 @@ export class DaemonClient {
     return this.get<{ targets: SwitchProviderTarget[]; workers: number }>(`/sessions/${encodeURIComponent(root)}/switch-provider`);
   }
 
-  switchProvider(root: string, provider: string, per_token: boolean, billing_revision?: string) {
-    return this.post<{ root_id: string; workers_moved: number }>(`/sessions/${encodeURIComponent(root)}/switch-provider`, { provider, per_token, billing_revision });
+  /* `excluded`: the form showed that this provider is excluded from automatic routing. */
+  switchProvider(root: string, provider: string, per_token: boolean, billing_revision?: string, excluded?: boolean) {
+    return this.post<{ root_id: string; workers_moved: number }>(`/sessions/${encodeURIComponent(root)}/switch-provider`, { provider, per_token, billing_revision, excluded });
   }
 
   /* The new supervisor's session: the goal, milestones, workers and queued

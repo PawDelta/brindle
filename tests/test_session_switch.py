@@ -706,9 +706,13 @@ def test_person_can_switch_to_a_provider_excluded_from_routing(db, repo, world, 
     cli.switch_session_cmd("root", "codex", current["billing_revision"])    # nor by calling the helper itself
     assert not db.conn.execute("SELECT 1 FROM session_switches").fetchone()
     # An app form opened on an older version can't show the exclusion, so it can't override it.
-    assert _send("POST", "/v1/sessions/root/switch-provider", {"provider": "codex", "per_token": False})[0] == 409
+    for seen in ({}, {"billing_revision": current["billing_revision"]}):
+        assert _send("POST", "/v1/sessions/root/switch-provider",
+                     {"provider": "codex", "per_token": False, **seen})[0] == 409
     assert not db.conn.execute("SELECT 1 FROM session_switches").fetchone()
-    moved = session_switch.switch(db, "root", "codex", NOW)
+    status, moved = _send("POST", "/v1/sessions/root/switch-provider", {
+        "provider": "codex", "per_token": False, "billing_revision": current["billing_revision"], "excluded": True})
+    assert status == 200, moved
     assert {db.get_agent(name).provider for name in ("worker", "reviewer")} == {"codex"}
     assert routed(moved["root_id"]) == "codex"
     handed = replace(db.get_agent(moved["root_id"]), id="handed")    # the choice follows a later handover
@@ -809,7 +813,7 @@ def test_route_lists_and_switches_to_selected_target(db, repo, monkeypatch):
              per_token=False, current=False, available=True),
     ])
 
-    def move(db, root_id, provider, now, *, expected_per_token, billing_revision):
+    def move(db, root_id, provider, now, *, expected_per_token, billing_revision, shown_excluded):
         successor = replace(db.get_agent(root_id), id="successor", provider=provider)
         db.add_agent(successor)
         db.conn.execute("INSERT INTO session_switches (root_id, to_provider, state, new_root_id, workers_moved, "
