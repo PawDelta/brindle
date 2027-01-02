@@ -224,10 +224,14 @@ def forget_codex_layer(agent_id: str, keep: Path | None = None) -> None:
             record.unlink()
 
 
+def codex_home_in(env: dict[str, str], cwd: str | None) -> str:
+    """The home a Codex started in ``cwd`` with ``env`` runs with; it reads a relative one from its own folder."""
+    return os.path.abspath(os.path.join(cwd or "", env.get("CODEX_HOME") or codex_home()))
+
+
 def _codex_launch_home(ctx: LaunchContext) -> str:
-    """The home ``ctx``'s Codex runs with; it reads a relative one from its own folder."""
-    env = ctx.coding_env if ctx.coding_env is not None else ctx.profile.env or {}
-    return os.path.abspath(os.path.join(ctx.cwd or "", env.get("CODEX_HOME") or codex_home()))
+    """The home ``ctx``'s Codex runs with."""
+    return codex_home_in(ctx.coding_env if ctx.coding_env is not None else ctx.profile.env or {}, ctx.cwd)
 
 
 def _codex_instructions_layer(ctx: LaunchContext, text: str) -> list[str] | None:

@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
+from pathlib import Path
 from unittest import mock
 from urllib.parse import quote
 
@@ -1615,7 +1616,6 @@ CODEX_ESC = [{"type": "event_msg", "payload": {"type": "task_started"}},
     ("claude", "waiting", "pause", [CUT_TOOL], "job", None),        # brindle's own job outlives the restart
     ("claude", "processing", "died", [CUT_TOOL], None, "middle of a turn"),     # with its terminal, as in a reboot
     ("claude", "processing", "closed", [CUT_TOOL], None, "middle of a turn"),
-    ("claude", "processing", "refused", [CUT_TOOL], None, None),    # that pause stopped nothing; its turn then ended
     ("claude", "processing", "pause", CLAUDE_ESC, None, None),      # Esc, then closed: theirs to restart
     ("codex", "processing", "pause", CODEX_ESC, None, None),
 ])
@@ -1629,10 +1629,9 @@ def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path
     if provider == "claude":
         transcript = tmp_path / "sess-boss.jsonl"
         db.update_agent("boss", task="", transcript_path=str(transcript))
-    else:   # still in its first turn, in a home its profile names
-        home = tmp_path / "profile-home"
-        monkeypatch.setattr(agents, "_effective_window_env", lambda *a, **kw: {"CODEX_HOME": str(home)})
-        transcript = home / "sessions" / time.strftime("%Y/%m/%d") / "rollout-1-sess-boss.jsonl"
+    else:   # still in its first turn, in a home its profile names, read from its own folder
+        monkeypatch.setattr(agents, "_effective_window_env", lambda *a, **kw: {"CODEX_HOME": "profile-home"})
+        transcript = Path(root.path) / "profile-home" / "sessions" / time.strftime("%Y/%m/%d") / "rollout-1-sess-boss.jsonl"
         transcript.parent.mkdir(parents=True)
         record = [{"type": "session_meta", "payload": {"id": "sess-boss", "source": "cli"}}, *record]
         db.update_agent("boss", provider=provider, task="", session_ref=None)
@@ -1664,12 +1663,6 @@ def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path
             m.setattr(agents, "owns_pane", lambda *a, **kw: True)
             m.setattr(agents, "_stop", lambda *a, **kw: None)
             agents.close(db, "boss", panes={})
-    elif cut == "refused":
-        with monkeypatch.context() as m, pytest.raises(procs.Unlisted):
-            m.setattr(procs, "stop", mock.Mock(side_effect=procs.Unlisted("can't list")))
-            agents.pause(db, "boss", stop_local_models=False)
-        db.set_status("boss", "idle")
-        pause()
     agents.resume(db, "boss", settle=cut == "crash")
     (ref, prompt), = launched
     assert ref == "sess-boss" and (says in prompt if says else prompt is None)

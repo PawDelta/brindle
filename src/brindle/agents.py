@@ -5238,11 +5238,11 @@ def _codex_conversation(db: DB, a: Agent, ws: Workspace) -> tuple[str | None, Pa
     if not a.session_ref:
         return None, None
     try:
-        home = _effective_window_env(a, ws).get("CODEX_HOME")
+        env = _effective_window_env(a, ws)
     except Exception:  # noqa: BLE001 - its launch meets the same problem, and tells it
         log.debug("brindle: couldn't read agent %s's environment", a.id, exc_info=True)
-        home = None
-    rollout = usage.find_codex_rollout(a.session_ref, None, 0, Path(home) if home else None)
+        env = {}
+    rollout = usage.find_codex_rollout(a.session_ref, None, 0, Path(providers.codex_home_in(env, ws.path)))
     return (a.session_ref, rollout) if rollout and not usage.codex_subagent(rollout) else (None, None)
 
 
