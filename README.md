@@ -26,10 +26,10 @@ side, each in its own git worktree. A supervisor agent splits the goal into mile
 hands the work out. Every branch merges only after a reviewer approves that exact commit and
 your checks pass. A milestone counts as done only when its check command exits 0.
 
-![The brindle desktop app: a supervisor runs a five-milestone goal, workers make progress in parallel, decisions wait in one inbox, every milestone turns green, and the result opens as a reviewed PR](https://raw.githubusercontent.com/PawDelta/brindle/main/assets/brindle-app-demo.gif)
+![The brindle desktop app: a supervisor runs a five-milestone goal, workers make progress in parallel, decisions wait in one inbox, every milestone turns green, and the finished PR waits in the inbox, ready to open](https://raw.githubusercontent.com/PawDelta/brindle/main/assets/brindle-app-demo.gif)
 
 *The desktop app on sample data: a supervisor and its workers in parallel, one inbox for
-every decision, milestones verified one by one, then a reviewed PR.*
+every decision, milestones verified one by one, then a PR ready to open.*
 
 ## Why
 
