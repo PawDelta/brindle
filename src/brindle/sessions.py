@@ -168,6 +168,11 @@ def worktree_retention_guard(db: DB, workspace_id: str, *, defer_closed: bool = 
         return "the hourly sweep handles closed chats"
     if any(subject_to_retention(a) for a in members):
         return "a paused chat can still resume"
+    from brindle import handover
+
+    # One fixing review findings keeps its earlier report, so its merged branch reads as finished.
+    if any(a.dismissed_at is None and handover.waits_for_limit(db, a) for a in members):
+        return "a worker stopped at a usage limit can still resume"
     return None
 
 

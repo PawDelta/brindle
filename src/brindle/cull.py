@@ -123,12 +123,6 @@ def _stale_after(db: DB, a: Agent, cache: dict[str, float]) -> float:
     return cache[ws.repo_root]
 
 
-def _usage_paused(db: DB, a: Agent) -> bool:
-    """A worker stopped for the Claude usage limit: it comes back on its own."""
-    ap = db.get_autopilot(_root(db, a))
-    return ap is not None and ap.state == "usage_paused"
-
-
 @sweep_timing.timed("cull")
 def sweep(db: DB, now: float | None = None) -> list[str]:
     """One pass. Returns what it did, one line each."""
@@ -333,7 +327,7 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
         if (a.mode not in agents.REPORTING_MODES or a.dismissed_at is not None
                 or not agents.runs_process(a) or not here(a)):
             continue
-        if a.status == "paused" and _usage_paused(db, a):
+        if handover.waits_for_limit(db, a):
             continue
         limit = _stale_after(db, a, limits)
         idle_since = max(a.created_at, a.status_since or 0)
@@ -1769,7 +1763,7 @@ def prune_stale_agents(db: DB, now: float | None = None) -> list[str]:
     Workers use the workspace's stale_after period. Paused chats in a merged
     or missing workspace use the same retention as other paused sessions.
     """
-    from brindle import plans, sessions
+    from brindle import handover, plans, sessions
 
     now = time.time() if now is None else now
     limits: dict[str, float] = {}
@@ -1803,8 +1797,8 @@ def prune_stale_agents(db: DB, now: float | None = None) -> list[str]:
         # A repo deleted outright leaves records whose git commands can't even start.
         missing = not os.path.isdir(ws.path) or not os.path.isdir(ws.repo_root)
         merged = not missing and ws.kind == "worktree" and workspaces_merged(ws)
-        if not missing and not merged:
-            continue
+        if not missing and (not merged or handover.waits_for_limit(db, a)):
+            continue    # a branch with no commits yet reads as merged
         if a.parent_id is None and plans.open_plan(db, a.id) is not None:
             continue    # its draft plan is work it still has: closing the session would close the plan
         if paused_chat:
@@ -1812,8 +1806,11 @@ def prune_stale_agents(db: DB, now: float | None = None) -> list[str]:
                 db.prune_usage_marks()
                 done.append(f"dropped expired paused session {a.id}")
             continue
-        if db.get_agent(a.id) is None:
-            continue  # an expired session can have taken its workers with it
+        # Judged again just before closing: an expired session can have taken its workers
+        # with it, and one that stopped at a limit since waits for its resume.
+        fresh = db.get_agent(a.id)
+        if _judged(fresh) != _judged(a) or (not missing and handover.waits_for_limit(db, fresh)):
+            continue
         try:
             agents.close(db, a.id)
         except agents.CloseUnconfirmed:

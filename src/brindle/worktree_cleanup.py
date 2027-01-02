@@ -47,10 +47,11 @@ def _alive(db, agents_list) -> bool:
     return any(agents.is_alive(a) for a in agents_list)
 
 
-def _all_finished(agents_list) -> bool:
-    from brindle import sessions, view
+def _all_finished(db, agents_list) -> bool:
+    from brindle import handover, sessions, view
 
-    return all(view._finished(a) and not sessions.subject_to_retention(a) for a in agents_list)
+    return all(view._finished(a) and not sessions.subject_to_retention(a)
+               and (a.dismissed_at is not None or not handover.waits_for_limit(db, a)) for a in agents_list)
 
 
 def _tip(root: str, ref: str) -> str:
@@ -183,7 +184,7 @@ def _workspace_done(db, ws, now: float) -> _Judged | None:
     closed_owners = sessions._closed_owners(db, everyone)
     others = [a for a in everyone if a.id not in closed_owners]
     only_closed = bool(closed_owners) and not others
-    if not _all_finished(others) or _alive(db, everyone):
+    if not _all_finished(db, others) or _alive(db, everyone):
         return None
     tip = _tip(ws.repo_root, f"refs/heads/{ws.branch}")
     if not tip:
@@ -372,7 +373,7 @@ def session_ended(db, session: str, short: bool = False) -> bool:
     session's folder in the short scratchpad layout, not its id."""
     mine = [a for a in db.list_agents() if _is_session(a.session_ref, session, short)]
     if mine:
-        return _all_finished(mine) and not _alive(db, mine)
+        return _all_finished(db, mine) and not _alive(db, mine)
     return _archived_session(session, short)
 
 

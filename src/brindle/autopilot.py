@@ -4795,17 +4795,34 @@ def _pause_provider(db: DB, root_id: str, provider: str, resets_at: float, why: 
     note = f"{why}. Autopilot paused so work doesn't stall halfway"
     if stopped:
         note += f"; {len(stopped)} {provider} worker(s) stopped until then"
-    db.update_autopilot(root_id, state="usage_paused", usage_resets_at=float(resets_at),
-                        usage_paused_ids=json.dumps([a.id for a in stopped]),
-                        note=note + ".", nudges=0)
+    # A second limit before the reset, even one at the same moment, adds to the workers the first one
+    # stopped: each is owed a resume.
+    with db.tx():
+        ap = db.get_autopilot(root_id)
+        if ap is not None and ap.usage_resets_at is not None:   # all go on together, once every limit has lifted
+            resets_at = max(resets_at, ap.usage_resets_at)
+        owed = [*usage_paused_ids(ap), *(a.id for a in stopped)]
+        db.update_autopilot(root_id, state="usage_paused", usage_resets_at=float(resets_at),
+                            usage_paused_ids=json.dumps(list(dict.fromkeys(owed))),
+                            note=note + ".", nudges=0)
     return [a.id for a in stopped]
+
+
+def usage_paused_ids(ap) -> list[str]:
+    """The workers ``ap``'s session stopped at a usage limit and still owes a resume."""
+    try:
+        return json.loads(ap.usage_paused_ids or "[]") if ap else []
+    except ValueError:
+        return []
 
 
 def usage_resume(db: DB, root_id: str, now: float | None = None) -> str | None:
     """Once the usage window has reset, bring back the workers stopped for it
-    and tell the supervisor. Returns what was done, or None if still waiting."""
+    and tell the supervisor. Returns what was done, or None if still waiting.
+    The record decides, not the state: a goal edit sets autopilot running
+    while the workers it stopped are still owed their resume."""
     ap = db.get_autopilot(root_id)
-    if ap is None or ap.state != "usage_paused" or ap.usage_resets_at is None:
+    if ap is None or ap.usage_resets_at is None:
         return None
     now = time.time() if now is None else now
     if now <= ap.usage_resets_at:
@@ -4820,17 +4837,27 @@ def usage_resume(db: DB, root_id: str, now: float | None = None) -> str | None:
     u = usage()
     if u and u["used"] >= provider_health.FULL_PERCENT:
         return None  # the fresh reading says the limit still holds
-    try:
-        ids = set(json.loads(ap.usage_paused_ids or "[]"))
-    except ValueError:
-        ids = set()
-    resumed = agents.resume(db, root_id, only=ids) if ids else []
-    db.update_autopilot(root_id, state="running", note=None, usage_resets_at=None,
-                        usage_paused_ids=None, nudges=0)
+    ids = set(usage_paused_ids(ap))
+    owed = db.get_agents(ids)
+    before = {aid: a.status_since for aid, a in owed.items() if a.status == "paused"}
+    wanted = {aid for aid, a in owed.items() if a.dismissed_at is None}     # one closed meanwhile stays closed
+    resumed = agents.resume(db, root_id, only=wanted) if wanted else []
+    with db.tx():
+        latest = db.get_autopilot(root_id)
+        # Another limit during the resume has its own record. One with the same reset and workers reads
+        # alike, but one of them was paused since. One the resume left paused as it was doesn't hold this up.
+        if latest is None or latest.usage_resets_at != ap.usage_resets_at or set(usage_paused_ids(latest)) != ids \
+                or any(a.status == "paused" and a.status_since != before.get(a.id)
+                       for a in db.get_agents(ids).values()):
+            return None
+        paused = latest.state == "usage_paused"
+        db.update_autopilot(root_id, usage_resets_at=None, usage_paused_ids=None,
+                            **({"state": "running", "note": None, "nudges": 0} if paused else {}))
     what = (f"resumed {', '.join(a.id for a in resumed)}" if resumed
             else "no workers needed resuming")
-    agents.send_message(db, root_id, "[brindle autopilot] Claude's usage window has reset, "
-                        f"so autopilot is running again: {what}.")
+    if paused or resumed:
+        agents.send_message(db, root_id, "[brindle autopilot] Claude's usage window has reset"
+                            f"{', so autopilot is running again' if paused else ''}: {what}.")
     return f"usage reset for {root_id}: {what}"
 
 
@@ -4864,7 +4891,7 @@ def usage_sweep(db: DB, now: float | None = None) -> list[str]:
                     # Keep the wait, or its already queued notice, for retry.
                     # Other sessions and the cull sweep's login recovery must run.
                     log.debug("outside wait delivery deferred for %s", root.id, exc_info=True)
-        elif ap.state == "usage_paused":
+        if ap.usage_resets_at is not None:
             line = usage_resume(db, root.id, now)
             if line:
                 done.append(line)
