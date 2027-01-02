@@ -137,10 +137,12 @@ export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): Ver
 /* The plan's documents collapsed to one, the one at its latest version (the newest when tied); a
    document that is not a plan stays as it is. Order is kept. */
 export function latestRows(docs: AnalysisDoc[], records: ReadonlyMap<string, DesignRecord> = new Map()): AnalysisDoc[] {
-  // Compare Library copies by their Library numbers. A local number labels the winning row.
-  const version = ({ local_versions, ...doc }: AnalysisDoc) => {
+  // Compare Library copies by their Library numbers: one numbered only on this computer counts apart, so it never
+  // beats them. A local number labels the winning row.
+  const rank = ({ local_versions, ...doc }: AnalysisDoc): [number, number] => {
     const record = records.get(doc.id);
-    return versionLine(doc, record && { ...record, local_versions: null }).latest ?? local_versions?.[0]?.version ?? 0;
+    const library = versionLine(doc, record && { ...record, local_versions: null }).latest;
+    return library === null ? [0, local_versions?.[0]?.version ?? 0] : [1, library];
   };
   const changed = (d: AnalysisDoc) => d.updated_at ?? d.created_at ?? 0;
   const best = new Map<string, AnalysisDoc>();
@@ -148,7 +150,9 @@ export function latestRows(docs: AnalysisDoc[], records: ReadonlyMap<string, Des
     const plan = planOf(d);
     if (!plan) continue;
     const kept = best.get(plan);
-    if (!kept || version(d) > version(kept) || (version(d) === version(kept) && changed(d) > changed(kept))) best.set(plan, d);
+    if (!kept) { best.set(plan, d); continue; }
+    const [a, b] = [rank(d), rank(kept)];
+    if ((a[0] - b[0] || a[1] - b[1] || changed(d) - changed(kept)) > 0) best.set(plan, d);
   }
   return docs.filter((d) => {
     const plan = planOf(d);

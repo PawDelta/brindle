@@ -224,6 +224,10 @@ it("a read detail's local numbers replace the list row's, its having none includ
   // Copies of one plan are ranked by Library numbers, not by the local ones a detail carries.
   const copies = [doc, { ...ofPlan("older", "v_p", 2), latest_version: 7 }];
   expect(latestRows(copies, new Map([[doc.id, { design, local_versions: doc.local_versions }]])).map((d) => d.id)).toEqual(["p"]);
+  // A copy numbered only on this computer never beats one the Library numbered.
+  const shared = { ...ofPlan("shared", "v_p", 1), latest_version: 1 };
+  const localOnly = { ...ofPlan("local", "v_p", 2), local_versions: [{ version: 3, rev: 3 }] };
+  expect(latestRows([localOnly, shared]).map((d) => d.id)).toEqual(["shared"]);
 });
 
 it("the sidebar groups folders by the repo each was made for, newest first, and folders of an unknown repo by their scope", () => {
