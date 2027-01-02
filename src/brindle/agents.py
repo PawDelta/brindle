@@ -5204,16 +5204,13 @@ def _note_cut_off(db: DB, a: Agent) -> bool:
 
 def _carry_on_prompt(db: DB, root: Agent, record: Path | None) -> str | None:
     """What a session's chat resumed onto its conversation (kept in
-    ``record``) is told, if it was stopped at work (CUT_OFF). Nothing when a
-    queued message, brindle's or the person's (brindle.chat), starts its next
-    turn, nor when the person had interrupted that turn themselves: no Stop
-    hook follows an interrupt, so the status alone can't tell."""
-    from brindle import chat
-
+    ``record``) is told, if it was stopped at work (CUT_OFF). Messages queued
+    for it change nothing: they waited for that turn to end, and its end still
+    releases them. Nothing when the person had interrupted that turn
+    themselves: no Stop hook follows an interrupt, so the status alone can't
+    tell."""
     told = db.mark(root.id, CUT_OFF)
-    if not told or db.pending_count(root.id) or chat.queue_snapshot(db, root.id):
-        return None
-    return None if _interrupted_by_person(root, record) else told
+    return told if told and not _interrupted_by_person(root, record) else None
 
 
 def _interrupted_by_person(agent: Agent, record: Path | None) -> bool:

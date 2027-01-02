@@ -1613,8 +1613,7 @@ CODEX_ESC = [{"type": "event_msg", "payload": {"type": "task_started"}},
     ("codex", "processing", "pause", CODEX_ESC[:1], None, "middle of a turn"),  # came back as a new, empty chat
     ("claude", "waiting", "pause", [CUT_TOOL], "background", "npm test"),   # its result would never arrive
     ("claude", "waiting", "pause", [CUT_TOOL], "job", None),        # brindle's own job outlives the restart
-    ("claude", "processing", "pause", [CUT_TOOL], "message", None),     # a queued message starts its turn
-    ("claude", "processing", "pause", [CUT_TOOL], "typed", None),       # so does one the person queued in the app
+    ("claude", "processing", "died", [CUT_TOOL], None, "middle of a turn"),     # with its terminal, as in a reboot
     ("claude", "processing", "refused", [CUT_TOOL], None, None),    # that pause stopped nothing; its turn then ended
     ("codex", "processing", "pause", CODEX_ESC[:1], "no hook", "middle of a turn"),     # its first turn, unnamed so far
     ("claude", "processing", "pause", CLAUDE_ESC, None, None),      # Esc, then closed: theirs to restart
@@ -1624,8 +1623,7 @@ def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path
                                                  more, says):
     from datetime import datetime, timezone
 
-    from brindle import chat, launch_health
-    from brindle.service.dto import ChatMessageDTO
+    from brindle import launch_health, view
 
     monkeypatch.setattr(providers.ClaudeCode, "can_resume", staticmethod(lambda ref: True))
     monkeypatch.setattr(procs, "stop", lambda ids, *a, **kw: 0)
@@ -1645,13 +1643,10 @@ def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path
         if more != "no hook":
             agents._codex_pre_tool_hook(db, "boss", {"session_id": "sess-boss", "tool_name": "Bash",
                                                      "tool_input": {"command": "ls"}})
+            other = {**record[0], "payload": {**record[0]["payload"], "id": "theirs"}}     # the person's, in the same folder
+            (transcript.parent / "rollout-1-theirs.jsonl").write_text(json.dumps(other) + "\n")
     transcript.write_text("".join(json.dumps(entry) + "\n" for entry in record))
-    if more == "message":
-        db.enqueue("boss", "the person's next message", None)
-    elif more == "typed":
-        monkeypatch.setattr(chat, "_live_agent", lambda db_, aid: db_.get_agent(aid))
-        chat.enqueue(db, "boss", ChatMessageDTO(text="the person's next message"))
-    elif more in ("background", "job"):
+    if more in ("background", "job"):
         with db.tx() as c:
             c.execute("INSERT INTO agent_waits (agent_id, kind, description, since, last_progress_at, last_output_at) "
                       "VALUES ('boss', ?, 'npm test', 1, 1, 1)", (more,))
@@ -1668,6 +1663,8 @@ def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path
     if cut == "pause":
         pause()
         pause()     # again, as the app quits
+    elif cut == "died":
+        view.record_stopped(db, [db.get_agent("boss")])
     elif cut == "refused":
         with monkeypatch.context() as m, pytest.raises(procs.Unlisted):
             m.setattr(procs, "stop", mock.Mock(side_effect=procs.Unlisted("can't list")))
