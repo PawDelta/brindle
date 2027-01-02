@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Literal, NamedTuple
 
-from brindle import agents, bus, config, git, identity_lock, model_names, paths, pipeline, profiles, providers, signin_pause, status_cache, tmux
+from brindle import agents, bus, config, git, identity_lock, model_names, paths, pipeline, profiles, providers, signin_pause, status_cache, sweep_timing, tmux
 from brindle import usage as usage_mod
 from brindle.db import DB, NATIVE_SUBAGENT_STALE, Agent, NativeSubagent, Workspace
 from brindle.native import route as native_route
@@ -211,6 +211,7 @@ def read_screens_later(rows: list[dict]) -> threading.Thread | None:
     return thread
 
 
+@sweep_timing.timed("read_screens")
 def _read_screens(ids: list[str]) -> None:
     try:
         db = DB()
@@ -249,6 +250,7 @@ def store_counts(db: DB, workspaces: list[Workspace]) -> None:
             db.set_git_counts(ws.id, ws.base_branch, got[0], *counts)
 
 
+@sweep_timing.timed("count_git_later")
 def _warm_and_tell(todo: list[tuple[Workspace, GitCounts]]) -> None:
     try:
         status_cache.warm([(ws.path, ws.base_branch) for ws, _ in todo])
