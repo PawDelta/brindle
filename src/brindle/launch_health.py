@@ -143,15 +143,7 @@ def _followup(agent_id: str, token: str) -> None:
 
 
 def accepted(db, agent) -> None:
-    """A turn hook confirms acceptance, including a pasted first task and what
-    a resumed chat was told (agents.CUT_OFF): only from the pane that was told
-    it, not a late hook of the one it replaced."""
-    from brindle import agents
-
-    if agent.parent_id is None and db.mark(agent.id, agents.CUT_OFF_TOLD) == agent.tmux_window:
-        with db.tx() as c:
-            db.set_mark_tx(c, agent.id, agents.CUT_OFF, None)
-            db.set_mark_tx(c, agent.id, agents.CUT_OFF_TOLD, None)
+    """A turn hook confirms acceptance, including a pasted first task."""
     row = db.conn.execute("SELECT argv_task, submitted_prompt FROM launch_health WHERE agent_id=?",
                           (agent.id,)).fetchone()
     if row and (row["argv_task"] or row["submitted_prompt"]):

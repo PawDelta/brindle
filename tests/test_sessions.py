@@ -1614,13 +1614,14 @@ CODEX_ESC = [{"type": "event_msg", "payload": {"type": "task_started"}},
     ("claude", "waiting", "pause", [CUT_TOOL], "background", "npm test"),   # its result would never arrive
     ("claude", "waiting", "pause", [CUT_TOOL], "job", None),        # brindle's own job outlives the restart
     ("claude", "processing", "died", [CUT_TOOL], None, "middle of a turn"),     # with its terminal, as in a reboot
+    ("claude", "processing", "closed", [CUT_TOOL], None, "middle of a turn"),
     ("claude", "processing", "refused", [CUT_TOOL], None, None),    # that pause stopped nothing; its turn then ended
     ("claude", "processing", "pause", CLAUDE_ESC, None, None),      # Esc, then closed: theirs to restart
     ("codex", "processing", "pause", CODEX_ESC, None, None),
 ])
 def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path, provider, status, cut, record,
                                                  more, says):
-    from brindle import launch_health, view
+    from brindle import view
 
     monkeypatch.setattr(providers.ClaudeCode, "can_resume", staticmethod(lambda ref: True))
     monkeypatch.setattr(procs, "stop", lambda ids, *a, **kw: 0)
@@ -1646,19 +1647,23 @@ def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path
 
     def launch(db_, a, ws, *, prompt, resume, **kw):
         launched.append((resume, prompt))
-        db_.update_agent(a.id, tmux_window=f"%{len(launched)}")
-        db_.set_status(a.id, "idle")
+        db_.set_status(a.id, "starting")
 
     def pause():
         agents.pause(db, "boss", stop_procs=False, stop_local_models=False)
 
     monkeypatch.setattr(agents, "_launch", launch)
-    before = db.get_agent("boss")
     if cut == "pause":
         pause()
         pause()     # again, as the app quits
     elif cut == "died":
         view.record_stopped(db, [db.get_agent("boss")])
+    elif cut == "closed":
+        with monkeypatch.context() as m:
+            m.setattr(agents, "is_alive", lambda *a, **kw: True)
+            m.setattr(agents, "owns_pane", lambda *a, **kw: True)
+            m.setattr(agents, "_stop", lambda *a, **kw: None)
+            agents.close(db, "boss", panes={})
     elif cut == "refused":
         with monkeypatch.context() as m, pytest.raises(procs.Unlisted):
             m.setattr(procs, "stop", mock.Mock(side_effect=procs.Unlisted("can't list")))
@@ -1669,12 +1674,11 @@ def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path
     (ref, prompt), = launched
     assert ref == "sess-boss" and (says in prompt if says else prompt is None)
     assert not prompt or agents._brindle_input(db, "boss", prompt)    # never taken for the person speaking
-    launch_health.accepted(db, before)      # a late hook of the pane that was stopped
-    pause()     # it exited before it took that in
+    pause()     # it exited as it came up, before it took that in
     agents.resume(db, "boss")
     assert launched[1] == launched[0]
-    launch_health.accepted(db, db.get_agent("boss"))
-    pause()     # idle this time
+    db.set_status("boss", "idle")
+    pause()
     agents.resume(db, "boss")
     assert launched[2] == ("sess-boss", None)
 

@@ -4364,7 +4364,6 @@ class Closing:
     recorded: dict[str, tuple[str, str]] = field(default_factory=dict)  # agent id: (status before, recorded)
     subagents_ended: dict[str, float] = field(default_factory=dict)  # agent id: when its subagents were ended
     restart_claim: str | None = None    # the root's restart claim the pause dropped (supervisor_state.cancel)
-    cut_off: bool = False               # whether the pause recorded its chat's work cut off (_note_cut_off)
 
     def windows(self, db: DB, owners: dict[str, str]) -> list[str]:
         """The agents' panes to close, each with its window: only those on
@@ -4406,7 +4405,6 @@ def _record_pause(db: DB, root_id: str) -> Closing:
     agents, paused, sessions = tree(db, root_id), [], set()
     recorded: dict[str, tuple[str, str]] = {}
     subagents_ended: dict[str, float] = {}
-    cut_off = False
     for a in agents:
         ws = db.get_workspace(a.workspace_id)
         if ws:
@@ -4414,7 +4412,7 @@ def _record_pause(db: DB, root_id: str) -> Closing:
         # Its own SubagentStop hooks will never fire once its process stops.
         subagents_ended[a.id] = db.end_native_subagents(a.id)
         status = "done" if finished_reporting(a) else "paused"
-        cut_off |= _note_cut_off(db, a)
+        _note_cut_off(db, a)
         db.set_status(a.id, status)
         if a.status != status:
             recorded[a.id] = (a.status, status)
@@ -4423,7 +4421,7 @@ def _record_pause(db: DB, root_id: str) -> Closing:
     root = db.get_agent(root_id)
     root_ws = db.get_workspace(root.workspace_id) if root else None
     return Closing(root_id, agents, paused, sessions, root_ws.tmux_session if root_ws else None,
-                   root_ws.repo_root if root_ws else None, recorded, subagents_ended, claim, cut_off)
+                   root_ws.repo_root if root_ws else None, recorded, subagents_ended, claim)
 
 
 def _unrecord_pause(db: DB, closing: Closing) -> None:
@@ -4438,8 +4436,6 @@ def _unrecord_pause(db: DB, closing: Closing) -> None:
         db.reopen_native_subagents(agent_id, ended_at)
     if closing.restart_claim is not None:
         supervisor_state.restore(db, closing.root_id, closing.restart_claim)
-    if closing.cut_off:
-        db.set_mark(closing.root_id, CUT_OFF, None)
 
 
 def _paused(db: DB, closing: Closing, key: str | None = None) -> None:
@@ -5001,9 +4997,7 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
         with guard:
             resumed.append(a)
         if a.id == root_id:
-            if carry_on:    # kept until a turn hook of this very pane shows it was taken in
-                db.set_mark(a.id, CUT_OFF_TOLD, db.get_agent(a.id).tmux_window)
-            else:
+            if not carry_on:    # else its next stop says whether it is still owed (_note_cut_off)
                 db.set_mark(a.id, CUT_OFF, None)
             # A verdict held for this resume (pipeline._send_back) while the chat was still
             # paused, past the look above. Once this look is over the chat is running, so
@@ -5182,27 +5176,23 @@ def _needs_a_turn(db: DB, a: Agent) -> bool:
 
 
 CUT_OFF = "cut-off"   # mark: what a session's chat must be told once resumed, having been stopped at work
-CUT_OFF_TOLD = "cut-off-told"   # mark: the pane that was launched being told it
 
 
-def _note_cut_off(db: DB, a: Agent) -> bool:
-    """Record whether ``a``, about to be marked paused, is a session's chat
-    stopped at work: in the middle of a turn (at a permission prompt too,
-    which a restart takes away), or with background work that stops with it.
-    One paused already keeps what its pause recorded, and one that stopped
-    again before it took in what it was to be told (launch_health.accepted)
-    is still to be told that. Whether this call recorded it."""
-    if a.parent_id is not None or a.mode != "interactive" or a.status == "paused" or db.mark(a.id, CUT_OFF):
-        return False
+def _note_cut_off(db: DB, a: Agent) -> None:
+    """Record what ``a``, about to be marked paused, was doing if it is a
+    session's chat: stopped in the middle of a turn (at a permission prompt
+    too, which a restart takes away), with background work that stops with
+    it, or neither. Every stop says so afresh, except one of a chat already
+    paused or still coming up: what it was to be told then, it still is."""
+    if a.parent_id is not None or a.mode != "interactive" or a.status not in ("processing", "waiting", "idle"):
+        return
     wait = db.get_agent_wait(a.id) if a.status == "waiting" else None
     told = None
     if wait is not None:    # a job's or a declared wait outlives the restart, and wakes it as before
         told = BACKGROUND_LOST.format(what=wait.description) if wait.kind == "background" else None
-    elif a.status in ("processing", "waiting"):
+    elif a.status != "idle":
         told = SUPERVISOR_CONTINUE
-    if told:
-        db.set_mark(a.id, CUT_OFF, told)
-    return told is not None
+    db.set_mark(a.id, CUT_OFF, told)
 
 
 def _carry_on_prompt(db: DB, root: Agent, record: Path | None) -> str | None:
@@ -7612,6 +7602,7 @@ def pause_worker(db: DB, agent: Agent) -> None:
     worktree, branch, queued messages and CLI session stay, and ``resume``
     brings it back."""
     _stop(db, agent)
+    _note_cut_off(db, agent)
     db.set_status(agent.id, "paused")
 
 
@@ -7688,6 +7679,7 @@ def close(db: DB, agent_id: str, panes: dict[str, bool] | None = None) -> Agent:
             _stop(db, agent)
         except procs.Unlisted as exc:
             raise CloseUnconfirmed(f"Could not confirm that agent {agent.id} exited: {exc}") from exc
+        _note_cut_off(db, agent)
         db.set_status(agent.id, "done" if agent.result is not None else "paused")
     else:
         from brindle import procs
