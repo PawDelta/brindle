@@ -623,6 +623,22 @@ def test_a_share_grants_nothing_on_a_version_approved_after_validation(db, sessi
     assert library.text(saved) == ("Never validated" if swept else "Validated")
 
 
+@pytest.mark.variant("With no private save first, the create sent the draft under a number approved after the checks")
+def test_a_first_share_makes_nothing_when_its_draft_is_approved_after_validation(db, session, library, monkeypatch):
+    pid = new_plan(db, "v_00000000000a", "Draft")
+    content = shared_docs._content
+
+    def approved_meanwhile(cur):
+        monkeypatch.setattr(shared_docs, "_content", content)
+        plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+        return content(cur)
+
+    monkeypatch.setattr(shared_docs, "_content", approved_meanwhile)
+    with pytest.raises(shared_docs.CreateInFlight):
+        shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 1)
+    assert not library.docs and shared_docs.link(db, pid) is None
+
+
 @pytest.mark.parametrize("saved_first", [
     pytest.param(False, marks=pytest.mark.variant("the create itself drops the number")),
     pytest.param(True, marks=pytest.mark.variant("earlier private saves hold the text of each version")),

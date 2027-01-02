@@ -881,8 +881,7 @@ def _claim_new(db: DB, plan_id: str, owner: str, org_id: str, now: float,
     the Library. A newer claim is still someone's create, or one whose answer
     never came (a timeout), which may yet commit: the second value is None,
     and a share may only look for the document it made, never make one.
-    ``checked``: the :func:`_save_target` the share's checks passed; a private save of anything else
-    is not shared."""
+    ``checked``: the :func:`_save_target` the share's checks passed; nothing else is shared."""
     with db.tx() as c:
         resumed = c.execute("UPDATE plan_shares SET claimed_at=? WHERE plan_id=? AND doc_id IS NULL AND claimed_at<?",
                             (now, plan_id, now - CLAIM_FOR)).rowcount == 1
@@ -890,13 +889,15 @@ def _claim_new(db: DB, plan_id: str, owner: str, org_id: str, now: float,
                         (plan_id, owner, org_id, now)).rowcount == 1
         share = link(db, plan_id)
         if share["doc_id"] is None:
-            # A new approval may have arrived while the private upload was in flight.
+            # A new approval may have arrived since the checks, or while the private upload was in flight.
+            target = _save_target(db, plan_id)
+            if target[0] is not None and checked not in (None, target):
+                raise CreateInFlight("this plan changed while it was being shared: share it again")
             saved = _saved(db, plan_id)
             if saved is not None and saved["owner"] == owner:
-                target = _save_target(db, plan_id)
                 if ((saved["claimed_at"] is not None and saved["claimed_at"] >= now - CLAIM_FOR)
                         or (saved["library_doc_id"] and target[0] is not None
-                            and (checked not in (None, target) or not _holds_target(saved, target)))):
+                            and not _holds_target(saved, target))):
                     raise CreateInFlight("the latest plan has not reached your Library yet")
     return share, (resumed if share["doc_id"] is not None or won or resumed else None)
 
@@ -967,13 +968,14 @@ def _acknowledged(db: DB, p: dict, cur: dict, doc_id: str, client, store) -> dic
 
 
 def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: bool | None, client, store,
-            folder: dict | None) -> str:
+            folder: dict | None, version: int | None) -> str:
     """The plan's document in ``owner``'s Library: the one an interrupted
     create already made (at the revision it sent, the Library's first), else
     a new one. Only a refusal gives the claim up. When the outcome is unknown
     (no answer, or a server error) the row stays, for a later share to look.
     ``resumed`` None: another create holds the claim, so look and never make one.
-    A plan saved privately (save_private) is shared as that same document."""
+    A plan saved privately (save_private) is shared as that same document.
+    ``version``: the approval number the share's checks passed ``cur`` under."""
     owner = claim["owner"]
     kept = _saved(db, p["id"])
     doc_id = db.conn.execute("SELECT library_doc_id FROM plans WHERE id=?", (p["id"],)).fetchone()[0]
@@ -1002,8 +1004,6 @@ def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: boo
         raise CreateInFlight("this plan is already being shared: its upload hasn't reached your Library yet")
     with db.tx() as c:
         c.execute("UPDATE plan_shares SET local_rev=? WHERE plan_id=?", (cur["rev"], p["id"]))
-        version = c.execute("SELECT MAX(version) FROM plan_versions WHERE plan_id=? AND rev=?",
-                            (p["id"], cur["rev"])).fetchone()[0]
     status, made, body = _post_new(p, owner, cur, content, client, store, version)
     if status == 200:
         _file_in_repo(made["id"], folder, client, store)
@@ -1594,7 +1594,8 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
             return row["doc_id"]
         _creating.add(p["id"])
     try:
-        return _create(db, p, row, cur, content, resumed, client, store, destination)
+        return _create(db, p, row, cur, content, resumed, client, store, destination,
+                       None if checked is None else checked[1])
     finally:
         with _creating_lock:
             _creating.discard(p["id"])
