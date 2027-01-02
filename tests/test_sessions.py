@@ -1600,7 +1600,7 @@ def test_what_was_at_work_carries_on_after_a_pause_and_resume(
         assert says in opened["w1"] if says else agents.HEADLESS_CONTINUE not in opened["w1"]
 
 
-
+@pytest.mark.variant("No start hook and mail waiting at once: each alone is covered, and together they left a real worker idle")
 def test_a_codex_worker_with_mail_waiting_is_told_to_carry_on_as_it_launches(db, root, monkeypatch):
     # Worker 61c8e1fd: cut off mid-turn with its supervisor's message queued, it came back with no
     # prompt and sat at 'starting'. Codex has no start hook, so mail waits on its screen being read.
