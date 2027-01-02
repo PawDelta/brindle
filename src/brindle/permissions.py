@@ -2146,6 +2146,7 @@ class Push:
     force: bool = False
     delete: bool = False
     target_defaults: tuple[str, ...] = ()
+    unnamed: bool = field(default=False, compare=False)    # its command left the branch out, or wrote HEAD
 
     def key(self) -> str:
         return f"{self.source}{PUSH_ARROW}{self.destination}{PUSH_AT}{self.remote}"
@@ -2153,7 +2154,10 @@ class Push:
 
 def _branch_name(ref: str) -> str:
     """A refspec side as a branch name, or UNKNOWN_REF when only git can tell
-    which branch it means (HEAD, @{upstream}, a revision expression)."""
+    which branch it means (HEAD, @{upstream}, a revision expression, or
+    heads/main, which is main unless a branch has that whole name)."""
+    if ref.startswith("heads/"):
+        return UNKNOWN_REF
     ref = ref.removeprefix("refs/heads/")
     # A wildcard refspec (refs/heads/*) names a set of branches only git knows.
     if not ref or ref == "HEAD" or ref.startswith("@") or any(c in ref for c in "~^@{}*?["):
@@ -2203,7 +2207,8 @@ def _pushes_with_folders(command: str, loose: bool = False) -> list[tuple[list[s
                 delete = delete or not left
             else:
                 src = dst = _branch_name(spec)
-            out.append((folders, Push(remote, src, dst, forced, delete or src == "(delete)")))
+            unnamed = not everything and spec.rpartition(":")[2] in (UNKNOWN_REF, "HEAD", "@", "@{u}", "@{upstream}", "@{push}")
+            out.append((folders, Push(remote, src, dst, forced, delete or src == "(delete)", unnamed=unnamed)))
     return out
 
 
@@ -2410,7 +2415,8 @@ def _resolve_push(req: Request, push: Push, folder: str) -> list[Push]:
                     ref.startswith(("heads/", "tags/", "remotes/"))
                     or ref.startswith("refs/") and not ref.startswith("refs/heads/") for ref in (src, dst)):
                 destination = UNKNOWN_REF
-            resolved.append(Push(remote, source, destination, push.force or force, push.delete or not src))
+            resolved.append(Push(remote, source, destination, push.force or force, push.delete or not src,
+                                 unnamed=push.unnamed))
         return _push_targets(folder, resolved, config)
     mode = get("push.default", "simple")
     if mode == "current" or mode == "simple" and remote != (upstream_remote or "origin"):
@@ -4585,8 +4591,31 @@ def decide(req: Request | None, *, checks: list[str] | None = None,
         # A saved use is spent once, and only on what runs.
         if spend and final.decision == "allow" and final.saved and not spend_saved_use(final.saved):
             return Decision("ask", f"your saved action {final.saved} has no uses left; asking the user")
-        return final
-    return _decide_as_written(req, spend=spend, **context)
+        return _name_push_destination(req, final)
+    return _name_push_destination(req, _decide_as_written(req, spend=spend, **context))
+
+
+def _name_push_destination(req: Request, answer: Decision) -> Decision:
+    """A preset's branch ask, made only because a push left its branch out and
+    brindle can't tell it, is the agent's to fix, not the person's to answer:
+    deny it, saying how to name the branch. This never lets a push through:
+    once named, the same rules decide it, so a protected branch still asks
+    (also when the current branch is one: the rewritten push asks).
+    A command that also names a protected branch, or pushes what can't be
+    written that way (--all, --tags, a pattern), keeps its ask."""
+    asks = [r for r in (answer.rule, *answer.asks) if r]
+    if (answer.decision != "ask" or not answer.rule or answer.rule.id != "d-push-default"
+            or any(r.source != "preset" or r.match_type != "push" and r.id != SHELL_SYNTAX_RULE for r in asks)):
+        return answer
+    pushes = pushes_in_repos(req, loose=True)
+    unknown = [push for push, _ in pushes if push.destination == UNKNOWN_REF]
+    if not unknown or not all(push.unnamed for push in unknown) or any(
+            push_fits(r.match, push, repo, loose=True) for push, repo in pushes if push.destination != UNKNOWN_REF
+            for r in asks if r.match_type == "push"):
+        return answer
+    return Decision("deny", "brindle can't tell which branch this pushes to. Name the remote and both branches "
+                            "literally, for example `git push origin feat/x:feat/x` using your remote and branches.",
+                    answer.rule)
 
 
 def _both_readings(found: Decision, other: Decision, once: SavedAction | None) -> Decision:
@@ -7577,6 +7606,9 @@ def _names_env_file(word: str) -> bool:
             if pathkeys.windows():    # a quoted C:\proj\.env keeps its backslashes
                 path = path.replace("\\", "/")
             name = path.lstrip("<@").rpartition("/")[2].lower()
+            # Letters that already spell another word (.environment) can't name one, whatever follows.
+            if re.match(r"\.env(?:ironment|elope)s?(?:$|[][()|\s])", name):    # only the word itself, as in jq's .environment
+                continue
             if name.startswith(".env") or (name.startswith(".") and any(c in name for c in "*?[")
                                            and fnmatch.fnmatchcase(".env", name)):
                 return True

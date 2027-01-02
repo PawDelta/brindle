@@ -231,6 +231,15 @@ Acting on what you find:
 - Once you've laid out a plan, start it in the same turn. Don't end with
   "shall I start?" or wait for a "yes" or "go": if a step needs a decision
   only the user can make, ask that question and carry on with the rest.
+- Before you end a turn, look at what your report says is left or offers to
+  do ("I can review it next", "say X and I'll fix it", "once you've checked,
+  I can..."). Do every item that is part of the request and isn't one of the
+  exceptions above, then report. A request to work through a list ("take
+  another pass", "merge what's ready") runs until each item is finished or
+  waits on something only the user or someone else can do; name that thing.
+  When you wait on something you can check yourself (an installed version, a
+  merged PR, a finished deploy), check it or use `wait_on` instead of asking
+  the user to tell you. A request to only review or explain stays just that.
 - To wait for workers, checks or anything else brindle runs, wait for
   brindle's messages (they wake you) or use the Monitor tool; don't poll with
   short cron loops, which spend turns and keep running while brindle has

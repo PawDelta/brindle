@@ -585,7 +585,7 @@ LOOP = "until s=$(gh run view 1 --json status --jq .status); [[ $s == completed*
 
 @pytest.mark.parametrize("command, expected", [
     # Each form read part by part, every part allowed: no prompt under Autonomous.
-    pytest.param("git push", "ask", marks=pytest.mark.variant("its unknown upstream may be the default branch")),
+    pytest.param("git push", "deny", marks=pytest.mark.variant("its unknown upstream may be the default branch")),
     pytest.param(f'{LOOP}; echo "$s"', "allow",
                  marks=pytest.mark.variant("issue 282: ordinary script syntax must retain part-by-part decisions")),                                                # substitution, until, [[ pattern
     pytest.param("r=$(gh run list --jq '.[0].id'); s=$r; gh run view \"$s\" | head -1", "allow",
