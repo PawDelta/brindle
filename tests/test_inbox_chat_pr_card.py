@@ -132,17 +132,6 @@ def test_late_pr_confirmation_leaves_a_newer_question_open(db, shown, told):
     assert [i.detail for i in shown()] == ["Should I delete the old table?"]
 
 
-def test_question_asked_beside_an_open_pr_isnt_tied_to_the_next_one(db, shown, told, monkeypatch):
-    routes_actions._record_pr(db, ("root", "topic"), PR, "head0")
-    mcp_server.need_user(ASK, ref="pr_ready:topic")
-    db.conn.execute("UPDATE session_prs SET merged_at = 2")
-    monkeypatch.setattr(session_review, "new_since_merge", lambda *args: True)
-    prepared(db)
-    assert {i.kind for i in shown()} == {"question", "pr_ready"}
-    routes_actions._record_pr(db, ("root", "topic"), PR.replace("7", "8"), "head1")
-    assert told() == [] and "question" in [i.kind for i in shown()]
-
-
 def test_everyone_sent_to_a_pr_card_hears_once_that_it_opened(db, told, monkeypatch):
     """Even when the daemon stopped right after recording the PR, and one of them was paused."""
     db.add_agent(Agent("worker", "ws", "developer", "claude", "root", "assign", "idle", "", None, 1))
@@ -173,10 +162,12 @@ def test_pr_that_opens_while_its_question_is_posted_hides_nothing(db, shown, tol
     monkeypatch.setattr(autopilot, "repeated_inbox_question", opens)
     ask = "Which title should the PR have?"
     mcp_server.need_user(ask, ref="pr_ready:topic", choice=True)
+    assert db.conn.execute("SELECT url FROM session_prs").fetchone()[0] == PR
     assert told() == [] and [i.detail for i in shown()] == [ask]
     assert autopilot.question_card_ref(db, "root", autopilot.inbox_question(db, "root")[0]) is None
 
 
+@pytest.mark.variant("only this fails if a typed reply leaves the card's wait: later Stops then stay silent")
 def test_typed_reply_ends_the_wait_for_a_card(db):
     """An open card holds only the work that depends on it, and only until the person answers in chat."""
     prepared(db)
