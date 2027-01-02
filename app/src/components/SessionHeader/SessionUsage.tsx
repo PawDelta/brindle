@@ -7,7 +7,7 @@
    (the session's Save capacity switches), a small menu with it and a way on to Account › Usage. */
 
 import { useTimeFormat } from "../../lib/timeFormat";
-import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ProviderUsage, Usage } from "../../api/client";
 import { DaemonContext } from "../../api/context";
 import { connected } from "../../api/providers";
@@ -21,6 +21,7 @@ import { useDismiss } from "../../media/useDismiss";
 import { useNarrowMenuStyle } from "../../screens/Session/AgentMenu";
 import { LeafIcon } from "../icons";
 import { TIP } from "../ui";
+import { answerWithin } from "../../lib/answerWithin";
 
 /* A provider's status, from the same read Agents uses: on track, running low (token saving is on for it:
    a forecast alone warns of nothing), a confirmed limit, or unknown (neutral). The words go with the colour. */
@@ -91,23 +92,46 @@ function exhaustionOf(forecast?: Forecast): number | null {
   return forecast?.windows.find((w) => w.scope === forecast.governing_window)?.exhausts_at ?? null;
 }
 
-/* The forecast Agents reads (GET /routing's `forecast`) and the providers saving (`saving`),
-   asked again whenever the usage is read. */
+/* Refresh when the feed reports a different reading or account. */
 const NO_FORECAST: { forecasts: Forecast[]; saving: string[] } = { forecasts: [], saving: [] };
+const FORECAST_MAX_AGE_SECONDS = 120;
 
 function useForecasts(repo: string | undefined, usage: Usage | null): typeof NO_FORECAST {
   const client = useContext(DaemonContext);
   const [read, setRead] = useState(NO_FORECAST);
+  const revision = usage && JSON.stringify([
+    usage.claude_usage_scope ?? null, usage.codex_usage_scope ?? null,
+    usage.providers.map((p) => [
+      // Codex's live usage stamps the read time even when the windows are unchanged.
+      p.provider, p.known, p.limited, p.limited_until, p.provider === "codex" ? null : p.updated_at,
+      p.windows.map((w) => [w.name, w.used, w.resets_at, w.minutes]),
+    ]),
+  ]);
+  // A changed reading invalidates an in-flight result. Equivalent polls can
+  // still refresh an expired projection or rediscover settings and profiles.
+  const request = useMemo(() => ({
+    active: false, pending: false, refreshAt: 0, client, repo, revision,
+  }), [client, repo, revision]);
   useEffect(() => {
-    if (!client || !repo) return;
-    let current = true;
-    void client.routing(repo, { learned: false }).then(
-      (routing) => { if (current) setRead({ forecasts: routing.forecast ?? [], saving: routing.saving ?? [] }); },
-      // A failed read leaves no forecast, so the status goes neutral rather than keeping an old one.
-      () => { if (current) setRead(NO_FORECAST); },
-    );
-    return () => { current = false; };
-  }, [client, repo, usage]);
+    request.active = true;
+    return () => { request.active = false; };
+  }, [request]);
+  useEffect(() => {
+    const { client, repo } = request;
+    if (!client || !repo || request.pending || Date.now() / 1000 < request.refreshAt) return;
+    request.pending = true;
+    const started = Date.now() / 1000;
+    void answerWithin(client.routing(repo, { learned: false })).then((routing) => {
+      if (!request.active) return;
+      const forecasts = routing.forecast ?? [];
+      request.refreshAt = Math.min(started + FORECAST_MAX_AGE_SECONDS,
+        ...forecasts.flatMap((f) => f.next_expiry == null ? [] : [f.next_expiry]));
+      setRead({ forecasts, saving: routing.saving ?? [] });
+    }, () => {
+      request.refreshAt = 0;
+      if (request.active) setRead(NO_FORECAST);
+    }).finally(() => { request.pending = false; });
+  }, [request, usage]);
   return read;
 }
 

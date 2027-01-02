@@ -36,6 +36,14 @@ def review(db, repo, tmp_path, monkeypatch):
     real submit_review as ``mode`` says ("silent": never answers; "edits":
     writes into its checkout first; "crash": its launch fails)."""
     seen = {}
+    make_temp_dir = pr_review.private_file.make_temp_dir
+
+    def review_temp_dir(folder=None, prefix="tmp"):
+        if prefix == "brindle-pr-review-":
+            folder = tmp_path
+        return make_temp_dir(folder, prefix=prefix)
+
+    monkeypatch.setattr(pr_review.private_file, "make_temp_dir", review_temp_dir)
 
     def spawn(db_, ws, profile, *, prompt=None, mode="interactive", review_sha=None, **kw):
         files = sorted(n for n in os.listdir(ws.path) if n != ".git")

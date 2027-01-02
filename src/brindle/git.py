@@ -504,32 +504,42 @@ def _stamp(file: Path) -> tuple[int, int, int, int] | None:
     return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
 
 
-# Per packed-refs file: (its stamp, its refs, whether any is a replace ref).
-_PACKED: dict[str, tuple[tuple[int, int, int, int], dict[str, str], bool]] = {}
+# The common directory's identity groups linked paths and lets a new file
+# version replace its old table, even when Git replaces the file's inode.
+_PACKED: dict[tuple[int, int] | Path, tuple[tuple[int, int, int, int, int], dict[str, str], bool]] = {}
 
 
 def packed_refs(common: Path) -> dict[str, str]:
     """``packed-refs`` by ref name, parsed once per version of the file."""
+    return _packed_data(common)[0]
+
+
+def _packed_data(common: Path) -> tuple[dict[str, str], bool]:
     file = common / "packed-refs"
+
+    def version(st: os.stat_result) -> tuple[int, int, int, int, int]:
+        return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size
+
     try:
         st = file.stat()
-    except FileNotFoundError:
-        return {}
-    stamp = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
-    key = str(file)
-    hit = _PACKED.get(key)
-    if hit is not None and hit[0] == stamp:
-        return hit[1]
-    try:
+        stamp = version(st)
+        directory = common.stat()
+        key = (directory.st_dev, directory.st_ino) if directory.st_ino else common
+        hit = _PACKED.get(key)
+        if hit is not None and hit[0] == stamp:
+            return hit[1], hit[2]
         lines = file.read_text().splitlines()
+        settled = version(file.stat()) == stamp
     except FileNotFoundError:
-        return {}
+        return {}, False
     refs = {name: sha for sha, _, name in (line.partition(" ") for line in lines) if name and _SHA.fullmatch(sha)}
     if len(_PACKED) >= _BRANCHES_MAX and key not in _PACKED:
         _PACKED.clear()
-    # Under the stamp taken before the read: a later version is read again.
-    _PACKED[key] = (stamp, refs, any(name.startswith("refs/replace/") for name in refs))
-    return refs
+    replaces = any(name.startswith("refs/replace/") for name in refs)
+    # An alias can still reach the old inode after another path was replaced.
+    if settled:
+        _PACKED[key] = (stamp, refs, replaces)
+    return refs, replaces
 
 
 def _symref(file: Path) -> str | None:
@@ -613,9 +623,8 @@ _ONCE: dict[tuple, object] = {}
 def _once_key(path: str | Path, question: list[str]) -> tuple:
     common = _git_dirs(path)[1]
     replace = common / "refs" / "replace"
-    packed_refs(common)
-    packed = _PACKED.get(str(common / "packed-refs"))
-    if (packed is not None and packed[2]) or (replace.is_dir() and any(replace.iterdir())):
+    _, packed_replaces = _packed_data(common)
+    if packed_replaces or (replace.is_dir() and any(replace.iterdir())):
         raise _Unreadable(replace)
     return (str(common.resolve()), _stamp(common / "shallow"), _stamp(common / "info" / "grafts"), *question)
 

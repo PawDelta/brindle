@@ -857,6 +857,11 @@ def test_route_lists_and_switches_to_selected_target(db, repo, monkeypatch):
     transcript = f"/v1/agents/{result['root_id']}/transcript"
     status, history = _send("GET", transcript)
     assert status == 200 and history["provider_switch"] == {"provider": "codex", "workers_moved": 1}
+    shown = _send("GET", f"/v1/agents/{result['root_id']}")[1]
+    assert shown["provider_switch_done"]
+    db.update_agent(result["root_id"], session_ref="resumed-in-the-same-pane")
+    resumed = _send("GET", f"/v1/agents/{result['root_id']}")[1]
+    assert resumed["conversation"] != shown.get("conversation")
     assert _send("GET", f"{transcript}?after={history['cursor']}")[1]["provider_switch"] == history["provider_switch"]
 
 

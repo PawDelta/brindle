@@ -351,6 +351,9 @@ def _list(v):
     return None if v is None else list(v)
 
 
+@profiles.reading_for_routing(join=True)
+@config.reading_repo_config()
+@quota.forecast_reads()
 def subscription_forecast(repo: str, *, user_library: bool = False,
                           model_fields: Callable[[str], tuple[str, str | None] | None] | None = None,
                           saving: set[str] | None = None) -> list[quota.Forecast]:
@@ -358,6 +361,15 @@ def subscription_forecast(repo: str, *, user_library: bool = False,
     profile's own subscription (its env or auth) is forecast beside the default.
     ``saving``, when given, gets the providers token saving moves work off now."""
     now = time.time()
+
+    projections: dict[tuple[int, str | None], tuple[quota.Quota, quota.Forecast]] = {}
+
+    def project(reading: quota.Quota, model: str | None) -> quota.Forecast:
+        key = id(reading), model
+        if key not in projections:
+            projections[key] = reading, quota.forecast(reading, model=model, now=now)
+        return projections[key][1]
+
     readings = {provider: reading for provider in quota.PROVIDERS if provider != "native"
                 if (reading := quota.get(provider, repo_root=repo, now=now)) is not None}
     forecasts = [quota.forecast(reading, now=now) for reading in readings.values()]
@@ -370,7 +382,7 @@ def subscription_forecast(repo: str, *, user_library: bool = False,
         try:
             projection = autopilot._saving_forecast(
                 profile.name, repo, model_fields(profile.name) if model_fields else None, now,
-                user_library=user_library, shown=readings,
+                user_library=user_library, shown=readings, project=project,
             )
         except (KeyError, profiles.ProfileError):
             continue

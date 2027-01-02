@@ -288,6 +288,11 @@ function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus,
   // available by root id. The endpoint checks the session's identity lock.
   const historyId = !agent ? root
     : !agent.locked && SUPERVISOR_CLIS.has(agent.provider) && (!root || root === agent.id) ? agent.id : undefined;
+  // Restart pauses and relaunches the root. Snapshot changes to usage and
+  // other display fields don't change the earlier conversation or switch receipt.
+  const historyRevision = JSON.stringify([agent?.provider, agent?.window, agent?.tmux_server,
+    agent?.status ?? sessionStatus, agent?.status_since, agent?.conversation, restarting,
+    agent?.provider_switch_done || listedAgent?.provider_switch_done]);
   // The agent's own prompt rows, cropped while the message box stands in for them; read only while it does.
   const shownId = agent?.id;
   const readPrompt = useMemo(() => hidePrompt && shownId ? (rows: string[]) => {
@@ -302,7 +307,7 @@ function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus,
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-md bg-shell-bg" data-testid="provider-surface" data-card={card?.kind ?? "live"} style={paneTheme && !card ? { background: paneTheme.background } : undefined}>
       {historyId && (
-        <RestartHistory key={historyId} id={historyId} revision={agent ?? sessionStatus} showHistory={!agent || agent.provider === "claude"} />
+        <RestartHistory key={historyId} id={historyId} revision={historyRevision} showHistory={!agent || agent.provider === "claude"} />
       )}
       {/* A real tmux client on a pty; nothing until the shell has said it can (its status). */}
       {/* Mounted under the "starting" card too: the card leaves once this view is live, and an agent

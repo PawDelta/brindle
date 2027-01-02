@@ -19,6 +19,7 @@ import os
 import re
 import time
 import uuid
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -1737,15 +1738,22 @@ def _unlocked(items) -> list[InboxItemDTO]:
 
 def _doc_items(db: DB, repo_root: str | None, shown: set[str]) -> list[InboxItemDTO]:
     """Unread requests survive a session leaving the sidebar, until dismissed."""
+    workspaces = view.session_workspaces(db, repo_root)
+    requests = defaultdict(list)
+    for row in db.conn.execute(
+            "SELECT r.*, a.workspace_id AS request_workspace FROM doc_requests r JOIN agents a ON a.id = r.agent_id"
+            " WHERE a.workspace_id IN (SELECT value FROM json_each(?)) ORDER BY r.created_at, r.rowid",
+            (json.dumps([ws.id for ws in workspaces]),)):
+        requests[row["request_workspace"]].append(row)
     out = []
-    for ws in view.session_workspaces(db, repo_root):
+    for ws in workspaces:
+        if ws.id not in requests:
+            continue
         # A replacement was already resolved by the snapshot. Those still
         # shown (including deliberately concurrent workers) must stay current.
-        everyone = db.list_agents(ws.id)
-        current = {a.id for a in view.current_agents(everyone, shown)} if ws.kind == "worktree" else None
-        for r in db.conn.execute(
-                "SELECT r.* FROM doc_requests r JOIN agents a ON a.id = r.agent_id"
-                " WHERE a.workspace_id = ? ORDER BY r.created_at, r.rowid", (ws.id,)):
+        current = ({a.id for a in view.current_agents(db.list_agents(ws.id), shown)}
+                   if ws.kind == "worktree" else None)
+        for r in requests[ws.id]:
             if (current is not None and r["agent_id"] not in current) or identity_lock.locked_by(r["agent_id"]):
                 continue
             out.append(InboxItemDTO(kind="doc", reason=r["why"], detail=r["title"],

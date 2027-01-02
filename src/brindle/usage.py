@@ -45,6 +45,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 
 from brindle.db import DB
@@ -283,7 +284,7 @@ class Rollouts:
     def __init__(self, sessions: Path) -> None:
         self.sessions = sessions
         self._all: list[tuple[str, Path]] | None = None
-        self._days: dict[str, dict[str, list[tuple[float, Path]]]] = {}
+        self._days: dict[date, dict[str, list[tuple[float, Path]]]] = {}
 
     def of_session(self, ref: str) -> Path | None:
         """The rollout named for the session ``ref``."""
@@ -294,13 +295,13 @@ class Rollouts:
         return min((f for name, f in self._all if name.endswith(end) and f.match(f"rollout-*-{ref}.jsonl")),
                    default=None)
 
-    def started_in(self, day: str, cwd: str) -> list[tuple[float, Path]]:
+    def started_in(self, day: date, cwd: str) -> list[tuple[float, Path]]:
         """(when it started, its path) of each rollout in the date folder
         ``day`` whose session ran in the real path ``cwd``, by name."""
         found = self._days.get(day)
         if found is None:
             found = self._days[day] = {}
-            d = self.sessions / day
+            d = self.sessions / day.strftime("%Y/%m/%d")
             for f in sorted(d.glob("rollout-*.jsonl")) if d.is_dir() else ():
                 start = _rollout_start(f)
                 if start is not None and start[0] is not None and start[1] is not None:
@@ -337,12 +338,19 @@ def find_codex_rollout(session_ref: str | None, cwd: str | None, since: float,
     want = os.path.realpath(cwd)
     now = time.time() if now is None else now
     best: tuple[float, Path] | None = None
-    day = max(since - 86400, now - CODEX_LOOKBACK_DAYS * 86400)   # a day early: dirs are local dates
-    while day <= now + 86400:
-        for started, f in rollouts.started_in(time.strftime("%Y/%m/%d", time.localtime(day)), want):
+    earliest = max(since - 86400, now - CODEX_LOOKBACK_DAYS * 86400)
+    latest = now + 86400
+    if earliest > latest:
+        return None
+    # Directory names are local calendar dates. Convert the endpoints once
+    # and step by date so a clock change can't skip a folder.
+    day = date(*time.localtime(earliest)[:3])
+    last_day = date(*time.localtime(latest)[:3])
+    while day <= last_day:
+        for started, f in rollouts.started_in(day, want):
             if started >= since - start_slack and (best is None or started < best[0]):
                 best = (started, f)
-        day += 86400
+        day += timedelta(days=1)
     return best[1] if best else None
 
 

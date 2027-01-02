@@ -8,6 +8,7 @@ import { REPO, root } from "../../test/fixtures";
 import { inTestStore } from "../../test/harness";
 import { AgentMenu } from "./AgentMenu";
 import { ProviderSurface } from "./ProviderSurface";
+import { RestartHistory } from "./RestartHistory";
 
 afterEach(cleanup);
 
@@ -54,6 +55,46 @@ it("opens the replacement session after confirming an available provider", async
   expect((screen.getByRole("radio", { name: /claude/i }) as HTMLInputElement).disabled).toBe(true);
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^switch$/i })); });
   expect(screen.getByTestId("provider-switched")).toBeTruthy();
+});
+
+it("shows a switch receipt that completes without a status change", async () => {
+  const client = new FakeDaemon().client();
+  const agent = { ...root.agents![0], provider: "codex" };
+  const calls = vi.spyOn(client, "transcript").mockResolvedValue({
+    messages: [], cursor: "0:0", reset: false,
+  });
+  const recovery = { resume: async () => {}, busy: false, notice: null, preflight: null, setPreflight() {}, attempt: 0 };
+  const surface = (done: boolean) => (
+    <DaemonContext.Provider value={client}>
+      <ProviderSurface repo={REPO} root={agent.id} agent={{ ...agent, provider_switch_done: done }} recovery={recovery} />
+    </DaemonContext.Provider>
+  );
+  const shown = render(surface(false));
+  await act(async () => {});
+  expect(screen.queryByTestId("provider-switched")).toBeNull();
+  calls.mockResolvedValue({ messages: [], cursor: "0:0", reset: false,
+    provider_switch: { provider: "codex", workers_moved: 1 } });
+  await act(async () => shown.rerender(surface(true)));
+  expect(screen.getByTestId("provider-switched")).toBeTruthy();
+});
+
+it("recovers from a transient transcript request failure while visible", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = new FakeDaemon().client();
+    vi.spyOn(client, "transcript").mockRejectedValueOnce(new Error("Disconnected")).mockResolvedValue({
+      messages: [{ role: "user", text: "Earlier request", history: true }], cursor: "history:1", reset: false,
+    });
+    await act(async () => {
+      render(<DaemonContext.Provider value={client}><RestartHistory id="same" revision="same" showHistory /></DaemonContext.Provider>);
+    });
+    expect(screen.getByRole("status")).toBeTruthy();
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByText("Earlier request")).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("keeps the switch form and action dialog within the session pane on narrow windows", async () => {

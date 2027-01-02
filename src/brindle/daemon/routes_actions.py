@@ -531,11 +531,11 @@ def _token_saving_reply(db: DB, ws: Workspace, enabled: bool, read: tuple[list, 
 
 
 def _read_token_saving(db: DB, root: Agent, ws: Workspace, *, restored: bool = False) -> Any:
-    from brindle import keystore
+    from brindle import config, keystore
 
     enabled = db.session_token_saving(root.id)
     try:
-        with keystore.no_prompts():
+        with keystore.no_prompts(), config.reading_repo_config():
             return _token_saving_reply(db, ws, enabled, _token_saving_forecasts(ws, root))
     except Exception as exc:  # an unavailable forecast must not hide manual saving
         log.warning("Token saving forecast unavailable (%s)", type(exc).__name__)

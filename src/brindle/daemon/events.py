@@ -192,6 +192,7 @@ def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
     """Count every workspace into ``shared.git``, each as soon as it is read: a slow
     checkout never holds back another's count until a client has a newer one."""
     from brindle import agents, status_cache
+    from brindle.pr_review import finished_private_workspaces
 
     def tell(ws, st: dict) -> None:
         with shared.lock:
@@ -209,13 +210,19 @@ def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
     for agent in db.list_live_agents():
         candidates.setdefault(agent.workspace_id, []).append(agent)
     observed = {}
-    all_workspaces = db.find_workspaces()
+    with db.snapshot():
+        all_workspaces = db.find_workspaces()
+        finished_reviews = finished_private_workspaces(db, panes, all_workspaces)
     if workspace_ids is None:
         workspaces = all_workspaces
     else:
         by_id = {ws.id: ws for ws in all_workspaces}
         workspaces = [by_id[workspace_id] for workspace_id in workspace_ids if workspace_id in by_id]
     for ws in workspaces:
+        if ws.id in finished_reviews:
+            shared.observed.pop(ws.id, None)
+            shared.failing.pop(ws.id, None)
+            continue
         previous = shared.observed.get(ws.id)
         root_ids = tuple(roots.get(ws.id, ()))
         held = shared.failing.get(ws.id)
@@ -438,6 +445,8 @@ class Feed:
         return []
 
     def _git_sweep(self, now: float) -> list[dict]:
+        from brindle.pr_review import finished_private_workspaces
+
         shared = self._changes
         start_sweep = False
         batch: list[str] | None = None
@@ -449,7 +458,10 @@ class Feed:
             if now >= shared.git_due and not shared.sweeping:
                 startup = recovery is not None and not recovery.startup_swept
                 if not shared.git_pending:
-                    workspaces = self.db.find_workspaces()
+                    with self.db.snapshot():
+                        workspaces = self.db.find_workspaces()
+                        finished_reviews = finished_private_workspaces(self.db, self._last_panes, workspaces)
+                    workspaces = [ws for ws in workspaces if ws.id not in finished_reviews]
                     lead_id = recovery.lead_id if startup else None
                     lead = self.db.get_agent(lead_id) if lead_id else None
                     if lead is not None:

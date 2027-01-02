@@ -8,6 +8,7 @@ import json
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import anyio
 import anyio.to_thread
@@ -91,6 +92,24 @@ def _rollout(sessions, cwd, started, name):
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(started))
     path.write_text(json.dumps({"type": "session_meta", "payload": {"cwd": str(cwd), "timestamp": stamp}}) + "\n")
     return path
+
+
+@pytest.mark.variant("stepping by 24 hours skips the 23-hour day the clocks go forward")
+def test_rollout_is_found_on_the_day_the_clocks_go_forward(tmp_path, monkeypatch):
+    clocks_change = 1772964000   # Sunday 8 March 2026, 02:00 in Los Angeles
+
+    def localtime(at):
+        return time.gmtime(at - (7 if at >= clocks_change else 8) * 3600)
+
+    monkeypatch.setattr(usage, "time", SimpleNamespace(time=time.time, localtime=localtime, strftime=time.strftime))
+    since = clocks_change + 21 * 3600 + 2   # Monday 00:00:02, so 24 hours earlier is still Saturday
+    day = tmp_path / "codex" / "sessions" / "2026" / "03" / "08"
+    day.mkdir(parents=True)
+    sunday = day / "rollout-sunday.jsonl"
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(since - 3))
+    sunday.write_text(json.dumps({"type": "session_meta", "payload": {"cwd": str(tmp_path), "timestamp": stamp}}) + "\n")
+
+    assert usage.find_codex_rollout(None, str(tmp_path), since, tmp_path / "codex", since + 60) == sunday
 
 
 @pytest.mark.variant("rechecking a missing rollout must not reopen metadata from known unrelated rollouts")

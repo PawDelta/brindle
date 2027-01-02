@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from importlib import resources
@@ -18,7 +19,7 @@ from pathlib import Path
 from brindle import agents, airgap, disk, filelock, git, paths, private_file, repos, tmux, workspaces
 from brindle.build_caches import repo_cache_dir
 from brindle.config import load_repo_config
-from brindle.db import Agent, DB, Review, Workspace
+from brindle.db import Agent, DB, Review, Workspace, _load_all
 from brindle.redact import mask
 
 # Keep project settings from the untrusted head out of the reviewer's startup.
@@ -27,6 +28,7 @@ PROJECT_CONFIG = (".brindle", ".venv", ".claude", ".codex", ".gemini", ".opencod
                   "opencode.json", "opencode.jsonc")
 STARTUP_SECONDS = 60     # how long a detached helper has to take its request
 INSTRUCTION_FILES = ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md")
+_FULL_SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
 @dataclass(frozen=True)
@@ -513,6 +515,62 @@ _PRIVATE_PREFIX = "pr-review-"
 def owns_teardown(ws_id: str) -> bool:
     """Recognize the private workspace even if cleanup already removed its row."""
     return re.fullmatch(rf"[^/]+/{_PRIVATE_PREFIX}[0-9a-f]{{32}}", ws_id) is not None
+
+
+def finished_reviewer(db: DB, ws: Workspace, rows: list[Agent]) -> Agent | None:
+    """Recognize a private PR review by its workspace, reviewer and recorded verdict."""
+    tree = Path(ws.path)
+    if (not owns_teardown(ws.id) or ws.name != ws.id.rsplit("/", 1)[1]
+            or ws.kind != "main" or ws.branch != "HEAD" or not _FULL_SHA.fullmatch(ws.base_branch or "")
+            or not tree.is_absolute() or tree.name != "tree" or not tree.parent.name.startswith("brindle-pr-review-")
+            or len(rows) != 1):
+        return None
+    reviewer = rows[0]
+    if (reviewer.workspace_id != ws.id or reviewer.mode != "review" or reviewer.status != "done"
+            or reviewer.parent_id is not None or not _FULL_SHA.fullmatch(reviewer.review_sha or "")):
+        return None
+    if any(r.reviewer_id == reviewer.id and r.sha == reviewer.review_sha for r in db.workspace_reviews(ws.id)):
+        return reviewer
+    return None
+
+
+class _ReviewBatch(DB):
+    """Use one verdict query for all candidates in a snapshot or sweep."""
+
+    def __init__(self, db: DB, workspace_ids: list[str]) -> None:
+        self.conn = db.conn
+        self._verdicts: dict[str, list[Review]] = defaultdict(list)
+        rows = self.conn.execute(
+            "SELECT * FROM reviews WHERE workspace_id IN (SELECT value FROM json_each(?)) ORDER BY id",
+            (json.dumps(workspace_ids),))
+        for review in _load_all(Review, rows):
+            self._verdicts[review.workspace_id].append(review)
+
+    def workspace_reviews(self, workspace_id: str) -> list[Review]:
+        return self._verdicts.get(workspace_id, [])
+
+
+def finished_private_workspaces(db: DB, panes: tmux.PaneSnapshot | None, workspaces: list[Workspace]) -> set[str]:
+    """Batch the records used by ``finished_reviewer`` for the sidebar and Git sweeps."""
+    with db.snapshot():
+        rows = db.conn.execute(
+            "SELECT a.* FROM agents a WHERE a.id IN (SELECT MIN(id) FROM agents "
+            "WHERE workspace_id GLOB ? GROUP BY workspace_id HAVING COUNT(*) = 1)",
+            (f"*/{_PRIVATE_PREFIX}*",))
+        candidates = {}
+        for reviewer in _load_all(Agent, rows):
+            if not (reviewer.result or "").strip():
+                continue
+            window = reviewer.tmux_window
+            if window == "" or (window and isinstance(panes, tmux.PaneSnapshot)
+                                and (reviewer.tmux_server or None) == panes.server
+                                and not panes.get(window, False)):
+                candidates[reviewer.workspace_id] = reviewer
+        if not candidates:
+            return set()
+        verdicts = _ReviewBatch(db, list(candidates))
+        return {ws.id for ws in workspaces if ws.id in candidates
+                and finished_reviewer(verdicts, ws, [candidates[ws.id]])}
 
 
 def _workspace(db: DB, target: Target, scratch: Path, excluded: list[Path]) -> Workspace:

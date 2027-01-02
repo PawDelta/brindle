@@ -4212,13 +4212,22 @@ RESUME_NOTE = (
 
 def tree(db: DB, root_id: str) -> list[Agent]:
     """``root_id`` and every agent it started, directly or indirectly."""
-    out, queue = [], [root_id]
-    while queue:
-        a = db.get_agent(queue.pop(0))
-        if a is None:
-            continue
-        out.append(a)
-        queue.extend(c.id for c in db.children(a.id))
+    from brindle.db import _load_all
+
+    rows = db.conn.execute(
+        "WITH RECURSIVE descendants(id) AS (SELECT id FROM agents WHERE id=?"
+        " UNION SELECT a.id FROM agents a JOIN descendants d ON a.parent_id=d.id)"
+        " SELECT a.*, r.agent FROM descendants d JOIN agents a ON a.id=d.id"
+        " LEFT JOIN agent_roles r ON r.agent_id=a.id ORDER BY a.created_at, a.rowid", (root_id,))
+    children: dict[str | None, list[Agent]] = {}
+    out = []
+    for agent in _load_all(Agent, rows):
+        if agent.id == root_id:
+            out.append(agent)
+        else:
+            children.setdefault(agent.parent_id, []).append(agent)
+    for agent in out:
+        out.extend(children.get(agent.id, ()))
     return out
 
 

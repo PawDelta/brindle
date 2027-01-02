@@ -21,9 +21,10 @@ _BATCHED_MARKS = (chat_queue, "pipeline-escalated")
 
 
 class ViewReads(DB):
-    def __init__(self, db: DB) -> None:
+    def __init__(self, db: DB, *, finished_reviews: set[str] | None = None) -> None:
         self.conn = db.conn
         self._db = db
+        self._finished_reviews = finished_reviews
 
     @property
     def writer(self) -> DB:
@@ -32,7 +33,7 @@ class ViewReads(DB):
 
     @cached_property
     def _agents(self):
-        return {a.id: a for a in super().list_agents()}
+        return {a.id: a for a in super().list_agents(exclude_workspaces=self._finished_reviews)}
 
     @cached_property
     def _by_workspace(self):
@@ -52,7 +53,11 @@ class ViewReads(DB):
         return list(self._by_workspace[workspace_id] if workspace_id else self._agents.values())
 
     def get_agent(self, agent_id: str) -> Agent | None:
-        return self._agents.get(agent_id)
+        agent = self._agents.get(agent_id)
+        if agent is None and self._finished_reviews:
+            # A visible agent can still refer to a finished reviewer.
+            return super().get_agent(agent_id)
+        return agent
 
     def children(self, parent_id: str) -> list[Agent]:
         return list(self._children[parent_id])

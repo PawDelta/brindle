@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from brindle.daemon import routes_actions, session_review as review
-from brindle.db import DB, Agent, Task, Workspace
+from brindle.db import Agent, Task, Workspace
 
 
 def read_result(argv, output, kwargs):
@@ -69,7 +69,7 @@ def test_idle_readiness_only_runs_when_an_input_changes(db, tmp_path, settled_sy
     calls = sweep_calls
     watch = review.ReadinessWatch()
     watch.sweep_safely()
-    assert len(calls) == 6
+    assert len(calls) == 5
     first = calls.copy()
 
     settled_sync.now += 5
@@ -119,14 +119,16 @@ def test_completed_goal_checks_checkout_without_repeating_settled_sync(
     assert sweep_calls["refresh_idle_sessions"] == first["refresh_idle_sessions"]
     assert sweep_calls["refresh_drift_flags"] == first["refresh_drift_flags"]
     assert sweep_calls["tell_refused_fetches"] == first["tell_refused_fetches"]
-    assert sweep_calls["refresh_pr_states"] > first["refresh_pr_states"]
+    assert sweep_calls["refresh_pr_states"] == first["refresh_pr_states"] == 0
     assert judged == [("clean",)]
     assert prepared == ["root"]
 
+    monkeypatch.setattr(review, "_head_cache", {("old-head", str(tmp_path)): (0, None)})
     working = ("edited",)
     settled_sync.now += 5
     watch.sweep_safely()
     assert judged == [("clean",), ("edited",)]
+    assert sweep_calls["refresh_pr_states"] == 1
 
 
 def test_idle_linked_checkout_reads_shared_refusal_marker_without_git(db, tmp_path, settled_sync, monkeypatch):
@@ -203,8 +205,38 @@ def test_transient_merge_failure_rechecks_unchanged_session(db, tmp_path, settle
     assert watch.sweep(db, sync_pending=False) == ["root"]
 
 
-@pytest.mark.variant("one shared queue read per sweep must still apply held and pending tasks to their own roots")
-def test_readiness_reads_the_queue_once_for_all_candidates(db, tmp_path, settled_sync, ready_checkout, monkeypatch):
+def test_sweep_counts_worker_launched_after_shared_pane_listing(db, tmp_path, settled_sync, ready_checkout, monkeypatch):
+    from brindle import tmux
+
+    add_root(db, tmp_path, settled_sync.now)
+    db.add_agent(replace(db.get_agent("root"), id="second"))
+    for root_id in ("root", "second"):
+        db.add_autopilot(root_id)
+        db.update_autopilot(root_id, state="done")
+    worker = replace(db.get_agent("root"), id="worker", parent_id="root", mode="assign",
+                     status="processing", tmux_window="%1", tmux_server="readiness")
+    db.add_agent(worker)
+    listings = []
+
+    def list_panes(server):
+        listings.append(None)
+        snapshot = tmux.PaneSnapshot(server)
+        snapshot.outcome = {"exit": 0}
+        snapshot["%1"] = True
+        db.add_agent(replace(worker, id="new-worker", parent_id="second", tmux_window="%2"))
+        return snapshot
+
+    monkeypatch.setattr(tmux, "DIALECT", SimpleNamespace())
+    monkeypatch.setattr(tmux, "list_panes", list_panes)
+    monkeypatch.setattr(tmux, "window_alive", lambda target, **_: target == "%2")
+    watch = review.ReadinessWatch()
+    watch.sweep(db, sync_pending=False)
+    assert listings == [None]
+    assert watch.ready == {"root": False, "second": False}
+
+
+@pytest.mark.variant("held and pending tasks invalidate only the owning session's sweep result")
+def test_queued_work_only_invalidates_its_own_session(db, tmp_path, settled_sync, ready_checkout, monkeypatch):
     add_root(db, tmp_path, settled_sync.now)
     db.add_workspace(replace(db.get_workspace("ws"), id="other-ws", name="other", branch="other"))
     db.add_agent(replace(db.get_agent("root"), id="other", workspace_id="other-ws"))
@@ -216,21 +248,22 @@ def test_readiness_reads_the_queue_once_for_all_candidates(db, tmp_path, settled
     db.add_task(held)
     db.add_task(replace(held, id="pending", caller_id="other", caller_ws_id="other-ws", state="pending"))
 
-    reads = []
-    list_tasks = DB.list_tasks
+    judged = []
+    reasons = review.reasons
 
-    def count_read(*args, **kwargs):
-        reads.append(None)
-        return list_tasks(*args, **kwargs)
+    def count_read(db, root, ws, **kwargs):
+        judged.append(root.id)
+        return reasons(db, root, ws, **kwargs)
 
-    monkeypatch.setattr(DB, "list_tasks", count_read)
+    monkeypatch.setattr(review, "reasons", count_read)
     watch = review.ReadinessWatch()
     watch.sweep_safely()
     assert watch.ready == {"root": False, "other": False}
-    assert len(reads) == 1
+    assert sorted(judged) == ["other", "root"]
 
+    judged.clear()
     db.update_task("held", state="cancelled")
     settled_sync.now += 5
     watch.sweep_safely()
     assert watch.ready == {"root": True, "other": False}
-    assert len(reads) == 2
+    assert judged == ["root"]

@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import pytest
 from starlette.requests import Request
 
-from brindle import autopilot, git, spawn, status_cache, workspaces
-from brindle.daemon import routes_read, session_review as review
+from brindle import autopilot, bus, git, spawn, status_cache, workspaces
+from brindle.daemon import routes_actions, routes_read, session_review as review
 from brindle.db import Agent, DB, Workspace
 from brindle.service.inbox import _opened_pr
 
@@ -25,7 +25,7 @@ def tracking(db, tmp_path, monkeypatch, real_github_lookups):
     db.add_workspace(ws)
     db.add_agent(Agent("root", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
     db.add_autopilot("root")
-    monkeypatch.setattr(autopilot, "goal_activity", lambda *args: {})
+    monkeypatch.setattr(autopilot, "goal_activity", lambda *args, **kwargs: {})
     monkeypatch.setattr(workspaces, "refresh_branch", lambda db, ws: ws)
     monkeypatch.setattr(status_cache, "read_head", lambda path: "session-head")
     monkeypatch.setattr(review.session_sync, "drifting", lambda *args: False)
@@ -43,6 +43,31 @@ def tracking(db, tmp_path, monkeypatch, real_github_lookups):
     monkeypatch.setattr(workspaces.shutil, "which", lambda name: "/bin/gh")
     request = Request({"type": "http", "query_string": f"repo={ws.repo_root}&root=root".encode()})
     return ws, lambda: routes_read.goal.__wrapped__(db, request)
+
+
+def test_sweep_finds_external_pr_when_session_becomes_ready(db, tracking, monkeypatch):
+    ws, _ = tracking
+    candidate = {"url": "https://github.com/o/r/pull/456"}
+    watch = review.ReadinessWatch()
+    monkeypatch.setattr(spawn, "room", lambda: 1)
+    monkeypatch.setattr(review, "head_has_session_work", lambda *_: True)
+    monkeypatch.setattr(review, "reasons", lambda *_, **__: [])
+    monkeypatch.setattr(workspaces, "open_pull_requests_at_head", lambda *_: [candidate])
+    monkeypatch.setattr(workspaces, "pull_request_checks", lambda *_: {"state": "OPEN"})
+    monkeypatch.setattr(routes_actions, "prepare_pr", lambda *_: None)
+    refreshed = []
+    refresh = review.refresh_pr_states
+    monkeypatch.setattr(review, "refresh_pr_states", lambda db: (refreshed.append(True), refresh(db)))
+
+    watch.sweep(db, sync_pending=False)
+    db.update_autopilot("root", state="done")
+    assert watch.sweep(db, sync_pending=False) == ["root"]
+    assert not refreshed
+    assert review._head_cache[("session-head", ws.path)][1] == [candidate]
+    assert not bus.tail(db, kinds=("session.pr_ready",))
+    watch.sweep(db, sync_pending=False)
+    assert refreshed
+    assert bus.tail(db, kinds=("session.pr_opened",))
 
 
 def test_goal_tracks_exact_head_pr_alongside_other_candidates(db, tracking, monkeypatch):
