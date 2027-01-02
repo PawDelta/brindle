@@ -1746,9 +1746,12 @@ def test_need_user_naming_an_open_card_question_repeats_nothing(db, repo, monkey
             monkeypatch.setattr(holds, "HOLDS", live)
             monkeypatch.setattr(inbox, "HOLDS", live)
             digests = {}
-            for rid, command in (("ask-0", "rm -rf build"), ("ask-1", "git push origin main"), ("ask-2", "npm test")):
+            for age, rid, command in ((3, "ask-0", "rm -rf build"), (2, "ask-1", "git push origin main"),
+                                      (1, "ask-2", "npm test")):
                 req = json.dumps(permissions.Request("claude", "bash", "Bash", command=command).to_dict())
                 db.add_permission_request("w1", rid, req, "", None, "hook")
+                # Windows' clock can give them one time, and the newest is then picked by id.
+                db.conn.execute("UPDATE permission_requests SET created_at = ? WHERE tool_use_id = ?", (now - age, rid))
                 digests[rid] = permissions.request_digest(req, None)
                 if rid != "ask-0":    # ask-0's hold is gone (a daemon restart): no card can answer it
                     live.register("w1", rid, digests[rid], "nonce", 200.0)
@@ -1908,6 +1911,7 @@ def test_need_user_naming_an_open_card_question_repeats_nothing(db, repo, monkey
         # The same prompt in a newer spell of waiting is another card: the old ref asks as usual.
         db.set_status("w1", "processing")
         db.set_status("w1", "waiting")
+        db.conn.execute("UPDATE agents SET status_since = status_since + 1 WHERE id = 'w1'")    # Windows' clock may not have moved
         assert ask(ref)
         return
     # Once the person answers the card, its ref names nothing open: a later ask is asked.

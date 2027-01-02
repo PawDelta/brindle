@@ -155,6 +155,7 @@ def test_everyone_sent_to_a_pr_card_hears_once_that_it_opened(db, told, monkeypa
     assert PR in told()[1][1] and other not in told()[1][1]
 
 
+@pytest.mark.variant("only this fails if the open-PR check runs before the question is posted, not with it")
 def test_pr_that_opens_while_its_question_is_posted_hides_nothing(db, shown, told, monkeypatch):
     def opens(*args):
         routes_actions._record_pr(db, ("root", "topic"), PR, "head1")
