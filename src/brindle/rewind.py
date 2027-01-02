@@ -15,8 +15,7 @@ and the files that changed), which is what a rewind brief is built from.
 the worker, and starts a FRESH session in the same workspace (optionally with
 another profile) with a brief: the original task, a summary of turns 1..N, and
 the user's note. A fresh session works for every provider; resuming a CLI
-session at an earlier point doesn't (Codex can't resume at all, see
-``providers.Provider.can_resume``). The snapshots up to N are carried over to
+session at an earlier point doesn't. The snapshots up to N are carried over to
 the new agent, so it can be rewound again, further back.
 
 The refs are removed with the workspace (``workspaces.remove``).

@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
+from pathlib import Path
 from unittest import mock
 from urllib.parse import quote
 
@@ -1597,6 +1598,92 @@ def test_what_was_at_work_carries_on_after_a_pause_and_resume(
     if "w1" in opened:
         assert ("--resume" in opened["w1"]) == session
         assert says in opened["w1"] if says else agents.HEADLESS_CONTINUE not in opened["w1"]
+
+
+CUT_TOOL = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "done"}]}}
+CLAUDE_ESC = [{"type": "user", "message": {"role": "user", "content": [
+                  {"type": "text", "text": "[Request interrupted by user]"}]}},
+              {"type": "user", "message": {"role": "user", "content": "<command-name>/exit</command-name>"}}]
+CODEX_ESC = [{"type": "event_msg", "payload": {"type": "task_started"}},
+             {"type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted"}}]
+CODEX_DONE = [*CODEX_ESC[:1], {"type": "event_msg", "payload": {"type": "task_complete"}}]
+
+
+@pytest.mark.variant("each way a chat stops, and what it was doing, is a path that left a real one idle or would "
+                     "restart work that had ended; they differ by stored state and the CLI's record, not by line")
+@pytest.mark.parametrize("provider, status, cut, record, more, says", [
+    ("claude", "processing", "pause", [CUT_TOOL], None, "middle of a turn"),    # it sat idle for hours
+    ("claude", "processing", "crash", [CUT_TOOL], None, "middle of a turn"),    # no pause was recorded
+    ("codex", "processing", "pause", CODEX_ESC[:1], None, "middle of a turn"),  # came back as a new, empty chat
+    ("claude", "waiting", "pause", [CUT_TOOL], "background", "npm test"),   # its result would never arrive
+    ("claude", "waiting", "pause", [CUT_TOOL], "job", None),        # brindle's own job outlives the restart
+    ("claude", "processing", "died", [CUT_TOOL], None, "middle of a turn"),     # with its terminal, as in a reboot
+    ("claude", "processing", "closed", [CUT_TOOL], None, "middle of a turn"),
+    ("claude", "processing", "finished", [CUT_TOOL], None, None),   # its turn ended as the pause came
+    ("claude", "processing", "pause", CLAUDE_ESC, None, None),      # Esc, then closed: theirs to restart
+    ("codex", "processing", "pause", CODEX_ESC, None, None),
+    ("codex", "processing", "pause", CODEX_DONE, None, None),   # stopped before its notify said so
+    ("codex", "waiting", "pause", CODEX_DONE, "background", "npm test"),
+])
+def test_a_supervisor_stopped_at_work_carries_on(db, root, monkeypatch, tmp_path, provider, status, cut, record,
+                                                 more, says):
+    from brindle import view
+
+    monkeypatch.setattr(providers.ClaudeCode, "can_resume", staticmethod(lambda ref: True))
+    monkeypatch.setattr(procs, "stop", lambda ids, *a, **kw: 0)
+    add(db, root, "boss", status=status)
+    if provider == "claude":
+        transcript = tmp_path / "sess-boss.jsonl"
+        db.update_agent("boss", task="", transcript_path=str(transcript))
+    else:   # still in its first turn, in a home its profile names, read from its own folder
+        monkeypatch.setattr(agents, "_effective_window_env", lambda *a, **kw: {"CODEX_HOME": "profile-home"})
+        transcript = Path(root.path) / "profile-home" / "sessions" / time.strftime("%Y/%m/%d") / "rollout-1-sess-boss.jsonl"
+        transcript.parent.mkdir(parents=True)
+        record = [{"type": "session_meta", "payload": {"id": "sess-boss", "source": "cli"}}, *record]
+        db.update_agent("boss", provider=provider, task="", session_ref=None)
+        agents._codex_pre_tool_hook(db, "boss", {"session_id": "sess-boss", "tool_name": "Bash",
+                                                 "tool_input": {"command": "ls"}})
+    transcript.write_text("".join(json.dumps(entry) + "\n" for entry in record))
+    if more in ("background", "job"):
+        with db.tx() as c:
+            c.execute("INSERT INTO agent_waits (agent_id, kind, description, since, last_progress_at, last_output_at) "
+                      "VALUES ('boss', ?, 'npm test', 1, 1, 1)", (more,))
+    launched = []
+
+    def launch(db_, a, ws, *, prompt, resume, **kw):
+        launched.append((resume, prompt))
+        db_.set_status(a.id, "starting")
+
+    def pause():
+        agents.pause(db, "boss", stop_procs=False, stop_local_models=False)
+
+    monkeypatch.setattr(agents, "_launch", launch)
+    if cut == "pause":
+        pause()
+        pause()     # again, as the app quits
+    elif cut == "finished":
+        with monkeypatch.context() as m:    # between the pause's read of it and its write
+            m.setattr(db, "end_native_subagents", lambda agent_id: db.set_status(agent_id, "idle"))
+            pause()
+    elif cut == "died":
+        view.record_stopped(db, [db.get_agent("boss")])
+    elif cut == "closed":
+        with monkeypatch.context() as m:
+            m.setattr(agents, "is_alive", lambda *a, **kw: True)
+            m.setattr(agents, "owns_pane", lambda *a, **kw: True)
+            m.setattr(agents, "_stop", lambda *a, **kw: None)
+            agents.close(db, "boss", panes={})
+    agents.resume(db, "boss", settle=cut == "crash")
+    (ref, prompt), = launched
+    assert ref == "sess-boss" and (says in prompt if says else prompt is None)
+    assert not prompt or agents._brindle_input(db, "boss", prompt)    # never taken for the person speaking
+    pause()     # it exited as it came up, before it took that in
+    agents.resume(db, "boss")
+    assert launched[1] == launched[0]
+    db.set_status("boss", "idle")
+    pause()
+    agents.resume(db, "boss")
+    assert launched[2] == ("sess-boss", None)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a pty (pty, termios, fcntl) holding a real tmux client: Windows has no pty")
