@@ -66,11 +66,13 @@ Moved to https://getbrindle.io/docs/providers/
 
 ## Other coding tools
 
+Brindle does not check its permission rules for Gemini CLI, GitHub Copilot, Kiro, Goose or Crush. These workers rely on each tool's own approval prompts to protect you when they run commands or edit files. The tool's own settings can affect when it asks.
+
 Gemini CLI, GitHub Copilot, Kiro, Goose and Crush run as workers only: Brindle refuses to start them as a chat, because it can't type messages into their input box yet. Only one agent per tool can be active at a time. Choose each tool's auth and consent in the app (Settings > Workers & providers > Coding tools) or in `coding-tools.json` in your Brindle home:
 
 - GitHub Copilot: `{"copilot": {"auth": "individual_pat", "trust_worktree": true}}`, for individual plans only, with your own fine-grained token in `COPILOT_GITHUB_TOKEN`.
-- Kiro: `{"kiro": {"auth": "login", "trust_worktree": true}}`, using your own sign-in. A `KIRO_API_KEY` isn't passed through.
-- Goose: `{"goose": {"auth": "api_key", "trust_worktree": true}}` (also `cloud` or `local`), with `GOOSE_PROVIDER` set in your environment.
+- Kiro: `{"kiro": {"auth": "login", "trust_worktree": true}}`, using your own sign-in. A `KIRO_API_KEY` isn't passed through. Kiro also applies your user and workspace `permissions.yaml` files. Rules in those files can approve tool use without asking you.
+- Goose: `{"goose": {"auth": "api_key", "trust_worktree": true}}` (also `cloud` or `local`), with `GOOSE_PROVIDER` set in your environment. Goose starts in approval mode, and tools saved as Always Allow in Goose's `permission.yaml` can still run without asking you.
 
 ## Gemini CLI
 

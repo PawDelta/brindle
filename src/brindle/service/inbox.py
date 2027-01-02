@@ -452,6 +452,8 @@ def _dismiss_key(item: InboxItemDTO, *, legacy: bool = False) -> str:
     if item.kind in ("plan_compare", "plan_compared"):
         # One per plan, version and turn, whatever the plan is titled or the count says later.
         return json.dumps([item.kind, item.visual_id, item.request_id])
+    if item.kind == PLAN_REVISION:
+        return json.dumps([item.kind, item.request_id])     # one request, whatever its plan is titled later
     if item.kind == "plan_approved":
         # One per plan, version and approver, whatever name the approver is shown under later.
         return json.dumps([item.kind, item.visual_id, item.request_id])
@@ -963,6 +965,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                  # handovers (brindle.handover) on it alike.
                  + visual_items + provider_switch.inbox_items(db, repo_root)
                  + _plan_offer_items(db, repo_root) + _paused_plan_items(db, repo_root)
+                 + _plan_revision_items(db, repo_root)
                  + _ship_ready_items(db, repo_root, me)
                  + _plan_approval_items(db, repo_root, _not_the_final(approvals, review_items))
                  + _unlocked(plans.comparison_inbox_items(db, repo_root, me)) + _setup_items()
@@ -976,7 +979,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     active = [i for i in all_items if not i.agent_id
               or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a)]
     shown_items = [i for i in _reconcile_rows(db, active, hidden, me, org_id) if _visible_item(i, hidden)]
-    shown_items = _one_sign_in_each(db, shown_items)
+    shown_items = _one_card_per_asked_plan(_one_sign_in_each(db, shown_items))
     choosing = {visual_questions[i.visual_id] for i in shown_items if i.kind == "visual" and i.visual_id in visual_questions}
     # Resolve after dismissals so a hidden card can't hide the remaining way to answer.
     replaced = choosing.copy()
@@ -1667,6 +1670,31 @@ def _plan_offer_items(db: DB, repo_root: str | None, *, root_id: str | None = No
                                 detail=ap.goal, request_id=offer_id, agent_id=root.id,
                                 workspace_id=ws.id, root_id=root.id, plan_offer=context))
     return out
+
+
+PLAN_REVISION = "plan_revision_requested"
+
+
+def _plan_revision_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
+    """A building session asks to change its plan (plan_revision_requests), answered in that session."""
+    from brindle import plan_revision_requests
+
+    out = []
+    for r in plan_revision_requests.waiting(db, repo_root):
+        root = db.get_agent(r["root_id"])
+        if root is not None:
+            out.append(InboxItemDTO(kind=PLAN_REVISION, reason="Asks to change the plan it's building",
+                                    title=r["title"], detail=r["reason"], plan_id=r["plan_id"],
+                                    plan_version=r["version"], request_id=r["id"], created_at=int(r["requested_at"]),
+                                    agent_id=root.id, workspace_id=root.workspace_id, root_id=root.id))
+    return _unlocked(out)
+
+
+def _one_card_per_asked_plan(items: list[InboxItemDTO]) -> list[InboxItemDTO]:
+    """While a plan's revision request shows, it is that plan's only card: its answer decides the others."""
+    asked = {i.plan_id for i in items if i.kind == PLAN_REVISION}
+    return [i for i in items if i.kind == PLAN_REVISION or not i.kind.startswith("plan_")
+            or (i.plan_id or i.visual_id) not in asked] if asked else items
 
 
 def _paused_plan_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:

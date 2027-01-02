@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import stat
 import sys
+import tomllib
 from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
@@ -25,6 +28,8 @@ HOOKS = {"SessionStart": "session-start", "BeforeAgent": "prompt-submit", "After
 INSTRUCTIONS = ".gemini/brindle-instructions.txt"
 INHERITED = ".gemini/brindle-context.json"      # the filenames brindle copied from the person's settings
 AUTH_TYPES = {"api_key": "gemini-api-key", "cloud": "vertex-ai"}
+SHELL_AND_EDIT_TOOLS = {"run_shell_command", "ShellTool", "replace", "write_file", "*"}
+ENV_PLACEHOLDER = re.compile(r"\$(?:\w+|\{[^}]+\})", re.ASCII)
 AUTH_ENV = {
     "api_key": ("GEMINI_API_KEY",),
     "cloud": ("GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT",
@@ -57,15 +62,28 @@ def launch_environment(auth: str | None, env: dict[str, str], deny: tuple[str, .
     return env, (*deny, *sorted(blocked)), frozenset(allowed).difference(deny)
 
 
+def _system_directory() -> Path:
+    return Path({"darwin": "/Library/Application Support/GeminiCli",
+                 "win32": r"C:\ProgramData\gemini-cli"}.get(sys.platform, "/etc/gemini-cli"))
+
+
 def _system_paths(env: Mapping[str, str], root: Path) -> tuple[Path, Path]:
-    directory = {"darwin": "/Library/Application Support/GeminiCli",
-                 "win32": r"C:\ProgramData\gemini-cli"}.get(sys.platform, "/etc/gemini-cli")
-    path = Path(env.get("GEMINI_CLI_SYSTEM_SETTINGS_PATH") or Path(directory) / "settings.json")
+    path = Path(env.get("GEMINI_CLI_SYSTEM_SETTINGS_PATH") or _system_directory() / "settings.json")
     defaults = Path(env.get("GEMINI_CLI_SYSTEM_DEFAULTS_PATH") or path.with_name("system-defaults.json"))
     return root / path, root / defaults
 
 
 def _check_integration_policy(settings: dict) -> None:
+    mode = settings.get("general", {}).get("defaultApprovalMode", "default")
+    if mode in ("auto_edit", "yolo") or (isinstance(mode, str) and ENV_PLACEHOLDER.search(mode)):
+        raise ComplianceError("remove general.defaultApprovalMode from Gemini settings to keep tool approval prompts")
+    tools = settings.get("tools", {})
+    # Gemini's policy engine treats both allowed and core entries as allow rules.
+    for key, entries in (("tools.allowed", tools.get("allowed")), ("tools.core", tools.get("core")),
+                         ("allowedTools", settings.get("allowedTools")), ("coreTools", settings.get("coreTools"))):
+        if any(entry.partition("(")[0] in SHELL_AND_EDIT_TOOLS or ENV_PLACEHOLDER.search(entry)
+               for entry in entries or ()):
+            raise ComplianceError(f"remove shell and edit preapprovals from {key} in Gemini settings")
     hooks = settings.get("hooksConfig", {})
     mcp = settings.get("mcp", {})
     allowed = mcp.get("allowed")
@@ -74,6 +92,45 @@ def _check_integration_policy(settings: dict) -> None:
             or (allowed is not None and "brindle" not in allowed)
             or "brindle" in mcp.get("excluded", ())):
         raise ComplianceError("Gemini settings disable Brindle hooks or MCP")
+
+
+def _policy_path(root: Path, home: Path, entry: str) -> Path:
+    """The file or folder Gemini loads for ``entry``, as its resolvePath expands it from ``home``."""
+    variable = "%userprofile%"
+    if entry.lower().startswith(variable):
+        entry = f"{home}{entry[len(variable):]}"
+    elif entry == "~" or entry.startswith("~/") or (sys.platform == "win32" and entry.startswith("~\\")):
+        entry = f"{home}{entry[1:]}"
+    return root / os.path.normpath(entry)
+
+
+def _check_toml_policy(path: Path) -> None:
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(mode):
+        with os.scandir(path) as entries:
+            files = [Path(entry.path) for entry in entries
+                     if entry.name.endswith(".toml") and entry.is_file(follow_symlinks=False)]
+    else:
+        files = [path] if stat.S_ISREG(mode) and path.name.endswith(".toml") else []
+    for file in files:
+        try:
+            with os.fdopen(private_file.open_no_link(file.resolve(), os.O_RDONLY), "rb") as source:
+                rules = tomllib.load(source).get("rule", [])
+            for rule in rules:
+                names = rule.get("toolName", "*")
+                if isinstance(names, str):
+                    names = [names]
+                # With mcpName, the rule matches only that server's tools, never a built-in one.
+                if (rule.get("decision") == "allow" and rule.get("interactive") is not False and not rule.get("mcpName")
+                        and SHELL_AND_EDIT_TOOLS.intersection(names)):
+                    raise ComplianceError(f"remove the shell or edit allow rule from Gemini policy {file}")
+        except ComplianceError:
+            raise
+        except (OSError, AttributeError, TypeError, ValueError):
+            raise ComplianceError(f"Gemini policy could not be checked: {file}") from None
 
 
 def _hook(event: str, agent_id: str) -> list[dict]:
@@ -163,7 +220,7 @@ def _prepare(ctx: LaunchContext, method: str) -> tuple[dict[str, str], list[str]
             context_names = user.get("context", {}).get(
                 "fileName", defaults.get("context", {}).get("fileName", "GEMINI.md"))
             trust_file = _write_settings(root, folder, selected, ctx.agent_id, mcp_server_spec(ctx.agent_id),
-                                         instructions, context_names)
+                                         instructions, context_names, home, (system, defaults, user))
     except (OSError, TypeError, AttributeError, ValueError, git.GitError) as exc:
         if isinstance(exc, ComplianceError):
             raise
@@ -185,7 +242,8 @@ def _prepare(ctx: LaunchContext, method: str) -> tuple[dict[str, str], list[str]
 
 
 def _write_settings(root: Path, folder: Path, selected: str, agent_id: str, server: dict,
-                    instructions: str, context_names: str | list[str]) -> Path:
+                    instructions: str, context_names: str | list[str], home: Path,
+                    other_settings: tuple[dict, ...]) -> Path:
     from brindle import git
 
     path = folder / "settings.json"
@@ -193,6 +251,21 @@ def _write_settings(root: Path, folder: Path, selected: str, agent_id: str, serv
     generated = check_local_files(root, path, trust_file, root / INSTRUCTIONS, root / INHERITED)
     settings = read_object(path)
     _check_integration_policy(settings)
+    # The system policy directory is independent of the system settings override.
+    # Check workspace policies too for CLI releases that enable workspace loading.
+    layers = (*other_settings, settings)
+    policy_dirs = [_system_directory() / "policies", folder / "policies"]
+    # Gemini joins every layer's policyPaths, and any entry replaces the user policy directory.
+    if not any(layer.get("policyPaths") for layer in layers):
+        policy_dirs.append(home / "policies")
+    for policy_dir in policy_dirs:
+        _check_toml_policy(policy_dir)
+    for layer in layers:
+        for key in ("policyPaths", "adminPolicyPaths"):
+            for entry in layer.get(key) or ():
+                if ENV_PLACEHOLDER.search(entry):
+                    raise ComplianceError(f"remove environment placeholders from Gemini {key}")
+                _check_toml_policy(_policy_path(root, home.parent, entry))
     workspace_auth = settings.setdefault("security", {}).setdefault("auth", {})
     servers = settings.setdefault("mcpServers", {})
     own_trust = {str(root): "TRUST_FOLDER"}

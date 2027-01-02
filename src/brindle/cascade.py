@@ -331,8 +331,8 @@ def on_provider(names: list[str], repo_root: str | None, provider: str | None) -
 def worker_pool(cfg, repo_root: str, tier: str, ceiling: str | None = None) -> list[str]:
     """Every profile a ``tier`` task may use under ``ceiling`` (else the
     repo's ``max_weight``), in tier order: the tier, heavier tiers to the
-    ceiling, lighter tiers, then the other built-in developers. A pinned
-    tier is its own list only in legacy routing mode."""
+    ceiling, lighter tiers, then the other built-in developers. A locked
+    tier (``autopilot.tier_locked``) is its own list only."""
     from brindle import autopilot
     from brindle.profiles import current_name, existing_profiles
 
@@ -341,7 +341,7 @@ def worker_pool(cfg, repo_root: str, tier: str, ceiling: str | None = None) -> l
     top = rank[ceiling] if ceiling in rank else len(TIERS) - 1
     own = autopilot.tier_order(cfg, tier)
     legacy = cfg.routing_rules is False
-    if (legacy and cfg.routing_locked.get(tier)) or tier not in rank:
+    if autopilot.tier_locked(cfg, tier) or tier not in rank:
         names = own
     else:
         i = rank[tier]
@@ -437,7 +437,7 @@ def workers(cfg, repo_root: str, tier: str, *, gate=None, ceiling: str | None = 
         pool = list(dict.fromkeys([*pins, *pool]))
     pool = on_provider(pool, repo_root, provider)
     found = run(tier, pool, why_not, repo_root=repo_root, kind=kind, after=after, weights=weights,
-                pinned=legacy and bool(cfg.routing_locked.get(tier)),
+                pinned=autopilot.tier_locked(cfg, tier),
                 beyond=None if full or not legacy else sum(1 for n in pool if n in own))
     if not legacy:
         found.skipped[:0] = rejected_pins

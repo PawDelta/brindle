@@ -943,10 +943,10 @@ def holding(db: DB, root_id: str, task_id: str | None = None) -> dict | None:
         return None
     enabled = visuals.enabled()
     # The accepted request first: once its draft opens, the plan itself is open.
-    revising = plan_revision_requests.unopened(db.conn, root_id=root_id) if enabled else None
+    revising = plan_revision_requests.unopened(db.conn, root_id=root_id) if enabled else []
     waiting = open_plans(db, root_id) if enabled else []
-    if revising and not waiting:
-        waiting = [_row(db, revising)]
+    opened = {p["id"] for p in waiting}
+    waiting += [_row(db, plan_id) for plan_id in revising if plan_id not in opened]
     # Read the delivery hold after the open plans. If approval committed while
     # reading them, the same transaction published its hold.
     if _approval_reply_held(db, root_id):
@@ -1011,9 +1011,9 @@ def holding_count(db: DB, root_id: str, plan_id: str) -> int:
         return 0
     from brindle import plan_revision_requests
 
-    waiting = [p["id"] for p in open_plans(db, root_id)]
-    # With none open, an accepted revision request whose draft has yet to open holds the work.
-    if plan_id not in (waiting or [plan_revision_requests.unopened(db.conn, root_id=root_id)]):
+    # An accepted revision request whose draft has yet to open holds its plan's work too.
+    if plan_id not in (*(p["id"] for p in open_plans(db, root_id)),
+                       *plan_revision_requests.unopened(db.conn, root_id=root_id)):
         return 0
     return db.conn.execute(
         _SESSION_CALLERS +
@@ -3383,7 +3383,7 @@ def start_draft(db: DB, plan_id: str, *, author: str, rev: Any = None, on_screen
             # Whoever opens it, an accepted request still waiting for its draft takes this one
             # (plan_revision_requests.opened), so its terms hold here too.
             _library_draft(db, p, at, preserve_signoffs=preserve_signoffs
-                           or plan_revision_requests.unopened(db.conn, plan_id=p["id"]) is not None)
+                           or plan_revision_requests.unopened(db.conn, plan_id=p["id"]))
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         # Read again under the write lock: a draft started meanwhile is the one to keep.
         p = _row(db, p["id"])

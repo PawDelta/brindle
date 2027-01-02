@@ -2521,7 +2521,7 @@ def test_an_accept_whose_library_reply_was_lost_is_finished_once_with_its_note(
     # The Library has the draft and nothing here does: the answer stands, and no queued work starts on Version 1.
     after = DB(db.path)
     try:
-        assert plan_revision_requests.current(after, "boss")["state"] == "accepting"
+        assert plan_revision_requests.current(after, "boss")[0]["state"] == "accepting"
         assert plans.holding(after, "boss")["id"] == pid and messages(after)[told:] == []
         asyncio.run(mcp_server.assign("developer", "build it", **work(after)))
         assert plans.to_dto(after, plans.get(after, pid))["queued"] == 1
@@ -2547,7 +2547,7 @@ def test_an_accept_whose_library_reply_was_lost_is_finished_once_with_its_note(
         assert plan_revision_requests.recover(after) == 0
         [message] = messages(after)[told:]
         assert message.count("Use a relay.") == 1 and "Another note." not in message
-        assert plans.phase(after, pid) == plans.P_PAUSED and plan_revision_requests.current(after, "boss") is None
+        assert plans.phase(after, pid) == plans.P_PAUSED and plan_revision_requests.current(after, "boss") == []
     finally:
         after.conn.close()
     assert len(sent(backend, f"POST {DESIGN}/draft")) == 1 and lib.sign_offs == signed
@@ -2603,7 +2603,7 @@ def _answered_again(db, pid, asked):
     """The accepted request is back with its note, the build goes on, and the person can decline."""
     from brindle import plan_revision_requests
 
-    now = plan_revision_requests.current(db, "boss")
+    [now] = plan_revision_requests.current(db, "boss")
     assert (now["state"], now["note"]) == ("open", "Use a relay.")
     assert plans.phase(db, pid) == plans.P_BUILDING and plans.holding(db, "boss") is None
     assert plan_revision_requests.resolve(db, "boss", asked["id"], 1, asked["rev"], False,
@@ -2673,7 +2673,7 @@ def test_an_accept_whose_document_is_deleted_once_its_draft_is_open_still_finish
         with pytest.raises(ServiceError):
             plan_revision_requests.resolve(db, "boss", asked["id"], 1, asked["rev"], True, "Use a relay.",
                                            approval=PERSON_IN_APP)
-    assert plan_revision_requests.current(db, "boss")["state"] == "accepting" and messages(db)[told:] == []
+    assert plan_revision_requests.current(db, "boss")[0]["state"] == "accepting" and messages(db)[told:] == []
     for key in [k for k in backend.routes if DESIGN in k]:      # deleted elsewhere: nothing here was told
         monkeypatch.setitem(backend.routes, key, lambda f, h: (404, {"error": "not_found"}))
 
