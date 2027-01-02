@@ -1600,6 +1600,23 @@ def test_what_was_at_work_carries_on_after_a_pause_and_resume(
         assert says in opened["w1"] if says else agents.HEADLESS_CONTINUE not in opened["w1"]
 
 
+
+def test_a_codex_worker_with_mail_waiting_is_told_to_carry_on_as_it_launches(db, root, monkeypatch):
+    # Worker 61c8e1fd: cut off mid-turn with its supervisor's message queued, it came back with no
+    # prompt and sat at 'starting'. Codex has no start hook, so mail waits on its screen being read.
+    monkeypatch.setattr(procs, "stop", lambda ids, *a, **kw: 0)
+    monkeypatch.setattr(agents, "_codex_conversation", lambda db_, a, ws: ("sess-w1", None))
+    add(db, root, "boss", status="idle")
+    add(db, root, "w1", mode="assign", parent="boss", status="processing")
+    db.update_agent("w1", provider="codex")
+    db.enqueue("w1", "the supervisor's follow-up", "boss")
+    agents.pause(db, "boss", stop_procs=False, stop_local_models=False)
+    launched = {}
+    monkeypatch.setattr(agents, "_launch", lambda db_, a, ws, *, prompt, resume, **kw: launched.update({a.id: (resume, prompt)}))
+    agents.resume(db, "boss")
+    assert launched["w1"] == ("sess-w1", agents.HEADLESS_CONTINUE)
+    assert db.pending_count("w1") == 1      # its mail still follows
+
 CUT_TOOL = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "done"}]}}
 CLAUDE_ESC = [{"type": "user", "message": {"role": "user", "content": [
                   {"type": "text", "text": "[Request interrupted by user]"}]}},

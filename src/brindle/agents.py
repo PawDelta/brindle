@@ -4929,7 +4929,7 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
             note = _fix_round_note(db, a)
             recovering_native = provider.name == "native" and db.mark(a.id, NATIVE_RECOVERY) is not None
             prompt = None if ref or recovering_native else _fresh_start_prompt(db, a, ws, provider, RESUME_NOTE + note)
-            if ref and not recovering_native and _needs_a_turn(db, a):
+            if ref and not recovering_native and _needs_a_turn(db, a, launching=True):
                 prompt = HEADLESS_CONTINUE + note   # the same words, for any worker resumed at its input box
             elif carry_on and not recovering_native:
                 prompt = carry_on
@@ -5163,13 +5163,18 @@ def _worker_not_restarted(db: DB, root_id: str, a: Agent, e: Exception) -> None:
         log.debug("brindle: couldn't tell session %s", root_id, exc_info=True)
 
 
-def _needs_a_turn(db: DB, a: Agent) -> bool:
+def _needs_a_turn(db: DB, a: Agent, *, launching: bool = False) -> bool:
     """Whether a worker or reviewer resumed onto its conversation must be told
     to carry on: nothing else starts its next turn. Not one that has finished,
     one whose queued message starts that turn, or one whose plan waits on its
-    supervisor."""
+    supervisor. ``launching``: its CLI is about to start, and one that takes a
+    prompt as it does but has no start hook (Codex) is told even with messages
+    queued: they go in only once its screen reads as ready, which may never
+    happen, and follow once it is at work."""
+    provider = get_provider(a.provider)
+    mail_waits = launching and not provider.announces_start and not provider.prompt_after_ready
     return (a.mode in REPORTING_MODES and not finished_reporting(a)
-            and not db.pending_count(a.id) and a.plan_state != "proposed")
+            and (mail_waits or not db.pending_count(a.id)) and a.plan_state != "proposed")
 
 
 CUT_OFF = "cut-off"   # mark: what a session's chat must be told once resumed, having been stopped at work
