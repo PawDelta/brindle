@@ -391,7 +391,7 @@ def test_autonomous_runs_everything_but_default_branch_pushes_and_destructive_ac
           "git --git-dir=/elsewhere push",
           "git -C /elsewhere push",
       )],
-    *[pytest.param(command, "feature", {}, "ask", marks=pytest.mark.variant("naming one branch can't express this push"))
+    *[pytest.param(command, "feature", {}, "ask", marks=pytest.mark.variant("brindle can't turn this push into one named branch"))
       for command in ("git push --all", "git push --mirror", "git push --tags", "git push origin npm/@types/node")],
 ])
 def test_bare_push_asks_only_for_a_protected_target(tmp_path, monkeypatch, command, branch, config, expected):

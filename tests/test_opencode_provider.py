@@ -8,8 +8,9 @@ import time
 
 import pytest
 
-from brindle import antigravity, opencode, permissions, pipeline, spawn, workspaces
+from brindle import agents, antigravity, opencode, permission_routing, permissions, pipeline, spawn, workspaces
 from brindle.config import set_local, set_user
+from brindle.daemon import holds
 from brindle.db import Agent
 from brindle.profiles import load_profile
 from brindle.providers import DELIVERY_NOTE, LaunchContext, OpenCode, brindle_invocation
@@ -283,6 +284,21 @@ def test_plugin_events_drive_status_and_the_end_of_a_turn(db, ws, monkeypatch):
     hook("opencode-stop", {"session_id": "ses_a", "error": "APIError: 429 rate limit exceeded"})
     assert quota.get("opencode").limited_until > time.time()
     assert opencode.hook_main(db, None, "opencode-stop", "not json") == ""
+
+
+def test_a_push_with_no_branch_named_stays_the_persons_to_approve_with_the_policy_off(db, ws, monkeypatch):
+    set_local(ws.repo_root, "permission_policy", "off")
+    db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "processing", "@1", None, time.time()))
+    add_agent(db, ws)
+    db.update_agent("o1", parent_id="boss")
+    held = {}
+    monkeypatch.setattr(holds.Holder, "register", lambda self, *a: True)
+    monkeypatch.setattr(permission_routing, "ask_supervisor", lambda *a: True)
+    monkeypatch.setattr(agents, "_await_app_answer", lambda db, agent, holder, req, *a, **kw: held.update(
+        {req.command: db.hook_permission_request(agent.id)["channel"]}) or "deny")
+    for command in ("git push && git status", "pip install x"):
+        opencode.permission_ask(db, "o1", {"permission": "bash", "metadata": {"command": command}})
+    assert held == {"git push && git status": "hook", "pip install x": "supervisor"}    # "hook": the person's
 
 
 def test_an_answer_given_in_opencode_ends_only_that_asks_hold(db, ws):

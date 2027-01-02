@@ -7606,8 +7606,7 @@ def _names_env_file(word: str) -> bool:
             if pathkeys.windows():    # a quoted C:\proj\.env keeps its backslashes
                 path = path.replace("\\", "/")
             name = path.lstrip("<@").rpartition("/")[2].lower()
-            # Letters that already spell another word (.environment) can't name one, whatever follows.
-            if re.match(r"\.env(?:ironment|elope)s?(?:$|[][()|\s])", name):    # only the word itself, as in jq's .environment
+            if re.match(r"\.env(?:ironment|elope)s?\s*(?:$|[][()|])", name):    # only the word itself, as in jq's .environment
                 continue
             if name.startswith(".env") or (name.startswith(".") and any(c in name for c in "*?[")
                                            and fnmatch.fnmatchcase(".env", name)):

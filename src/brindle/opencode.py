@@ -657,7 +657,7 @@ def permission_ask(db, agent_id: str, payload: dict) -> str:
                                                 agents._session_of(db, agent))
         if decision.decision == "deny" and cfg.permission_policy != "on":
             # The person turned brindle's rules off: only what they allow answers by itself.
-            decision = permissions.Decision("ask", decision.reason)
+            decision = permissions.Decision("ask", decision.reason, decision.rule)    # its rule may make it the person's alone
     else:
         path = next((meta[k] for k in ("filepath", "filePath", "path") if isinstance(meta.get(k), str)), None)
         if path and chat_storage.protected(os.path.join(ws.path, os.path.expanduser(path))):
